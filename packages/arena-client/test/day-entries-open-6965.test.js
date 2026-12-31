@@ -21,7 +21,7 @@ const rowsOf = (rounds, now) => rounds.map(([gameId, since], i) => ({ id: 'r' + 
 function tap(rounds) {
   const rows = rowsOf(rounds, Date.now()), joined = [], notes = new Map();
   const ctx = { window: { ARENA_WALLET_BALANCE: { sats: 0 }, ARENA_HOSTED_READY: () => ({ go: true, why: '' }), ARENA_LOBBY_ACT: { join: (r) => joined.push(r) }, ARENA_GAMES_FULL: [DAY('aa'), DAY('bb')] },
-    id: 'aa', headToHead: false, entersInGame: false, loading: null, quiet: false, tapOld: () => false, minLeftMs: 20000, waitingSeen: { ids: null }, noDay: new Set(), notes, wait: null, autoLeft: 0, tapped: null,
+    id: 'aa', headToHead: false, entersInGame: false, loading: null, quiet: false, wholeWay: false, tapOld: () => false, minLeftMs: 20000, waitingSeen: { ids: null }, noDay: new Set(), notes, wait: null, autoLeft: 0, tapped: null,
     NO_ROUND_WAIT: 'none', LOOKING: 'looking', openRows: () => rows, Number, Math, Date, console: { log() {} },
     ARENACLIENT: { ...H, loadRound: () => ({ ready: true, filesFrom: null }), takesAstc: () => false, toHex: (x) => x, versionTakesStake: () => true }, location: { origin: 'x' } };
   vm.createContext(ctx); vm.runInContext(picks + join + ';join(0,{});', ctx);

@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { late7 } from './late-outcome-fixture.js';
+import { askCommit } from './seat-ask.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 test('#7117 a loser who asks a returned seat for his refund first gets none: the seat asks the others, and holds the outcome', { timeout: 165000 }, async () => {
@@ -15,7 +16,7 @@ test('#7117 a loser who asks a returned seat for his refund first gets none: the
     assert.deepEqual((await w.markets()).slice(4), ['VOID', 'VOID', 'VOID']);
     w.back();
     const loser = w.played[1];
-    const said = await Promise.all(w.nodes.slice(4).map(async (d) => { const r = await w.fetch(`http://127.0.0.1:${d.port}/forfeit-commit?round=${toHex(w.rid)}&entry=${toHex(loser.eid)}`, { method: 'POST' }); return r.status; }));
+    const said = await Promise.all(w.nodes.slice(4).map(async (d) => { const r = await askCommit(d, w.a, w.rid, loser.eid, { fetcher: w.fetch }); return r.status; }));
     assert.deepEqual(said, [409, 409, 409], 'a returned seat answered the refund before it asked the others');
     assert.deepEqual(await w.markets(), Array(7).fill('FINAL'));
   } finally { await w.close(); }

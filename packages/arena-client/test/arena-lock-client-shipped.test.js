@@ -46,6 +46,14 @@ test('the shipped lock client has the Arena calls and hashes the Arena lock as t
   assert.equal(typeof LockClient.outgoingContractId, 'function');
 });
 
+// AN ARENA STAKE KEEPS THE PAGE'S TAG (kanban #7959): the submission takes it as its fifth argument, and the client names the lock again
+// under arenaLockKeptUnder, which also tells the page that this client keeps the tag
+test('the shipped lock client keeps the tag of an Arena stake and names it again (arenaLockKeptUnder)', async () => {
+  const { LockClient } = await wasmModule();
+  assert.equal(typeof LockClient.prototype.arenaLockKeptUnder, 'function');
+  assert.equal(LockClient.prototype.arenaLockSubmit.length, 5, 'arenaLockSubmit(stake, fee, expiryDelta, donations, tag)');
+});
+
 // E-CASH IN FLIGHT (kanban #1149): the send is tagged with the page's record key and found again by it (sentEcash), the receive says the
 // face value it credited, and ecashInfo reads a string with the mint module's own decoder - the same answer as the page's ecashFaceValue
 test('the shipped lock client finds a send by its record (sentEcash), and its decoder reads e-cash as the page does', async () => {

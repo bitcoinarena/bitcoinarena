@@ -73,8 +73,10 @@ const contractFor = (over = {}) => ({
   nodes: [b32(4)], ...over,
 });
 
+const RPS_6928 = 'a75f54fd4f978a29ab6d39d9ef85c7adbe0576614634c679ae33d3e1c06164ea';   // the table cases of #6928: a round is drawn from the nodes that host its game (§0A.4)
+const GAMES_HOSTED = [NEXTBLOCK_GAME_ID, Uint8Array.from(Buffer.from(RPS_6928, 'hex'))].sort((x, y) => Buffer.compare(Buffer.from(x), Buffer.from(y)));
 const advertFor = (n, roles, guardianOf = []) => ({
-  nodePubkey: keyFor(n), operatorId: 'operator', protocolVersions: [1], roles, hostedGames: [NEXTBLOCK_GAME_ID],
+  nodePubkey: keyFor(n), operatorId: 'operator', protocolVersions: [1], roles, hostedGames: GAMES_HOSTED,
   endpoint: `ws://node${n}`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2),
   settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32),
   bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf, timestamp: 1788700000000n,
@@ -251,7 +253,7 @@ test('the page derives the settlement committee over the seats\' doors, deals to
   assert.deepEqual(got.seats.map((s) => [s.node, s.agrees]).sort(), [['https://liar.example', false], ['https://seat-a.example', true], ['https://seat-b.example', true]]);
   const liar = got.seats.find((s) => s.node === 'https://liar.example');
   assert.match(liar.why, /names another game committee \(.*\) than the one this client derived \(.*\); names another settlement committee/);
-  assert.equal(got.headers.agreed, 3, 'three sources agreed the headers');
+  assert.equal(got.headers.agreed, 4, 'the three seats and one node the page is built with agreed the headers');   // kanban #7064
   // the honest seats alone: the stake is dealt to the client's own committee
   const dealt = await clientSettlementSignerNodes(rhex, contract, honest, { curve: pageCurve, fetcher, anchorAt });
   assert.deepEqual(keys(dealt.signerNodes), keys(got.committees.settlement), 'the stake goes to the client\'s own committee');
@@ -310,33 +312,59 @@ test('the explorer is asked for both blocks at once, and its word on the newest 
   const wrong = await asks(6000, 'ee'.repeat(32)); assert.equal(wrong.got.ok, false); assert.match(wrong.got.why, /the census does not stand outside the network/);
 });
 
-// THE SEATS' QUESTIONS BESIDE THE HEADERS (kanban #6928). `say(path, role, seat, n)` answers the nth ask of a path at a seat; the headers take HEADERS_MS, everything else 60 ms.
-// A name of its own per run (the explorer's): the agreed chain is kept by it, and a chain in hand asks nothing early
-const HEADERS_MS = 400; let runs6928 = 0;
-async function early6928(say) {
+// THE SEATS' QUESTIONS BESIDE THE HEADERS (kanban #6928), for the round a player tapped (`early`). `say(path, role, seat, n, at)` answers the nth ask of a path at a seat, `at` ms after the
+// start; the headers take `headersMs`, everything else 60 ms. A name of its own per run (the explorer's): the agreed chain is kept by it, and a chain in hand asks nothing early.
+// `table`: the same round as the first of a Rock Paper Scissors table, seated by its table's anchor and with reseats
+let runs6928 = 0;
+async function early6928(say, { early = true, headersMs = 400, table = false } = {}) {
   const { displayHash } = await import('../../arena-client/src/explorer-check.js'), { encodeSeatingCertificate, signSeating } = await import('../../arena-protocol/src/seating.js');
-  const { roster, rid, view, ev, contract } = setup(), headers = headersOf(view), headerBytes = Buffer.concat(headers.map((h) => Buffer.from(h)));
-  const drawn = (role) => roster.committeeFor(rid, role).drawn.map((e) => e.pubkey), secretOf = new Map([1, 2, 3, 4, 5, 6].map((n) => [toHex(keyFor(n)), new Uint8Array(32).fill(n)]));
-  const cert = (role) => { const x = { roundId: rid, role, seated: drawn(role) }; return toHex(encodeSeatingCertificate({ ...x, signatures: x.seated.map((k) => ({ nodePubkey: k, signature: signSeating(x, (m) => schnorr.sign(m, secretOf.get(toHex(k)))) })) })); };
-  const RIGHT = { seating: (role) => new Response(JSON.stringify({ cert: cert(role), index: 0 })), committee: (role) => new Response(Buffer.concat(drawn(role).map((k) => Buffer.from(k)))) };
-  const t0 = Date.now(), asks = [], nth = new Map(), name = `https://e6928-${++runs6928}.explorer`;
+  const { tableAnchorOf } = await import('../../arena-protocol/src/known-game.js'), { fromHex } = await import('../../arena-protocol/src/hash.js'), { forgetReseats } = await import('../../arena-client/src/committee.js');
+  const { roster, rid, view, ev, contract: own } = setup(), headers = headersOf(view), headerBytes = Buffer.concat(headers.map((h) => Buffer.from(h))); forgetReseats();
+  const contract = table ? { ...own, gameId: fromHex(RPS_6928), seriesId: b32(9), roundIndex: 0, protocolVersion: Math.max(2, own.protocolVersion || 0) } : own, anchor = tableAnchorOf(contract); assert.equal(!!anchor, table);
+  // a table's rounds are drawn on its anchor, not on this round's id: its own draw then, else the seat's
+  const own3 = table ? committeeFromChain({ contract, roundId: rid, headers, firstHeight: view.firstHeight, evidence: ev.entries, bond: bondSetFor('regtest'), verify,
+    census: censusFromEvidence(ev.entries, { contract: own, headers, firstHeight: view.firstHeight, bond: bondSetFor('regtest'), verify }) }) : null; if (own3) assert.equal(own3.ok, true, own3.why);
+  const T = (role) => (own3 ? own3.drawn[role] : roster.committeeFor(rid, role).drawn).map((e) => e.pubkey || e).slice(0, 3), secretOf = new Map([1, 2, 3, 4, 5, 6].map((n) => [toHex(keyFor(n)), new Uint8Array(32).fill(n)]));
+  // the seating the seats left before T: signed by the first and the third alone
+  const S = (role) => [T(role)[0], T(role)[2]];
+  const cert = (role, seated) => { const x = { roundId: anchor ? anchor.anchorId : rid, role, seated }; return new Response(JSON.stringify({ cert: toHex(encodeSeatingCertificate({ ...x, signatures: seated.map((k) => ({ nodePubkey: k, signature: signSeating(x, (m) => schnorr.sign(m, secretOf.get(toHex(k)))) })) })), index: 0 })); };
+  const says = (seated) => ({ seating: (role) => cert(role, seated(role)), committee: (role) => new Response(Buffer.concat(seated(role).map((k) => Buffer.from(k)))) }), NOW = says(T), LEFT = says(S);
+  const t0 = Date.now(), asks = [], nth = new Map();
   const fetcher = async (url) => {
     const h = /block-height\/(\d+)$/.exec(url); if (h) return new Response(displayHash(blockHashOf(headers[Number(h[1]) - view.firstHeight])));
-    const u = new URL(url), path = u.pathname.slice(1), role = u.searchParams.get('role'), seat = u.hostname.split('.')[0], k = `${seat} ${path} ${role}`, n = (nth.get(k) || 0) + 1; nth.set(k, n); asks.push({ path, role, seat, n, at: Date.now() - t0 });
-    await new Promise((r) => setTimeout(r, path === 'headers' ? HEADERS_MS : 60));
+    const u = new URL(url), path = u.pathname.slice(1), role = u.searchParams.get('role'), seat = u.hostname.split('.')[0], k = `${seat} ${path} ${role}`, n = (nth.get(k) || 0) + 1, at = Date.now() - t0; nth.set(k, n); asks.push({ path, role, seat, n, at });
+    await new Promise((r) => setTimeout(r, path === 'headers' ? headersMs : 60));
     if (path === 'headers') return new Response(headerBytes); if (path === 'census') return new Response(JSON.stringify(ev));
-    return say(path, role, seat, n, RIGHT) || (RIGHT[path] ? RIGHT[path](role) : new Response('no', { status: 404 }));
+    const said = say(path, role, seat, n, at); if (said) return said === 'left' ? LEFT[path](role) : said;
+    return path === 'reseat' ? Response.json({ node: seat, reseats: [] }) : NOW[path] ? NOW[path](role) : new Response('no', { status: 404 });
   };
-  const nodes = ['a', 'b', 'c', 'd'].map((x) => `https://seat-${x}.example`), opts = { curve: pageCurve, fetcher, anchorAt: { hash: blockHashOf(headers[0]), height: view.firstHeight }, explorer: name };
-  const got = await clientCommittee(toHex(rid), contract, nodes, opts); return { got, asks, ms: Date.now() - t0, drawn, of: (path, seat, role = 'settlement') => asks.filter((x) => x.path === path && x.role === role && (!seat || x.seat === seat)) };
+  const nodes = ['a', 'b', 'c', 'd'].map((x) => `https://seat-${x}.example`);
+  const got = await clientCommittee(toHex(rid), contract, nodes, { curve: pageCurve, fetcher, anchorAt: { hash: blockHashOf(headers[0]), height: view.firstHeight }, explorer: `https://e6928-${++runs6928}.explorer`, early });
+  return { got, ms: Date.now() - t0, T, S, asks, of: (path, seat = null, role = path === 'reseat' ? null : 'settlement') => asks.filter((x) => x.path === path && x.role === role && (!seat || x.seat === seat)) };
 }
-const THREE_WRONG = () => new Response(Buffer.concat([1, 2, 3].map((n) => Buffer.from(keyFor(n)))));
+const THREE_WRONG = () => new Response(Buffer.concat([1, 2, 3].map((n) => Buffer.from(keyFor(n))))), NOT_YET = () => new Response('no seating certificate for that round', { status: 404 });
 
-test('the seating and the seats\' committee are asked beside the headers, once each, and the draw is there one answer after them (kanban #6928)', async () => {
+test('the tapped round: seating and the seats\' committee are asked beside the headers, once each, and the draw is there right after them (kanban #6928)', async () => {
   const r = await early6928(() => null); assert.equal(r.got.ok, true, r.got.why);
-  for (const path of ['seating', 'committee']) for (const role of ['game', 'settlement']) { const x = r.of(path, null, role); assert.equal(x.length, 4, `${path} ${role}`); assert.ok(x.every((y) => y.at < HEADERS_MS - 100), `${path} ${role} asked at ${x.map((y) => y.at)}`); }
-  assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]); assert.deepEqual(keys(r.got.committees.settlement), keys(r.drawn('settlement')));
+  for (const path of ['seating', 'committee']) for (const role of ['game', 'settlement']) { const x = r.of(path, null, role); assert.equal(x.length, 4, `${path} ${role}`); assert.ok(x.every((y) => y.at < 300), `${path} ${role} asked at ${x.map((y) => y.at)}`); }
+  assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]); assert.deepEqual(keys(r.got.committees.settlement), keys(r.T('settlement')));
   assert.ok(r.got.ms.total - r.got.ms.chainAndCensus < 200, `${r.got.ms.total - r.got.ms.chainAndCensus} ms after headers and census`);
+});
+
+test('a draw made ahead asks nothing before its headers and census are there; then both at once (kanban #6928)', async () => {
+  const r = await early6928(() => null, { early: false }); assert.equal(r.got.ok, true, r.got.why);
+  for (const path of ['seating', 'committee']) { const x = r.of(path); assert.equal(x.length, 4); assert.ok(x.every((y) => y.at >= 380), `${path} asked at ${x.map((y) => y.at)}`); }
+});
+
+for (const table of [false, true]) test(`${table ? 'a table\'s round' : 'a round of no table'}: the seats seat it anew while the page still reads headers: the old seating and the old committee agree, and are not taken (kanban #6928)`, async () => {
+  // every seat says S until 1 s after the start, T from then on; the headers take 2.2 s
+  const r = await early6928((path, role, seat, n, at) => ((path === 'seating' || path === 'committee') && at < 1000 ? 'left' : null), { headersMs: 2200, table }); assert.equal(r.got.ok, true, r.got.why);
+  assert.ok(r.of('seating').some((x) => x.at < 1000), 'it was asked early'); assert.deepEqual(keys(r.got.committees.settlement), keys(r.T('settlement'))); assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]);
+  if (table) assert.ok(r.of('reseat', 'seat-a').some((x) => x.at >= 2100), 'its reseat is asked for again as well');
+});
+
+test('no reseat of the table when it was asked early: asked again after the draw (kanban #6928)', async () => {
+  const r = await early6928(() => null, { table: true }); assert.equal(r.got.ok, true, r.got.why); const x = r.of('reseat', 'seat-a'); assert.equal(x.length, 2); assert.ok(x[0].at < 300 && x[1].at >= 380, x.map((y) => y.at).join());
 });
 
 test('a committee answer older than the seating is asked again before it counts; a seat that says it twice is named (kanban #6928)', async () => {
@@ -346,20 +374,20 @@ test('a committee answer older than the seating is asked again before it counts;
   assert.deepEqual(liar.got.seats.map((s) => s.agrees), [true, false, true, true]); assert.match(liar.got.seats[1].why, /names another settlement committee/);
   // it lies, then stalls: its word stands, and it does not hold the join
   const stalls = await early6928((path, role, seat, n) => (path === 'committee' && seat === 'seat-b' ? (n === 1 ? THREE_WRONG() : new Promise(() => {})) : null));
-  assert.equal(stalls.got.seats[1].agrees, false); assert.ok(stalls.ms < HEADERS_MS + 3000, `${stalls.ms} ms`);
+  assert.equal(stalls.got.seats[1].agrees, false); assert.ok(stalls.ms < 3400, `${stalls.ms} ms`);
 });
 
 test('no seating yet when it was asked early: asked again after the draw, and the certificate that stands by then is taken (kanban #6928)', async () => {
-  const r = await early6928((path, role, seat, n) => (path === 'seating' && n === 1 ? new Response('no seating certificate for that round', { status: 404 }) : null));
-  assert.equal(r.got.ok, true, r.got.why); assert.equal(r.got.seating.settlement.missing, undefined); assert.deepEqual(keys(r.got.seating.settlement.seated), keys(r.drawn('settlement')));
-  assert.equal(r.of('seating', 'seat-a').length, 2); assert.ok(r.of('seating', 'seat-a')[1].at >= HEADERS_MS - 50, 'after the draw');
-  const never = await early6928((path) => (path === 'seating' ? new Response('no seating certificate for that round', { status: 404 }) : null)); assert.equal(never.got.seating.settlement.missing, true, 'and none is made up');
+  const r = await early6928((path, role, seat, n) => (path === 'seating' && n === 1 ? NOT_YET() : null)); assert.equal(r.got.ok, true, r.got.why);
+  assert.deepEqual(keys(r.got.seating.settlement.seated || []), keys(r.T('settlement'))); assert.equal(r.of('seating', 'seat-a').length, 2); assert.ok(r.of('seating', 'seat-a')[1].at >= 380, 'after the draw');
+  const never = await early6928((path) => (path === 'seating' ? NOT_YET() : null)); assert.equal(never.got.seating.settlement.missing, true, 'and none is made up');
 });
 
 test('seats that did not hold the round yet when they were asked early are compared all the same (kanban #6928)', async () => {
-  const r = await early6928((path, role, seat, n) => (path === 'committee' && n === 1 ? new Response('no', { status: 404 }) : null)); assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]);
-  const liars = await early6928((path, role, seat, n) => (path === 'committee' ? (n === 1 ? new Response('no', { status: 404 }) : THREE_WRONG()) : null)); assert.deepEqual(liars.got.seats.map((s) => s.agrees), [false, false, false, false]);
-  await assert.rejects(async () => settlementSignerNodesFrom(liars.got), /4 seats name other seats/);
+  const none = () => new Response('no', { status: 404 });
+  const r = await early6928((path, role, seat, n) => (path === 'committee' && n === 1 ? none() : null)); assert.deepEqual(r.got.seats.map((s) => s.agrees), [true, true, true, true]);
+  const liars = await early6928((path, role, seat, n) => (path === 'committee' ? (n === 1 ? none() : THREE_WRONG()) : null)); assert.deepEqual(liars.got.seats.map((s) => s.agrees), [false, false, false, false]);
+  assert.throws(() => settlementSignerNodesFrom(liars.got), /4 seats name other seats/);
 });
 
 // THE PAGE READS STANDING KEYS ONLY FOR A CENSUS THAT NEEDS THEM (kanban #1048): a census of template 1 and 2 bonds asks nothing new. tools/census-key-regtest.mjs checks the keys themselves.

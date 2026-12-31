@@ -160,34 +160,48 @@ export function slashHoldsOnNamedClaim({ got, read, contract, committee, advert,
     const attested = !!manifest && isAttested(manifest);
     const rule = attested ? { ok: true, payoutShares: null } : payoutRuleForRound(contract, manifest);
     if (!rule.ok) return no(`F's payout rule cannot be read: ${rule.why}`);
-    const reading = tableAgainstFinals({ claimed: table, roundId: rid, contract, attested, payoutShares: rule.payoutShares, entries: got.entries, finals: got.finals, committee, verify, feesOf });
-    if (!reading.ok) return no(`the table shown cannot be read: ${reading.why}`);
-    if (reading.differs.length) return no(`the table shown is not a correct table: ${reading.differs[0]}`);
-    if (!reading.complete) return no('the table shown is not shown to be exactly F: not every row has a threshold of FINALs');
-    if (!rebuiltBodyId && bodyCannotSay) return { slashed: undefined, why: bodyCannotSay };
-    if (!rebuiltBodyId) return no(`the correct table's body was not rebuilt${bodyRefused ? `: ${bodyRefused}` : ''}`);
+    // GUILTY ONLY BY BOTH COUNTS (ruling 23054, kanban #7761): the FINALs of every node drawn, and those of the drawn nodes that the locks of the table which this claim spends name. Of nine drawn
+    // only seven sat. Names alone can be written by a stranger who funds a lock, by five signers afterwards, or by the guardians; and a FINAL left out may be the one that speaks for the accused.
+    // arena-body rebuilds no table whose claimed locks name different seats
     const ours = new Set(table.claims.map((c) => `${nhex(c.outpoint.txid)}:${String(c.outpoint.outIdx)}`));
-    if (!spends.some((s) => s.kind === 'claim' && ours.has(nlow(s.outpoint)))) return no('that transaction claims no lock the round\'s table claims');
-    const rebuilt = rebuiltBodyId instanceof Uint8Array ? nhex(rebuiltBodyId) : nlow(rebuiltBodyId);
-    const found = offTableClaims({ spends, roundId: nhex(rid), correctBodyIds: [rebuilt] }).find((x) => x.txid === txid);
-    if (!found) return no(`transaction ${txid.slice(0, 16)} is the rebuild of the correct table`);
-    if (!found.offenders.includes(accused)) return no('the accused is not a named signer of that claim');
-    let why = found.why;
-    if (!spends.some((s) => s.one_signer_set === false)) {
+    const spent = spends.find((s) => s.kind === 'claim' && ours.has(nlow(s.outpoint)));
+    if (!spent) return no('that transaction claims no lock the round\'s table claims');
+    if (!Array.isArray(spent.lock.claim_keys) || !spent.lock.claim_keys.length) return { slashed: undefined, why: 'the claim reader here does not say which seats a lock names' };
+    const named = new Set(spent.lock.claim_keys.map(nlow));
+    /** The verdict where only the FINALs of `seats` count. */
+    const over = (seats) => {
+      const reading = tableAgainstFinals({ claimed: table, roundId: rid, contract, attested, payoutShares: rule.payoutShares, entries: got.entries, finals: got.finals, committee: seats, verify, feesOf });
+      if (!reading.ok) return no(`the table shown cannot be read: ${reading.why}`);
+      if (reading.differs.length) return no(`the table shown is not a correct table: ${reading.differs[0]}`);
+      if (!reading.complete) return no('the table shown is not shown to be exactly F: not every row has a threshold of FINALs');
+      if (!rebuiltBodyId && bodyCannotSay) return { slashed: undefined, why: bodyCannotSay };
+      if (!rebuiltBodyId) return no(`the correct table's body was not rebuilt${bodyRefused ? `: ${bodyRefused}` : ''}`);
+      const rebuilt = rebuiltBodyId instanceof Uint8Array ? nhex(rebuiltBodyId) : nlow(rebuiltBodyId);
+      const found = offTableClaims({ spends, roundId: nhex(rid), correctBodyIds: [rebuilt] }).find((x) => x.txid === txid);
+      if (!found) return no(`transaction ${txid.slice(0, 16)} is the rebuild of the correct table`);
+      if (!found.offenders.includes(accused)) return no('the accused is not a named signer of that claim');
+      if (spends.some((s) => s.one_signer_set === false)) return { slashed: true, why: found.why };
+      // A SPEND OF IT WITHOUT A LOCK (#6641: funded below the first session shown): read without it the claim holds too little, so it cannot be said
+      const cut = read.spends.find((s) => nlow(s.txid) === txid && !s.lock);
+      if (cut) return { slashed: undefined, why: `whether transaction ${txid.slice(0, 16)} is false cannot be said: the lock ${nlow(cut.outpoint)} is not read here` };
       const own = claimAgainstFinals({ spends: (read.spends || []).filter((s) => s.lock && nlow(s.lock.round_id) === nhex(rid)), txid, proved: reading.proved, roundId: rid, contract,
         payoutShares: rule.payoutShares, fees: feesOf(home), payees, entries: [...(ownEntries || []), ...got.entries] });
       if (own.false === null) return { slashed: undefined, why: `transaction ${txid.slice(0, 16)} is not the shown table's, and whether it is false cannot be said: ${own.why}` };
-      if (!own.false) return no(`transaction ${txid.slice(0, 16)} is not the shown table's, and no FINAL shows it false: ${own.why}`);
-      why = own.why;
-    }
-    held = { offence: OFF_TABLE_CLAIM, why: `the node is a named signer of claim ${txid.slice(0, 16)}: ${why}` };
+      return own.false ? { slashed: true, why: own.why } : no(`transaction ${txid.slice(0, 16)} is not the shown table's, and no FINAL shows it false: ${own.why}`);
+    };
+    let said = over(committee);
+    if (said.slashed) said = over(committee.filter((k) => named.has(nhex(k))));
+    if (!said.slashed) return said;
+    held = { offence: OFF_TABLE_CLAIM, why: `the node is a named signer of claim ${txid.slice(0, 16)}: ${said.why}` };
   } else if (got.row === NAMED_ROW_PAYEE) {
     // LEVEL 2 (rulings #1138 2, #1140): the judge's OWN payees and its OWN entries of the round, the proof's entries added - a filer that leaves an entry
     // out cannot make its player's payout look unpayable here. A judge that does not hold the round, or reads no payee, cannot say.
     if (!payees || !Array.isArray(ownEntries) || !ownEntries.length) return { slashed: undefined, why: 'this seat does not hold the round\'s entries and payees, so it cannot read who that claim may pay' };
     if (got.entries.some((e) => nhex(e.roundId) !== nhex(rid))) return no('an entry shown is of another round');
     const said = [];
-    const found = unpayableClaims({ spends, roundId: nhex(rid), entries: [...ownEntries, ...got.entries], payees, read: said }).find((x) => x.txid === txid);
+    // A SPEND OF IT WITHOUT A LOCK (#6641: funded below the first session shown) goes along: what the claim holds is not all read, so it cannot be said
+    const unlocked = read.spends.filter((s) => nlow(s.txid) === txid && !s.lock);
+    const found = unpayableClaims({ spends: [...spends, ...unlocked], roundId: nhex(rid), entries: [...ownEntries, ...got.entries], payees, read: said }).find((x) => x.txid === txid);
     // A PAYEE UNREAD HERE IS NO ANSWER (kanban #6609): said false, a seat that could not read the game's keys for a moment would keep a true proof as false
     const unread = !found && said.find((x) => x.txid === txid && x.unread.length);
     if (unread) return { slashed: undefined, why: `whether transaction ${txid.slice(0, 16)} pays only keys the round may pay cannot be read here: ${unread.unread[0]}` };

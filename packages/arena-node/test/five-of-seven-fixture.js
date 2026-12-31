@@ -13,7 +13,7 @@ import { resultFinality } from '../src/finality.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { assumeAssigned } from './assignment.js';
 import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
-import { contractFor, say, wait, opts, rand, b32, secretScalar, STAKE, joinAndPlay, WINNER, LOSER,
+import { claimLocks, contractFor, say, wait, opts, rand, b32, secretScalar, STAKE, joinAndPlay, WINNER, LOSER,
   RANDOMNESS, GENESIS_HASH, wordsAt, playFor, warmPlay, PLANTED_FIRST_MARK_DEADLINE, presentDay } from './window-fixture.js';
 import { CLOCK } from './block-clock.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
@@ -34,6 +34,7 @@ import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { HOSTED } from './plugins/hosted.js';
 import { untilEverySeatHolds } from './lock-round-fixture.js';
+import { askCommit } from './seat-ask.js';
 export const WINDOW = 800;
 export const NEEDED = 5;
 export const PAST = PLANTED_FIRST_MARK_DEADLINE + 100;          // past the round's start line
@@ -155,6 +156,7 @@ export async function joinWithTwoFirstMarks(w, custody) {
     assert.equal((await fetch(`${base}/handout`, { method: 'POST', body: encodeHandout(dealt.handout) })).status, 201);
     const joined = await fetch(`${base}/entry`, { method: 'POST', body: encodeEntryContract(entry) });
     assert.equal(joined.status, 201, await joined.text());
+    await claimLocks(base, eid, preimage);
     const l = await fetch(`${base}/lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(fields)) });
     assert.equal(l.status, 201, await l.text());
     const fl = await fetch(`${base}/fee-lock?entry=${toHex(eid)}`, { method: 'POST', body: JSON.stringify(lockFieldsToJson(feeFields)) });
@@ -301,7 +303,7 @@ export async function refundNow(w, run) {
   const voids = count((d) => !!d.round.entryVoid(run.eid));
   const both = count((d) => d.round.provenTwoFirstMarks(w.rid, run.eid));
   const commits = [];
-  for (const i of up) commits.push((await fetch(`http://127.0.0.1:${w.signerNodes[i].port}/forfeit-commit?${q}`, { method: 'POST' })).status);
+  for (const i of up) commits.push((await askCommit(w.signerNodes[i], w.signerNodes[up[0]], w.rid, run.eid)).status);
   const doors = [];
   for (const i of up) doors.push((await fetch(`http://127.0.0.1:${w.signerNodes[i].port}/forfeit?${q}`)).status);
   return { up: up.length, voids, both, wouldSign: commits.filter((s) => s === 200).length, commits, doors,

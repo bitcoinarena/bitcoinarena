@@ -5,6 +5,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { late7, untilTrue } from './late-outcome-fixture.js';
+import { askCommit } from './seat-ask.js';
 import { standing } from './lock-round-fixture.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
@@ -13,9 +14,9 @@ test('#7117 the loser asks the three returned seats for a refund while the other
   try {
     await w.markets();
     const loser = w.played[1];
-    const ask = (d, lock = '') => w.fetch(`http://127.0.0.1:${d.port}/forfeit-commit?round=${toHex(w.rid)}&entry=${toHex(loser.eid)}${lock}`, { method: 'POST' });
-    for (const lock of ['', '&lock=fee']) for (const d of w.nodes.slice(4)) {
-      const r = await ask(d, lock), why = await r.text();
+    const ask = (d, kind) => askCommit(d, w.nodes[0], w.rid, loser.eid, { kind, fetcher: w.fetch });
+    for (const kind of ['stake', 'fee']) for (const d of w.nodes.slice(4)) {
+      const r = await ask(d, kind), why = await r.text();
       assert.equal(r.status, 503, why);
       assert.match(why, /^not yet: .* ask again/);
     }

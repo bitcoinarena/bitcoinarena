@@ -65,6 +65,7 @@ test('5 of 7, a stake lock, path 1: signer nodes 0-3 record ENTRY_VOID on a real
     assert.equal(voidedFirst, 4, 'signer nodes 0-3 did not all record ENTRY_VOID: not the case the test names');
     assert.ok(!now.doors.some((s) => s >= 200 && s < 300), `a refund door answered 2xx - five signatures formed: ${JSON.stringify(now.doors)}`);
     assert.equal(now.kept, 0, 'a signer node keeps a refund of the lock');
+    assert.ok(!now.commits.includes(403), 'a seat refused the asker, not the refund');
     assert.ok(now.wouldSign < NEEDED, `${now.wouldSign} signer nodes would sign the refund: five form it`);
     assert.equal(now.lockHeld, true);
     assert.ok(!closed.doors.some((s) => s >= 200 && s < 300), `after the close a refund door answered 2xx: ${JSON.stringify(closed.doors)}`);
@@ -101,6 +102,7 @@ test('5 of 7, a stake lock, path 2: signer nodes 0-3 record ENTRY_VOID, then a l
     assert.equal(facts.proofAt4, true, 'signer node 4 kept no proof of two first marks');
     assert.ok(!now.doors.some((s) => s >= 200 && s < 300), `a refund door answered 2xx - five signatures formed: ${JSON.stringify(now.doors)}`);
     assert.equal(now.kept, 0, 'a signer node keeps a refund of the lock');
+    assert.ok(!now.commits.includes(403), 'a seat refused the asker, not the refund');
     assert.ok(now.wouldSign < NEEDED, `${now.wouldSign} signer nodes would sign the refund: five form it`);
     assert.equal(now.lockHeld, true);
     assert.ok(!closed.doors.some((s) => s >= 200 && s < 300), `after the close a refund door answered 2xx: ${JSON.stringify(closed.doors)}`);

@@ -28,6 +28,29 @@ for (const placed of [true, false]) test(`the window comes with its place ${plac
   assert.deepEqual(p.shown, [['wait', 'Deposit into your player wallet'], ['open', 'Deposit']]); assert.equal(p.places().length, 1); assert.equal(p.places()[0].kids.length, 1);
 });
 
+test('#6131: with records under the name not read, the window gets the notice until the player says it is his wallet', () => {
+  const id = '0123456789abcdef';
+  const offerWith = (kept, { full = false } = {}) => {
+    const p = page({ placed: true }), m = new Map(Object.entries(kept)), opened = [], out = [];
+    p.ctx.window.ARENA_BROWSER_STORE = () => ({ getItem: (k) => m.get(k) ?? null, setItem: (k, v) => { if (full) throw new Error('full'); m.set(k, v); }, removeItem: (k) => m.delete(k) });
+    p.ctx.window.ARENA_LOG_OUT = () => out.push('out');
+    p.ctx.window.ArenaDeposit.open = (h, o) => { opened.push(o); return { unmount() {} }; };
+    p.ctx.show({ restMsat: null }, { title: 'Deposit' });
+    return { notice: opened[0].notice, m, out };
+  };
+  const r = offerWith({ 'arena.wallet.unread': id });
+  assert.equal(r.notice.text, 'Some records under this name could not be read. If this is not your balance, sign in with your words.');
+  r.notice.onWords();
+  assert.deepEqual(r.out, ['out']);
+  assert.equal(r.m.has(`arena.wallet.own.${id}`), false);
+  r.notice.onMine();
+  assert.equal(r.m.get(`arena.wallet.own.${id}`), '1');
+  assert.equal(offerWith(Object.fromEntries(r.m)).notice, null);
+  assert.equal(offerWith({}).notice, null);
+  assert.equal(offerWith({ 'arena.wallet.unread': id, 'arena.wallet.own.ffffffffffffffff': '1' }).notice.text, r.notice.text);
+  assert.doesNotThrow(() => offerWith({ 'arena.wallet.unread': id }, { full: true }).notice.onMine());
+});
+
 // kanban #7016: an older wallet takes minutes to open. The player closed the box he waited in, and the deposit window came up again when the wallet was there.
 // The page's own openMoney over its own window functions; the offer is held open by hand
 const OPEN = part('    function openMoney(which, say', '\n    }\n') + '\n    }\n';

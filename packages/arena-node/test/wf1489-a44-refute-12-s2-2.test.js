@@ -11,6 +11,7 @@
 // ("that lock's refund key is not the handout player's") and its forfeit cannot gather the threshold: back only at its expiry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { lockRound } from './lock-round-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
 import { rand, secretScalar } from './window-fixture.js';
@@ -46,7 +47,7 @@ test('#1489-a44-refute-12-s2-2 a handout copying the player\'s A0 AND key, taken
   const w = await lockRound({ serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
   try {
     const base = (d) => `http://127.0.0.1:${d.port}`;
-    const key = rand(32); const e = rand(32);
+    const { key, secret } = keyPair(), e = rand(32);
     const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: key,
       ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: w.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD),
       needed: w.needed, curve: feldmanGroup });
@@ -78,7 +79,7 @@ test('#1489-a44-refute-12-s2-2 a handout copying the player\'s A0 AND key, taken
     const listed = await (await fetch(`${base(w.a)}/stake-lock?round=${toHex(w.rid)}&refund=${toHex(refundKeyOf(key))}`)).json();
     const row = listed.find((l) => l.outpoint === `${toHex(outpoint.txid)}:0`);
     assert.ok(row, 'the player\'s stake lock is not listed by its refund key');
-    const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${row.entryId}`);
+    const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${row.entryId}&sig=${returnSig(w, row.entryId, row, secret)}`);
     const fj = f.status === 200 ? await f.json() : { why: await f.text() };
     console.log('  FACTS a44-refute-12-s2-2 forfeit:', JSON.stringify({ ids, forfeit: f.status, why: String(fj.why || '').slice(0, 160) }));
     assert.equal(f.status, 200, `the player's stake is kept under different ids at the seats (${ids.join(' / ')}), so no forfeit gathers: ${fj.why}`);

@@ -7,11 +7,11 @@
 //
 //   node tools/founders-dkg.mjs plan   --founders <file of node keys, one per line, in share order> --network mainnet|regtest --dir <shared folder>
 //   node tools/founders-dkg.mjs deal   --store <this node's store.db> --dir <shared folder>        each founder: deal-<key>.bin
-//   node tools/founders-dkg.mjs sign   --store <this node's store.db> --dir <shared folder>        each, with the deals in: statement-<key>.json, or complaint-<key>-<dealer>.bin
+//   node tools/founders-dkg.mjs sign   --store <this node's store.db> --dir <shared folder>        each, with the deals in: statement-<key>.json
 //   node tools/founders-dkg.mjs finish --store <this node's store.db> --dir <shared folder>        each, with the statements in: keeps its shares in its store, prints census_key_0
 //
-// A founder that did not deal holds its share all the same as long as those that did reach the threshold; a founder that sees a bad deal publishes a complaint anyone can check, and
-// `sign` drops the deals that complaints in the folder prove. Every founder must sign one record, so run `sign` only when the folder holds every deal that will be used.
+// A founder that did not deal holds its share all the same as long as those that did reach the threshold; a founder that sees a bad deal is told
+// whose it is, writes nothing and signs nothing: the founders move that deal out of the folder and all sign again. Every founder must sign one record, so run `sign` only when the folder holds every deal that will be used.
 // `finish` prints the census_key_0 for genesis_parameters, and all founders must print the same bytes.
 import { randomBytes } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
@@ -22,7 +22,7 @@ import { CensusDkg } from '../src/dkg.js';
 import { feldmanGroup } from '../src/curve.js';
 import { CensusKeyStore } from '../src/census-key-store.js';
 import { censusKey0Shares } from '../../arena-protocol/src/census-key.js';
-import { censusDealId, censusComplaintHolds, decodeCensusComplaint, decodeCensusDeal, encodeCensusComplaint, founderRun, joinSignedCensusDeal, splitSignedCensusDeal } from '../../arena-protocol/src/census-dkg.js';
+import { censusDealId, decodeCensusDeal, founderRun, joinSignedCensusDeal, splitSignedCensusDeal } from '../../arena-protocol/src/census-dkg.js';
 import { CENSUS_KEY_SHARES_MAX, censusKey0Stands, genesisFor } from '../../arena-protocol/src/genesis.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 
@@ -45,7 +45,7 @@ function dkgOf(dir, id) {
   return { plan, run, dkg: new CensusDkg({ key: id.key, secret: id.secret, run, curve: feldmanGroup, random }) };
 }
 
-/** Takes the deals of the folder, each checked as a seat checks a signed deal, and what the complaints there prove. Answers the dealers it took. */
+/** Takes the deals of the folder, each checked as a seat checks a signed deal. Answers the dealers it took. */
 async function takeDeals(dkg, run, dir) {
   const took = [], refused = [];
   for (const f of inFolder(dir, /^deal-[0-9a-f]{64}\.bin$/)) {
@@ -56,11 +56,6 @@ async function takeDeals(dkg, run, dir) {
     if (!good) { refused.push(`${f}: not signed by its dealer for this run`); continue; }
     const r = await dkg.accept(new Uint8Array(parts.bytes));
     if (r.ok) took.push(toHex(deal.from)); else refused.push(`${f}: ${r.why}`);
-  }
-  for (const f of inFolder(dir, /^complaint-.*\.bin$/)) {
-    const c = decodeCensusComplaint(new Uint8Array(readFileSync(join(dir, f))));
-    const proven = await dkg.hearComplaint(c);
-    if (proven.ok) refused.push(`${f}: proves dealer ${toHex(c.dealer).slice(0, 16)} dealt badly`);
   }
   return { took, refused };
 }
@@ -91,7 +86,7 @@ export async function deal({ store, dir }) {
   } finally { id.db.close(); }
 }
 
-/** The check of every deal in the folder. Good: this founder's statement. Bad: its complaints, and no statement until the others have heard them. */
+/** The check of every deal in the folder. Good: this founder's statement. Bad: the dealers it names, no file and no statement; the founders settle it among themselves and start again. */
 export async function sign({ store, dir }) {
   const id = identityOf(store);
   try {
@@ -99,10 +94,7 @@ export async function sign({ store, dir }) {
     const { refused } = await takeDeals(dkg, run, dir);
     if (dkg.deals.size < p.threshold) throw new Error(`${dkg.deals.size} good deals in that folder, and the key needs ${p.threshold}${refused.length ? `: ${refused.join('; ')}` : ''}`);
     const checked = dkg.check();
-    if (checked.complaints.length) {
-      for (const c of checked.complaints) writeFileSync(join(dir, `complaint-${toHex(id.key)}-${toHex(c.dealer)}.bin`), encodeCensusComplaint(c));
-      return { ok: false, complaints: checked.complaints.map((c) => toHex(c.dealer)), refused };
-    }
+    if (checked.crooked.length) return { ok: false, complaints: checked.crooked, refused };
     const said = dkg.statement();
     writeFileSync(join(dir, `statement-${toHex(id.key)}.json`), `${JSON.stringify({ node: toHex(said.node), recordId: toHex(said.recordId), signature: toHex(said.signature) })}\n`);
     return { ok: true, dealers: dkg.deals.size, recordId: toHex(said.recordId), refused };

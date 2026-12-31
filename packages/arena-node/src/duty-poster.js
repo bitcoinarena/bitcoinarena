@@ -35,6 +35,7 @@ import { DUTY_KIND } from '../../arena-protocol/src/manifest-info.js';
 import { seriesId, seriesRound, isGridSeries } from '../../arena-protocol/src/series.js';
 import { protocolMostOf, mostOfGame } from './game-protocol-most.js';   // kanban #5937: one top for the duty and the floor; #4911: a day round its game version cannot speak is not playable
 import { takesNewRounds } from '../../arena-protocol/src/known-federations.js';
+import { unknownGuardiansRefusal } from './known-guardians.js';   // kanban #8030
 // kanban #3218
 import { configForNewRound } from '../../arena-protocol/src/ballot-chain.js';
 import { inForceCensusContract, versionOfCensus } from './in-force-read.js';
@@ -878,17 +879,26 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     return publicSender(hex);
   };
   const postSeries = async (line) => postSeriesLine(line, (await seatUrls()).map((u) => [u.replace(/^https?:\/\//, ''), u]), { fetchFn });
+  // kanban #8030: a federation without a list of its guardians' nodes is not posted in (regtest excepted), said once per federation
+  const unknownSaid = new Set();
+  const picks = (f) => {
+    if (!takesNewRounds(f)) return false;
+    const nid = networkIdHex();
+    const why = unknownGuardiansRefusal({ stakeMsat: 1n, federationId: fromHex(f) }, { network: nid ? networkOf(fromHex(nid)) : null });
+    if (why && !unknownSaid.has(f)) { unknownSaid.add(f); say({ federationSkipped: f.slice(0, 16), why }); }
+    return !why;
+  };
   const fedsNow = async () => {
     const own = self();
-    const named = String(env.ARENA_DUTY_FEDERATIONS || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x) && takesNewRounds(x));
+    const named = String(env.ARENA_DUTY_FEDERATIONS || '').split(',').map((x) => x.trim().toLowerCase()).filter((x) => /^[0-9a-f]{64}$/.test(x) && picks(x));
     // THE FEDERATIONS THE LAST THREE DAYS' GRIDS OF THE DUTY'S APPS NAMED, as this node holds them
     const ids = new Set(); for (const g of games()) for (const id of (await familyOf(g, gridBaseOf()))) ids.add(id);
     const since = BigInt(now() - 3 * 86400000);
     const creators = await shapeCreators(), nowMs = Number(now());
     const played = [...new Set(seat.heldTemplates().filter((t) => t && isGridSeries(t) && t.gameId && ids.has(toHex(t.gameId)) && BigInt(t.startTimeMs) >= since
       && templateStands(t, { creators, nowMs })   // from a grid that stands (kanban #6183)
-      && t.federationId instanceof Uint8Array && takesNewRounds(t.federationId)).map((t) => toHex(t.federationId)))];
-    return planFederations((await seatJson(`${own}/federations`)).federations || [], { named, played }).filter((f) => takesNewRounds(f));   // B's successor list and the OPEN fallback too (kanban #807)
+      && t.federationId instanceof Uint8Array && picks(toHex(t.federationId))).map((t) => toHex(t.federationId)))];
+    return planFederations((await seatJson(`${own}/federations`)).federations || [], { named, played }).filter(picks);   // B's successor list and the OPEN fallback too (kanban #807)
   };
 
   // A DAY OF RPS NAMES THE HEAD-TO-HEAD WINDOW (§13A, RULED 2026-11-10, kanban #1398): every seat takes it from audit36 on, and the day's duty
@@ -1223,6 +1233,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
 
   return {
     setting,
+    fedsNow,
     attach(ctx) {
       seat = ctx;
       say({ dutyDay: 'poster', setting, apps, feeRate, maxFeeRate, key: toHex(ctx.nodeKey).slice(0, 16) });

@@ -15,11 +15,12 @@ import { censusKeyCarrier, censusKeyAnchorSpend } from '../src/census-key-anchor
 import { censusKey0Shares, censusKeyAnchor, censusKeyBodyIn, censusKeyContract, censusKeyEnvelope, censusKeyRecordDue, censusKeyRecordId, censusKeyShares, censusHeightOfEpoch, decodeCensusKeyBody, encodeCensusKeyBody,
   encodeReshareList, reshareAnchor, reshareAnchorIn, reshareListIn, reshareReadyId, reshareWindow, standingKeysName } from '../../arena-protocol/src/census-key.js';
 import { CENSUS_KEY_VERSION, BOND_SUM_VERSION } from '../../arena-protocol/src/constants.js';
-import { lagrangeOf } from '../../arena-protocol/src/census-dkg.js';
+import { lagrangeOf, makeCensusComplaint, encodeCensusComplaint, censusComplaintHolds } from '../../arena-protocol/src/census-dkg.js';
 import { BOND_TEMPLATE_V3 } from '../../arena-protocol/src/bond-script.js';
 import { feldmanGroup } from '../src/curve.js';
 import { CensusDkg } from '../src/dkg.js';
 import { randomBytes } from 'node:crypto';
+import { scalarFrom32, FIELD } from '../../arena-protocol/src/shares.js';
 import { CENSUS_KEY_BOND_MIN, CENSUS_KEY_FIRST_HEIGHT, TESTNET4_CENSUS_KEY_FIRST_HEIGHT, censusKeyFirstHeight } from '../../arena-protocol/src/genesis.js';
 import { decodeCensusDeal, joinSignedCensusDeal, splitSignedCensusDeal, censusDealId, encodeCensusDeal, censusRunId, founderRun } from '../../arena-protocol/src/census-dkg.js';
 import { BOND_MATURITY_OFFSET } from '../../arena-protocol/src/bond-script.js';
@@ -121,6 +122,15 @@ function runOf(w) {
   return { runId: censusRunId({ networkId: NET, epoch: EPOCH, censusHeight, holders, threshold }), networkId: NET, epoch: EPOCH, censusHeight, holders, total, threshold, needed: threshold };
 }
 
+/** The dealer's complaint about its own deal, as code before ruling 21954 on #6273 built it: it proves itself. */
+async function complaintOf(evil, run, x, bytes) {
+  const deal = decodeCensusDeal(bytes);
+  const made = makeCensusComplaint({ deal, x, secret: evil.secret, nonce: (scalarFrom32(new Uint8Array(randomBytes(32))) % (FIELD - 1n)) + 1n, curve: feldmanGroup });
+  const proven = await censusComplaintHolds({ complaint: made, deal, holders: run.holders, curve: feldmanGroup });
+  assert.equal(proven.ok, true, proven.why);
+  return encodeCensusComplaint(made);
+}
+
 // WF20 e0-seat-census #1: ONE BONDED HOLDER DEALS ITSELF A CROOKED SHARE AND HOLDS ITS OWN COMPLAINT BACK. The share sealed to its own x does not open, which no
 // honest holder can see (each opens only its own). At the midpoint it says nothing; once the first honest holders have signed their statement (from
 // midpoint + 1, signed once per run) it hands its proven complaint to the rest. Those drop its deal, the first ones keep it: two records, none reaches the
@@ -129,8 +139,6 @@ function runOf(w) {
 test('wf20-e0-1: one holder\'s late complaint against its own crooked deal does not stop the census key', async () => {
   const w = network(Array.from({ length: 6 }, () => BOND));
   const evil = w.nodes[5];
-  // the evil seat runs modified code: its check never pushes the complaint it makes
-  evil.build({ work: async (job) => { const out = await censusKeyWork(job); return job.kind === 'check' && out && out.complaints ? { ...out, complaints: [] } : out; } });
   { const own = evil.run.pass; evil.run.pass = async () => { try { return await own(); } catch { return {}; } }; }   // its own crooked share fails its own finish: that is its loss alone
   await w.pass(2);
   const id = fromHex(w.nodes[0].run.status().run.runId);
@@ -143,12 +151,16 @@ test('wf20-e0-1: one holder\'s late complaint against its own crooked deal does 
   const bytes = encodeCensusDeal(d);
   const wire = joinSignedCensusDeal(bytes, schnorr.sign(censusDealId(decodeCensusDeal(bytes)), evil.secret));
   for (const n of w.nodes) n.db.prepare('UPDATE census_key_deals SET wire = ? WHERE dealer = ?').run(Buffer.from(wire), Buffer.from(evil.key));
-  // its proven complaint against its own deal, made by the real check with its own key
+  // ruling 21954 on #6273: a check makes no complaint, it only names the dealer it drops; the complaint here is built as older code built it
   const seen = await censusKeyWork({ kind: 'check', key: evil.key, secret: evil.secret, run, deals: [bytes] });
-  assert.ok(seen.complaints && seen.complaints.length >= 1, 'the evil seat holds a complaint that proves itself');
-  const complaint = seen.complaints[0];
+  assert.deepEqual(seen.bad, [toHex(evil.key)], 'the evil seat cannot open its own share');
+  assert.equal('complaints' in seen, false, 'and a check answers no complaint');
+  const complaint = await complaintOf(evil, run, mine.ids[0], bytes);
+  // ruling 21954 on #6273: a complaint in a peer's list is not read
+  let listed = 0;
+  { const own = evil.run.heldOf; evil.run.heldOf = (x) => { const h = own(x); if (!h) return h; listed++; return { ...h, complaints: [toHex(complaint)] }; }; }
   await w.to(midpoint);                 // the check at the midpoint: no honest holder can see the crooked share
-  assert.ok(w.nodes.slice(0, 5).every((n) => n.store.complaints(id).length === 0), 'no complaint heard at the midpoint');
+  assert.ok(w.nodes.slice(0, 5).every((n) => n.store.complaints(id).length === 0), 'no complaint kept at the midpoint');
   w.c.mine();                           // midpoint + 1: statements may be signed
   for (const n of w.nodes.slice(0, 3)) { await n.scan.pass(); await n.run.pass(); }   // the first three honest seats sign, as their passes come
   for (const n of w.nodes.slice(3, 5)) { const t = await n.run.takeComplaint(complaint); assert.equal(t.ok, false, `node ${n.index} refuses the late complaint`); }
@@ -157,12 +169,17 @@ test('wf20-e0-1: one holder\'s late complaint against its own crooked deal does 
   const honest = w.nodes.slice(0, 5).map((n) => n.run.status().run.state);
   console.log('records signed by honest holders:', honest.map((s) => (s.recordId || '').slice(0, 12)).join(' '), 'complete:', honest.map((s) => s.complete ?? null).join(' '));
   assert.ok(honest.every((s) => Number.isInteger(s.complete)), 'the five honest holders (threshold 5 of 6) make the key despite one holder\'s late complaint');
+  // ruling 21954 on #6273: no node keeps a complaint, no honest one drops the dealer, and the seat that could not open the deal keeps no share
+  assert.ok(listed > 0, 'a peer asked for the list that carries the complaint');
+  assert.ok(w.nodes.every((n) => n.store.complaints(id).length === 0), 'no complaint kept anywhere');
+  assert.ok(honest.every((s) => !(s.bad || []).includes(toHex(evil.key))), 'no honest holder dropped the dealer');
+  assert.equal(evil.run.status().run.state.complete ?? null, null, 'the seat that could not open a deal of the agreed set keeps no share');
 });
 
+// ruling 21954 on #6273: no complaint is taken at any height
 test('kanban #4814: a holder\'s complaint against its own deal is refused even before the statements, and the key forms', async () => {
   const w = network(Array.from({ length: 6 }, () => BOND));
   const evil = w.nodes[5];
-  evil.build({ work: async (job) => { const out = await censusKeyWork(job); return job.kind === 'check' && out && out.complaints ? { ...out, complaints: [] } : out; } });
   { const own = evil.run.pass; evil.run.pass = async () => { try { return await own(); } catch { return {}; } }; }   // its own crooked share fails its own finish: that is its loss alone
   await w.pass(2);
   const id = fromHex(w.nodes[0].run.status().run.runId);
@@ -173,11 +190,11 @@ test('kanban #4814: a holder\'s complaint against its own deal is refused even b
   const bytes = encodeCensusDeal(d);
   const wire = joinSignedCensusDeal(bytes, schnorr.sign(censusDealId(decodeCensusDeal(bytes)), evil.secret));
   for (const n of w.nodes) n.db.prepare('UPDATE census_key_deals SET wire = ? WHERE dealer = ?').run(Buffer.from(wire), Buffer.from(evil.key));
-  const seen = await censusKeyWork({ kind: 'check', key: evil.key, secret: evil.secret, run, deals: [bytes] });
-  const complaint = seen.complaints[0];
+  const complaint = await complaintOf(evil, run, mine.ids[0], bytes);
   await w.to(midpoint);
   // at the midpoint, before any statement: some seats would hear it and some not as the block turns, so nobody takes it
   for (const n of w.nodes.slice(0, 5)) { const t = await n.run.takeComplaint(complaint); assert.equal(t.ok, false, `node ${n.index} refuses a dealer's complaint about its own deal`); }
+  assert.ok(w.nodes.every((n) => n.store.complaints(id).length === 0), 'and none keeps it');
   for (let i = 0; i < 4; i++) { w.c.mine(); await w.pass(2); }
   const honest = w.nodes.slice(0, 5).map((n) => n.run.status().run.state);
   assert.equal(new Set(honest.map((s) => s.recordId)).size, 1, 'one record');

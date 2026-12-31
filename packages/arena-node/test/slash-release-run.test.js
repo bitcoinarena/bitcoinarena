@@ -22,6 +22,7 @@ import { tweakPoint } from '../src/curve.js';
 import { SLASH_CLOSE_SEC } from '../src/slash-held-run.js';
 import { createSlashRelease } from '../src/slash-release-run.js';
 import { startedIn } from '../src/slash-starts.js';
+import { byWhoSat } from '../src/arbiter.js';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const person = (n) => { const secret = taggedHash('ARENA/test/ReleaseRun', Uint8Array.from([n])); return { secret, key: schnorr.getPublicKey(secret), hex: toHex(schnorr.getPublicKey(secret)) }; };
@@ -135,10 +136,10 @@ test('a fallback carries the same OP_RETURN fields and a table of the same forma
 });
 
 // ---- THE RUN: eight panel members, each with its own store, reading each other at their doors ----
-function world({ lossesOk = true, federationsOf = async () => federations, tip = () => START_HEIGHT + 1, cut = () => false, serve = (k, body) => body, handles = undefined, logs = null,
-  portOf = null, hang = () => false, keyOf = reserveKey, txOut = undefined, chainTimeAt = null, strangers = new Map(), offence = 'X', rules = contract, steppedOut = false, feeCoinRead = true, prevoutsOf = undefined, held = new Map(), spenderOf = undefined, clocksOf = clocks } = {}) {
+function world({ startGiven = null, coinSats = 700n, coinScript = feeCoin.script, lossesOk = true, federationsOf = async () => federations, tip = () => START_HEIGHT + 1, cut = () => false, serve = (k, body) => body, handles = undefined, logs = null,
+  portOf = null, hang = () => false, keyOf = reserveKey, txOut = undefined, chainTimeAt = null, strangers = new Map(), offence = 'X', rules = contract, steppedOut = false, feeCoinRead = true, prevoutsOf = undefined, held = new Map(), spenderOf = undefined, clocksOf = clocks, judgeOf = () => async () => ({ verdict: true, held: { offence } }) } = {}) {
   let lossReads = 0;
-  const start = startUnder(clocksOf);
+  const start = startGiven || startUnder(clocksOf);
   const members = [...A, ...B];
   const runs = new Map();
   const sent = [], kept = [], paid = [];
@@ -161,7 +162,7 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
   const entries = [...(steppedOut ? [] : [started]),
   ...members.map((p) => ({ pubkey: p.key, txid: b32(1), vout: 0, bondSats: String(BOND), advert: { bondScriptTemplateVersion: 3, censusKey: census.key, ownerPubkey: accused.key, bondMaturityHeight: MATURITY } })),
   ...[...strangers.keys()].map((hex) => ({ pubkey: fromHex(hex), txid: b32(1), vout: 0, bondSats: String(BOND), advert: {} }))];
-  const feeFunding = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b32(9), vout: 0, sequence: 0 }], outputs: [{ value: 700n, script: feeCoin.script }], witnesses: [[new Uint8Array(64)]] });
+  const feeFunding = serializeSpend({ version: 2, locktime: 0, inputs: [{ txid: b32(9), vout: 0, sequence: 0 }], outputs: [{ value: coinSats, script: coinScript }], witnesses: [[new Uint8Array(64)]] });
   // `held`: the transactions this seat's own node holds beside the start's, in its mempool or in a block (display txid -> bytes)
   // `feeCoinRead` false: the seat's node has no transaction index and the fee coin is older than the blocks it reads for one; `prevoutsOf` what the start's own block says its inputs spent
   const rawTx = async (txid) => (txid === start.hex ? start.raw : feeCoinRead && txid === toHex([...feeCoin.txid].reverse()) ? feeFunding : held.get(txid) ?? null);
@@ -177,7 +178,7 @@ function world({ lossesOk = true, federationsOf = async () => federations, tip =
     runs.set(p.hex, createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks: clocksOf, db: dbs.get(p.hex), tweakPoint,
       tipHeight: async () => tip(), entriesAtTip: async () => entries, rawTx, unspent: async () => true, txOut, chainTimeAt, spenderOf,
       ...(steppedOut ? { startedAtTip: async () => startedIn({ entries, excluded: [{ ...started, step: 'update', why: 'the newest update of that node says serving = false' }] }) } : {}), ...(prevoutsOf ? { prevoutsOf: prevoutsOf === true ? spentByStart : prevoutsOf } : {}),
-      fetchProof: async () => proofBytes, judge: Object.assign(async () => ({ verdict: true, held: { offence } }), { read: () => ({ ok: true, roundId, contract: rules }) }),
+      fetchProof: async () => proofBytes, judge: Object.assign(judgeOf(p.hex), { read: () => ({ ok: true, roundId, contract: rules }) }),
       panelsOf: () => ({ ok: true, ...panels }), ...(handles ? { handles } : {}), ...(logs ? { log: (l) => logs.push(l) } : {}), lossesFor: async () => (lossReads++, (typeof lossesOk === 'function' ? lossesOk(p.hex) : lossesOk) ? { ok: true, losses: new Map([[player.hex, LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) } : { ok: false, why: 'no seat answers' }),
       federations: federationsOf, portFor: async () => port, scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`),
       reserveKeyOf: async (fid) => keyOf(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf, send: async (hex) => { sent.push({ by: p.hex, hex }); if (hang(p.hex)) return new Promise(() => {}); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, fetchFn: fetchOf(p.hex) }));
@@ -233,12 +234,59 @@ async function releasedIn(how) {
   return { w, tables };
 }
 
+test('kanban #7215: a start mined with its coin mostly paid back to the filer repays the fee it paid, not the coin', async () => {
+  const outputs = [...startTx.outputs, { value: 899_300n, script: feeCoin.script }];
+  const raw = serializeSpend({ ...startTx, outputs, witnesses: parseTransaction(startRaw).witnesses }), txid = parseTransaction(raw).txid;
+  const startGiven = { raw, txid, hex: toHex([...txid].reverse()) };
+  const w = world({ startGiven, coinSats: 900_000n });
+  for (let i = 0; i < 2; i++) for (const p of w.members) await w.runs.get(p.hex).pass();
+  const release = w.runs.get(w.members[0].hex).served(startGiven.hex).release;
+  assert.ok(release && release.table, 'the release is built');
+  const paid = decodeSlashPayoutTable(fromHex(release.table)).outputs.filter((o) => o.pays === 'filer').map((o) => o.value);
+  assert.deepEqual(paid, [700n], 'the filer gets back the 700 sat its start paid the miner');
+});
+
+test('kanban #7215: a filer whose repayment no Bitcoin node relays (not P2TR, or under 330 sat) is repaid nothing, and the release has no output to it', async () => {
+  const filerOutputs = async (how) => {
+    const w = world(how);
+    for (let i = 0; i < 2; i++) for (const p of w.members) await w.runs.get(p.hex).pass();
+    const release = w.runs.get(w.members[0].hex).served(w.startHex).release;
+    assert.ok(release && release.table, 'the release is built');
+    assert.ok(w.sent.length, 'and sent');
+    return decodeSlashPayoutTable(fromHex(release.table)).outputs.filter((o) => o.pays === 'filer').map((o) => o.value);
+  };
+  assert.deepEqual(await filerOutputs({ coinSats: 330n }), [330n], 'a P2TR coin of 330 sat is repaid');
+  assert.deepEqual(await filerOutputs({ coinSats: 1n }), [], 'a 1 sat coin is under dust');
+  assert.deepEqual(await filerOutputs({ coinSats: 329n }), [], 'a 329 sat coin is under dust');
+  assert.deepEqual(await filerOutputs({ coinScript: fromHex('51') }), [], 'OP_TRUE is no standard output');
+  assert.deepEqual(await filerOutputs({ coinScript: fromHex(`0020${'73'.repeat(32)}`) }), [], 'a P2WSH coin is not P2TR');
+});
+
 test('#7187, the second half: a node that steps out after its start and stays out is released all the same, by the very table its signers build with the node in the census', async () => {
   const stays = await releasedIn({}), out = await releasedIn({ steppedOut: true });
   assert.ok(stays.tables[0]);
   assert.deepEqual(out.tables, stays.tables, 'every signer, byte for byte the table of a node that stayed');
   assert.ok(out.w.sent.length >= 1, 'and the release goes out');
   assert.equal(new Set([...out.w.sent, ...stays.w.sent].map((x) => toHex(parseTransaction(fromHex(x.hex)).txid))).size, 1, 'one transaction, whoever sends it, and the one of a node that stayed');
+});
+
+test('#7761: a slash that has started goes out by the same table, whatever seatings its guilty certify after the start and whoever holds them', async () => {
+  const drawn = Array.from({ length: 9 }, (_, i) => person(i + 70).key), sat = drawn.slice(0, 7), signed = new Set(sat.slice(2)), own = sat.slice(0, 5), plain = await releasedIn({});
+  const over = (seats) => ({ slashed: seats.filter((k) => signed.has(k)).length >= 5, why: 'five of them signed' });
+  for (const [name, certificates] of [['after the first', () => [sat, own]], ['before it', () => [own, sat]], ['at half of the signers', (hex) => (B.some((p) => p.hex === hex) ? [sat, own] : [sat])],
+    ['one without the accused', () => [sat, sat.slice(1)]], ['of three of them and the two who never sat', () => [sat, [...sat.slice(0, 3), ...drawn.slice(7)]]]]) {
+    const judgeOf = (hex) => async () => { const v = byWhoSat({ over, drawn, accused: sat[0], seatings: () => certificates(hex) }); return { verdict: v.slashed, why: v.why, held: { offence: 'X' } }; };
+    const { w, tables } = await releasedIn({ judgeOf });
+    assert.deepEqual(tables, plain.tables, name);
+    assert.ok(w.sent.length >= 1, `${name}: the release goes out`);
+  }
+});
+
+test('#7761: a panel member asks its judge about a slash that has started: with the height of its start', async () => {
+  const asked = new Set(), plain = await releasedIn({});
+  const { w, tables } = await releasedIn({ judgeOf: () => async (_bytes, at) => { asked.add(at?.startHeight); return at?.startHeight ? { verdict: true, held: { offence: 'X' } } : { verdict: undefined, why: 'no certificate here' }; } });
+  assert.deepEqual([tables, [...asked].map((h) => typeof h)], [plain.tables, ['number']]);
+  assert.ok(w.sent.length >= 1);
 });
 
 test('a fee coin this seat cannot read by itself: off the start\'s own block the same table byte for byte, and with neither read no table and no signature, said once', async () => {

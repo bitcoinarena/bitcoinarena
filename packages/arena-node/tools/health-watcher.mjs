@@ -22,6 +22,7 @@
  *           k. our timed jobs: one whose last three runs failed (live timers only, HW_TIMERS_SKIP leaves some out, kanban #6973)
  *           l. the explorer (HW_EXPLORER_URL, kanban #6980): no entry stored while the seats hold newer ones, or its list not answering
  *           j. once an hour each seated gateway claim at its seat: proof, e-cash, renewal (HW_CLAIMS, kanban #6969)
+ *           n. a seat's clock over 10 s off, or three quarters of the key epochs' numbers used (kanban #6202)
  *           m. each guardian database in RAM (HW_MIRRORS, kanban #6966): its mirror on disk not written for 5 min
  *           c2. per game, today's and tomorrow's held series read by the game's pinned client, the first round seated 30 min before its
  *              start, no grid held back and no round refused for its client (kanban #5114, tools/health-watcher-playable.mjs)
@@ -65,13 +66,16 @@ import { faucetsConfig, faucetsDue, readFaucets, assessFaucets, faucetsLine } fr
 import { timersConfig, readTimerJobs, assessTimerJobs, timerJobsLine } from './health-watcher-timers.mjs';   // kanban #6973
 import { explorerConfig, readExplorer, assessExplorer, explorerLine } from './health-watcher-explorer.mjs';   // kanban #6980
 import { claimsConfig, readClaims, claimsDue, assessClaims, claimsLine } from './health-watcher-claims.mjs';   // kanban #6969
+import { readUnsettled, assessUnsettled } from './unsettled-rounds.mjs';   // kanban #8214
 import { mirrorsConfig, readMirrors, assessMirrors, mirrorsLine } from './health-watcher-mirrors.mjs';   // kanban #6966
-import { openWindows, applyPlanned, autoWindow, rollsIn } from './health-watcher-planned.mjs';
+import { openWindows, applyPlanned, autoWindow, rollsIn, coverNames } from './health-watcher-planned.mjs';
 import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './health-watcher-bots.mjs';   // kanban #3893
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
 import { silentConfig, watchSilent } from './health-watcher-silent.mjs';   // kanban #6104
+import { keyEpochConfig, assessKeyEpochs, clockOff } from './health-watcher-keyepochs.mjs';   // kanban #6202
 import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
+import { gatherCensusNumbers, censusNumberProblems } from './health-watcher-census-number.mjs';   // kanban #7945
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
 
 const H = process.env.HOME || '/home/arena';
@@ -131,12 +135,14 @@ export function config(env = process.env, argv = []) {
     playtestFile: env.HW_PLAYTEST_FILE || `${H}/blwp-testnet4/ops/playtest-5112.json`,   // kanban #5112: the daily play test's last run (pushed by the test laptop)
     wallet: walletConfig(env),                          // the posting wallet's days of postings (./health-watcher-wallet.mjs, #4475)
     federations: federationsConfig(env),                // h. the federations' guardians (./health-watcher-federations.mjs, #6960)
+    keyEpochs: keyEpochConfig(env),                    // n. the seats' clocks and the key epochs' numbers (./health-watcher-keyepochs.mjs, #6202)
     hostMem: hostMemConfig(env),                        // i. the hosts' swap and largest processes (./health-watcher-hostmem.mjs, #6949)
     faults: faultsConfig(env),                          // m. the lasting faults in the seats' logs (./health-watcher-faults.mjs, #7620)
     faucets: faucetsConfig(env),                        // n. the welcome pools and the gateways' funds (./health-watcher-faucets.mjs, #5974, #5940)
     timers: timersConfig(env),                          // k. our timed jobs (./health-watcher-timers.mjs, #6973)
     explorer: explorerConfig(env),                      // l. the explorer (./health-watcher-explorer.mjs, #6980)
     claims: claimsConfig(env),                          // j. the seated gateway claims (./health-watcher-claims.mjs, #6969)
+    unsettled: { minutes: n('HW_UNSETTLED_MINUTES', 20) },   // o. paid rounds not settled in time (./unsettled-rounds.mjs, #8214)
     mirrors: mirrorsConfig(env),                        // m. the mirrors of the guardian databases in RAM (./health-watcher-mirrors.mjs, #6966)
     pubs: pubsConfig(env, H),
     bots: botsConfig(env),                              // g. the testnet LNDs and the test bots' top-ups (./health-watcher-bots.mjs, kanban #3893)                           // f. the round publications on both chains (./health-watcher-pubs.mjs)
@@ -182,7 +188,7 @@ export async function gather(io, cfg, state, nowMs) {
   // b. every seat's /identity, four at once
   const all = [...cfg.testHost.map((b) => ({ base: b, machine: 'testHost' })), ...cfg.mac.map((b) => ({ base: b, machine: 'mac' }))];
   for (let i = 0; i < all.length; i += 4) {
-    await Promise.all(all.slice(i, i + 4).map(async (s) => { const a = await io.identity(s.base); f.seats.push({ ...s, unit: cfg.unitOf(s.base), ok: !!a.ok, key: a.key || null, why: a.why || null }); }));
+    await Promise.all(all.slice(i, i + 4).map(async (s) => { const a = await io.identity(s.base); f.seats.push({ ...s, unit: cfg.unitOf(s.base), ok: !!a.ok, key: a.key || null, why: a.why || null, offMs: a.offMs ?? null }); }));
   }
   f.seats.sort((a, b) => all.findIndex((x) => x.base === a.base) - all.findIndex((x) => x.base === b.base));
   const units = [...new Set(f.seats.map((s) => s.unit).filter(Boolean))];
@@ -192,6 +198,7 @@ export async function gather(io, cfg, state, nowMs) {
   // c. who posted each day: the seat that has seen the most postings
   for (const b of cfg.dutySeats) { const a = await io.get(b, '/duty', 15000); if (a.ok) f.duty.push(a.body); }
   f.shortfalls = await gatherShortfalls(io, cfg, f);
+  f.censusNumbers = await gatherCensusNumbers(io, f);
   // d. our pending transactions and the tip
   for (const b of cfg.pendingSeats) { const a = await io.get(b, '/pending', 20000); if (a.ok) f.pending.push(a.body); }
   // the drawn nodes that answer: our seats' keys, and - only while some app's next hour looks bad - the census nodes' /owner/version
@@ -255,6 +262,8 @@ export async function gather(io, cfg, state, nowMs) {
   // j. the seated gateway claims (kanban #6969), read only: the seats due this pass
   const claimSeats = io.claims ? claimsDue(cfg.claims, state.gwClaims, nowMs) : [];
   f.claims = claimSeats.length ? await io.claims(claimSeats).catch((e) => claimSeats.map((x) => ({ ...x, error: e.message }))) : null;
+  // o. paid rounds not settled in time (kanban #8214), read only: one list request per seat
+  f.unsettled = await readUnsettled(io.get, cfg.listSeats, nowMs, { minutes: cfg.unsettled.minutes, clear: state.unsettled?.clear, first: state.unsettled?.first }).catch((e) => ({ error: e.message }));
   // m. when each guardian database in RAM was last mirrored to disk (kanban #6966), read only
   f.mirrors = io.mirrors && cfg.mirrors.groups.length ? await io.mirrors(cfg.mirrors).catch((e) => cfg.mirrors.groups.map((x) => ({ name: x.name, error: e.message }))) : null;
   return f;
@@ -410,6 +419,9 @@ export function assess(f, prev, cfg) {
   // c3. ROUNDS THAT ENDED VOID SHORT OF ATTESTOR WORDS (kanban #6095, the seats' GET /duty attestShortfalls)
   shortfallProblems(f, st, { problems, nowMs, seatName, appName });
 
+  // c4. ONE NUMBER AT EVERY SEAT FOR THE CENSUS KEY'S PROOFS (kanban #7945, the seats' GET /census-key)
+  censusNumberProblems(f, { problems, seatName, streak, confirm: cfg.confirm });
+
   // d. PENDING TRANSACTIONS AND MINER C
   // f. the round publications first: their mempool ones join the pending txs for miner C
   if (f.chains) assessPubs(f, st, cfg.pubs, problems, fixes, nowMs);
@@ -490,6 +502,7 @@ export function assess(f, prev, cfg) {
 
   // i. THE HOSTS' MEMORY (kanban #6949)
   assessHostMem(f.hostMem, cfg.hostMem, problems, streak, st, nowMs, cfg.confirm);
+  assessKeyEpochs(f.seats.map((s) => ({ base: s.base, name: coverNames(`seat-down:${s.base}`, cfg)[1] || String(s.base).replace(/^https?:\/\//, ''), offMs: s.offMs })), cfg.keyEpochs, problems, streak, nowMs, cfg.confirm);
 
   // m. A FAULT THAT LASTS (kanban #7620)
   assessFaults(f.faults, cfg.faults, problems, st, nowMs);
@@ -505,6 +518,9 @@ export function assess(f, prev, cfg) {
 
   // j. THE GATEWAY CLAIMS (kanban #6969)
   assessClaims(f.claims, cfg.claims, problems, streak, st, nowMs, cfg.confirm);
+
+  // o. PAID ROUNDS NOT SETTLED IN TIME (kanban #8214)
+  assessUnsettled(f.unsettled, { ...cfg.unsettled, confirm: cfg.confirm }, problems, streak, st, nowMs);
 
   // m. THE MIRRORS (kanban #6966)
   assessMirrors(f.mirrors, cfg.mirrors, problems, streak, st, nowMs, cfg.confirm);
@@ -741,11 +757,11 @@ export function realIo(cfg) {
     get,
     identity: async (base, timeoutMs = 8000) => {
       try {
-        const r = await fetch(base + '/identity', { signal: AbortSignal.timeout(timeoutMs) });
+        const sentMs = Date.now(), r = await fetch(base + '/identity', { signal: AbortSignal.timeout(timeoutMs) }), offMs = clockOff({ dateMs: Date.parse(r.headers.get('date')), sentMs, gotMs: Date.now() });   // #6202
         if (!r.ok) return { ok: false, why: `HTTP ${r.status}` };
         const b = Buffer.from(await r.arrayBuffer());
-        if (b.length === 32) return { ok: true, key: b.toString('hex') };
-        try { const j = JSON.parse(b.toString()); return { ok: true, key: j.node || j.key || null }; } catch { return { ok: true, key: null }; }
+        if (b.length === 32) return { ok: true, key: b.toString('hex'), offMs };
+        try { const j = JSON.parse(b.toString()); return { ok: true, key: j.node || j.key || null, offMs }; } catch { return { ok: true, key: null, offMs }; }
       } catch (e) { return { ok: false, why: e.name === 'TimeoutError' ? `no answer in ${Math.round(timeoutMs / 1000)} s` : e.message }; }
     },
     units: async (units) => {

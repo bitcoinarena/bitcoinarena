@@ -1,0 +1,22 @@
+sync 27e33ce920
+src/arena-ui/index.html     const nextKept = (id, left) =>
+src/arena-ui/index.html     const otherKeptLocks = async (id, search, left = false) => {
+src/arena-ui/index.html     window.ARENA_STAKES_ON = (id) => {
+src/arena-ui/index.html       const nameIt = async (entry) =>
+src/arena-ui/index.html       const seatsSaid = async (sent, entry) => {
+src/arena-ui/index.html           const namedIn = async (eid, bytes, playerSig) => {
+src/arena-ui/index.html       for (const l of mine().filter((x) => x.doubt && x.ask && (!beside || x.player16 === beside.player16))) {
+packages/arena-client/src/stakes.js export function stakesOf(
+packages/arena-client/src/kept-press.js export function entryToSend(
+packages/arena-client/src/kept-press.js export function pressRefused(
+packages/arena-client/src/page-lock.js export function keptLocks(storage, roundIdHex) {
+packages/arena-client/src/page-lock.js export function onLockRecord(
+packages/arena-client/src/page-lock.js async function keptLockStake(ask) {
+packages/arena-client/src/page-lock.js export async function takeUpStake(
+packages/arena-client/src/page-lock.js async function earlierStakeAt(
+packages/arena-client/src/page-lock.js async function unnamedStake(
+packages/arena-client/src/page-lock.js function keepHeldLock(
+packages/arena-client/src/page-lock.js const settleLock = (
+packages/arena-client/src/page-lock.js export async function reconcileKeptLock(
+packages/arena-client/src/page-lock.js export function bindLockEntry(
+packages/arena-client/src/page-lock.js export function markLockCommitted(

@@ -44,11 +44,11 @@ function tab({ local, session = store(), t = null, connectMs = 20, needsTap = fa
   const pocket = startPocketLobby({ win: {}, doc: {}, session, local, mount: () => ({ client, state, ready }) }); pocket.stop();
   const w = { crypto: webcrypto, atob, TextEncoder, Uint8Array, DataView, Number, String, Object, Promise, Date, Set, Map, Math, Array, URLSearchParams, setTimeout, setInterval, clearInterval,
     console: { log() {}, warn: (x) => said.push(x), error: (x) => said.push(x) }, sessionStorage: session, location: new URL(`${SEAT1}/index.html`), fetch: t && t.fetch, verify: t && t.verify,
-    C: { ...H, ...K }, tab: () => session, store: () => local, ARENA_POCKET: pocket, document: { createElement: () => ({}) }, goHosted() {},
+    C: { ...H, ...K }, tab: () => session, store: () => local, ARENA_POCKET: pocket, document: { createElement: () => ({}), addEventListener() {} }, goHosted() {},
     ARENACLIENT: { fromHex, toHex, tabSeed, roundPays, handoffSessionSecret: H.handoffSessionSecret, handoffSessionPkcs8: H.handoffSessionPkcs8 } }, said = [];
   w.window = w; vm.createContext(w);
   vm.runInContext(part('    window.ARENA_ENTRY_PROOF = async function entryProof', '    async function joinTheRoundIfOneWasNamed'), w);
-  vm.runInContext(`(() => {${part('      const openingMoves = new Map();', '      // THE WAY BACK (§25B.4)')}})();`, w);
+  vm.runInContext(`(() => { let offered = null;\n${part('      const waitOwned = new Map()', '      // THE TAB WAS CLOSED WHILE HE WA')}${part('      const openingMoves = new Map();', '      // THE WAY BACK (§25B.4)')}})();`, w);
   return { w, session, connect, said, pocket };
 }
 // a paid move staked from the first tab: the record the page keeps of it (index.html ARENA_HANDOFF) carries the public half only
@@ -92,6 +92,13 @@ test('#6550 the newest record is another wallet\'s of this browser: this wallet\
 test('#6550 a round of a game that hides no choice is not looked at, nor is one without an entry', async () => {
   const s = await both(); H.handoffRemember(s.local, { ...H.handoffRecordOf(s.local, s.old.handoff.round), entry: null }); const next = tab({ local: s.local, t: s.t, connectMs: 20 }); next.w.ARENA_GAMES_FULL = [{ id: s.now.handoff.game, manifest: { resultType: 1 } }]; H.handoffRemember(s.local, { ...H.handoffRecordOf(s.local, s.now.handoff.round), session: 'ab'.repeat(32) });
   await next.w.ARENA_HOSTED_MOVE_ON(); await new Promise((ok) => setTimeout(ok, 1500)); s.end(); assert.deepEqual([s.old.bodies.length, s.now.bodies.length], [0, 0]); assert.ok(!H.handoffRecordOf(s.local, s.old.handoff.round).returned);
+});
+test('#7940 the pocket of a closed tab taken back for its round: that one is tried beside this tab\'s newer round, whatever its game is and before its entry has a name', async () => {
+  for (const took of [true, false]) {
+    const s = await both(), session = store(), asked = [], old = s.old.handoff.round; H.handoffPendingKeep(session, { ...s.now.handoff, session: s.key.pkcs8Hex }, { clients: [s.now.handoff.client], threshold: 5 }); H.handoffRemember(s.local, { ...H.handoffRecordOf(s.local, old), entry: null });
+    if (took) session.setItem('arena.seed.tookback', 'ab'.repeat(8) + ':' + old); const next = tab({ local: s.local, session, t: s.t, connectMs: 20 }); next.w.ARENA_GAMES_FULL = [{ id: s.now.handoff.game, manifest: { resultType: 1 } }]; next.w.ARENA_STAKES_ON = (id) => { asked.push(id); return Promise.resolve(true); };
+    try { await next.w.ARENA_HOSTED_MOVE_ON(); await until(() => asked.includes(s.now.handoff.round) && (!took || asked.includes(old)), 3000, 'the rounds are tried'); } finally { s.end(); } assert.equal(asked.includes(old), took);
+  }
 });
 test('#6120 the node\'s address opened again without the login page: the kept seed is still a pocket\'s, so the lobby finds the wallet frame', () => {
   const src = part('function arenaSeedKeeper(', '\n    try {\n      window.ARENA_SEED_KEEPER'), Keeper = pageFunction(PAGE_URL, [], src, '; return arenaSeedKeeper;')();

@@ -449,7 +449,7 @@ export function loadKept(plugin) {
   if (!k || !k.unloaded) return { ok: true, loaded: false };
   for (const [hash, core] of plugin.cores || []) {
     let meta;
-    try { meta = sandboxChecked(core).meta; } catch (e) { return { ok: false, why: `game "${plugin.manifest.gameName}": core ${String(hash).slice(0, 16)} does not load in its sandbox: ${e.message}` }; }
+    try { meta = sandboxChecked(core).meta; } catch (e) { return { ok: false, why: `game "${plugin.manifest.gameName}": core ${String(hash).slice(0, 16)} does not load in its sandbox: ${e.message}`, later: true }; }   // tried again at the next ask (#7788)
     if (meta && !meta.decide && !meta.core) return { ok: false, why: `game "${plugin.manifest.gameName}": core ${String(hash).slice(0, 16)} exports neither DECIDE nor CORE` };
   }
   k.unloaded = false; k.loadedMs = Date.now();

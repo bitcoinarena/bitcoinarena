@@ -162,3 +162,58 @@ test('#7593 the header: neither the number of the last visit nor 0 while the wal
   assert.equal(say({ ARENA_WALLET_BALANCE: last }), ''); assert.equal(say({ ARENA_WALLET_BALANCE: { sats: 0 } }), ''); assert.equal(say({ ARENA_WALLET_BALANCE: { sats: 500 } }, { now }), '', 'another federation\'s sats stay said'); assert.equal(say({}, { now }), '');
   assert.equal(say({ ARENA_WALLET_BALANCE: { sats: 2700 }, ARENA_WALLETS: new Map([['aa', {}]]) }, { now }), '');
 });
+
+// kanban #7595: A NOTE SPENT ELSEWHERE is read from the wallet's own point where the relay's points may not be used (the lobby that holds the phrase only learns them, and a page without them):
+// without it the refused payment read the whole history, minutes for nothing.
+const LEARN_ONLY = () => ({ load: async () => ({ point: null }), save: async () => true, learnOnly: true });
+const right = (F) => String(Math.round(F.sats() * 1000));
+
+test('#7595-1 a wallet read back once, its notes spent at another copy, a payment refused as spent: read on from its own point, never the whole history, and the balance is right', async () => {
+  for (const [what, points] of [['the lobby, points only learned', LEARN_ONLY()], ['no restore points', undefined]]) {
+    const { F, B, main } = await played(); B.points = points;
+    const w = await B.signIn(); assert.equal(await w.balanceMsat(), '2700000', what);
+    F.others += 5000; await main.sendEcash('2700000'); await main.receive('300000'); F.quiet();
+    await w.sendEcash('100000');
+    assert.deepEqual([F.reads, F.fromPoint], [0, 1], what); assert.equal(await w.balanceMsat(), right(F), what); assert.equal(right(F), '200000', what);
+  }
+});
+
+test('#7595-2 a wallet made new here has no point of its own, and the wallet frame keeps the points it may use: spent elsewhere there, the whole read as before', async () => {
+  const F = federation(), B = browser(F); B.points = LEARN_ONLY(); await B.handOver({ seed: SEED, welcome: true });
+  const w = await B.reload(); await w.receive('3000000');
+  const other = await browser(F).pocket(); await other.sendEcash('3000000'); await other.receive('300000'); F.quiet();
+  await w.sendEcash('100000');
+  assert.deepEqual([F.reads, F.fromPoint], [1, 0]); assert.equal(await w.balanceMsat(), right(F)); assert.equal(right(F), '200000');
+  // the relay's points allowed (no learnOnly): what plan() names is read, here none - the store's own point is not taken in its place
+  const P = await played(); const all = LEARN_ONLY(); delete all.learnOnly; P.B.points = all;
+  const v = await P.B.signIn(); assert.equal(await v.balanceMsat(), '2700000'); await P.main.sendEcash('2700000'); await P.main.receive('300000'); P.F.quiet();
+  await v.sendEcash('100000');
+  assert.deepEqual([P.F.reads, P.F.fromPoint], [1, 0]); assert.equal(await v.balanceMsat(), right(P.F));
+});
+
+// kanban #7595: IN A NEARLY FULL BROWSER the point (about 2.7 KB) finds room as the copy does, and a point that finds none never ends the read: the whole read, as before.
+/** Spent elsewhere with `left` characters free; `free(local)` is what the page can give up when it is asked for room. */
+async function nearlyFull(left, free = () => {}, before = () => {}) {
+  const { F, B, main } = await played(); B.points = LEARN_ONLY();
+  const w = await B.signIn(); assert.equal(await w.balanceMsat(), '2700000'); await main.sendEcash('2700000'); await main.receive('300000'); F.quiet(); before(B);
+  const size = () => [...B.local.m].reduce((n, [k, v]) => n + k.length + v.length, 0); B.local.m.set('old', 'x'.repeat(200000));
+  const cap = size() + left, set = B.local.setItem, X = { F, B, w, asked: 0 };
+  B.local.setItem = (k, v) => { const had = B.local.m.get(k); if (size() - (had === undefined ? 0 : k.length + had.length) + k.length + String(v).length > cap) throw Object.assign(new Error('exceeded the quota'), { name: 'QuotaExceededError' }); set(k, v); };
+  B.P.onStorageFull(() => { X.asked++; free(B.local); });
+  return X;
+}
+
+test('#7595-3 a nearly full browser, a payment refused as spent elsewhere: the page makes room for the point, and the read goes on from it', async () => {
+  const X = await nearlyFull(1000, (local) => local.m.delete('old'));
+  await X.w.sendEcash('100000');
+  assert.ok(X.asked > 0); assert.deepEqual([X.F.reads, X.F.fromPoint], [0, 1]); assert.equal(await X.w.balanceMsat(), right(X.F)); assert.equal(right(X.F), '200000');
+});
+
+test('#7595-4 no room for the point even after the page made what it could: the wallet heals with the whole read, the copy kept', async () => {
+  // an older, larger copy of this wallet is replaced by the new one: the copy fits, the point never does
+  let copy;
+  const X = await nearlyFull(1000, undefined, (B) => { copy = B.keys(/^arena\.walletstale\..*\.pocket$/)[0].slice(0, -'.pocket'.length); B.local.m.set(copy, JSON.stringify({ atMs: 1, rows: [], was: 'x'.repeat(20000) })); });
+  await X.w.sendEcash('100000');
+  assert.ok(X.asked > 0); assert.deepEqual([X.F.reads, X.F.fromPoint], [1, 0]); assert.equal(await X.w.balanceMsat(), right(X.F)); assert.equal(right(X.F), '200000');
+  assert.ok(JSON.parse(X.B.local.getItem(copy)).rows.length > 0, 'the copy kept is this one'); assert.deepEqual(X.B.keys(/pocketpoint/), []);
+});

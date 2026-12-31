@@ -13,6 +13,7 @@
 //
 //   POST /census-sign/commit   a request -> { ok, session, node, xs, hiding, binding, bind } or { ok: false, why }
 //   POST /census-sign/share    { session, signers: [{ id, node, xs, hiding, binding }] } -> { ok, z }
+import { CENSUS_KEY_SHARES_MAX } from '../../arena-protocol/src/genesis.js';
 import { randomBytes } from 'node:crypto';
 import { schnorr } from './schnorr.js';
 import { aggregate340, nonceGenerate340, verifyNodeShare340 } from '../../arena-protocol/src/frost-bip340.js';
@@ -35,7 +36,8 @@ export const SESSION_LIMITS = Object.freeze({ perDigest: 4, perKey: 32, total: 2
  * evicts the oldest unsigned session of a key when a signed ask finds it full.
  */
 export const CENSUS_ASK_TAG = 'ARENA/v1/CensusSignAsk';
-export const ASK_LIMITS = Object.freeze({ perAskerDigest: 4, perAskerKey: 16, anonymous: 32, anonymousPerKey: 8 });
+// `seen`: the asks a holder remembers. Only census nodes' asks take a place, and 4096 is far past what honest filers send one holder while an ask is fresh, at some 200 bytes each
+export const ASK_LIMITS = Object.freeze({ perAskerDigest: 4, perAskerKey: 16, anonymous: 32, anonymousPerKey: 8, seen: 4096 });
 export const ASK_FRESH_MS = 600000;
 const canonical = (v) => (Array.isArray(v) ? `[${v.map(canonical).join(',')}]` : v && typeof v === 'object'
   ? `{${Object.keys(v).sort().map((k) => `${JSON.stringify(k)}:${canonical(v[k])}`).join(',')}}` : JSON.stringify(v));
@@ -130,11 +132,21 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
     const a = request && request.asker;
     if (!isAsker || !a || typeof a !== 'object' || !isHex(String(a.node || ''), 32) || !isHex(String(a.sig || ''), 64) || !Number.isFinite(Number(a.at))) return null;
     if (Math.abs(now() - Number(a.at)) > ASK_FRESH_MS) return null;
-    let good = false; try { good = schnorr.verify(fromHex(a.sig), askId(request, Number(a.at)), fromHex(a.node)); } catch { good = false; }
+    let id = null, good = false; try { id = askId(request, Number(a.at)); good = schnorr.verify(fromHex(a.sig), id, fromHex(a.node)); } catch { good = false; }
     if (!good) return null;
     let known = false; try { known = !!(await isAsker(a.node)); } catch { known = false; }
-    return known ? a.node : null;
+    return known ? { node: a.node, id: toHex(id) } : null;
   }
+  // THE ASKS THIS HOLDER HAS HAD (kanban #6635): ask id -> when, oldest first. An ask stays fresh at most 2 x ASK_FRESH_MS after it was first seen (its `at` may lie that far ahead or behind)
+  const seen = new Map();
+  /** True the first time only. Looked up and set in one synchronous step, so of two equal asks at the same moment one is taken. */
+  const firstTime = (id) => {
+    for (const [old, atMs] of seen) { if (now() - atMs <= 2 * ASK_FRESH_MS) break; seen.delete(old); }
+    if (seen.has(id)) return false;
+    if (seen.size >= askLimits.seen) seen.delete(seen.keys().next().value);
+    seen.set(id, now());
+    return true;
+  };
   // THE ADMISSION BY ASKER (kanban #1386): a signed ask is counted against its own asker; unsigned asks share a small pool; a signed ask that finds the
   // key or the holder full takes the place of the oldest unsigned session (of that key first). Synchronous with the move that opens the session.
   const admitByAsker = (publicKey, digest, asker) => {
@@ -162,8 +174,18 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
   };
   async function takeCommit(request) {
     prune();
-    const asker = isAsker ? await askerOf(request) : null;
-    if (request && request.asker) { const { asker: _a, ...plain } = request; request = plain; }   // the check reads the request as it always did
+    const signed = isAsker ? await askerOf(request) : null;
+    let asker = signed && signed.node;
+    // AN ASK IS FOR ONE HOLDER, ONCE (kanban #6635): another node's or a malformed one is as unsigned, never against the filer; this node's own a second time opens nothing and counts nothing
+    const ask = request ? request.ask : undefined;
+    if (asker && ask !== undefined) {
+      if (!ask || !isHex(ask.to, 32) || !isHex(ask.nonce, 16) || ask.to !== me) asker = null;
+      else if (!firstTime(signed.id)) return { ok: false, why: 'this holder has had that ask before: each ask is sent once' };
+    }
+    if (request && (request.asker || ask !== undefined)) { const { asker: _a, ask: _b, ...plain } = request; request = plain; }   // the check reads the request as it always did
+    // THE GENERATION THE FILER NAMES (kanban #6184): signed with the ask, so taken off only here. No integer >= 0 is as not named
+    let signWith = null;
+    if (request && request.signWith !== undefined) { const { signWith: g, ...plain } = request; request = plain; signWith = Number.isSafeInteger(g) && g >= 0 ? g : null; }
     // BEFORE THE CHECK, since the check may cost a replay: a holder full in all, or busy checking, spends nothing on the ask
     if (!isAsker && sessions.size >= limits.total) return { ok: false, why: `this holder has ${sessions.size} signing sessions open: one is used or expires first`, busy: true };
     if (isAsker && !asker && [...sessions.values()].filter((s) => !s.asker).length >= askLimits.anonymous) return { ok: false, why: 'this holder has as many unsigned signing sessions open as it keeps: sign the ask with a census node key', busy: true };
@@ -172,8 +194,8 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
     checking += 1;
     try { checked = await check(request); } finally { checking -= 1; }
     if (!checked.ok) return checked;
-    const shares = held(checked.publicKey, checked.epoch ?? null);
-    if (!shares) return { ok: false, why: `this node holds no shares of that key${checked.epoch === undefined ? '' : ` from epoch ${checked.epoch}`}` };
+    const epoch = checked.epoch ?? signWith, shares = held(checked.publicKey, epoch);   // the check's own epoch always wins
+    if (!shares) return { ok: false, why: `this node holds no shares of that key${epoch === null ? '' : ` from epoch ${epoch}`}`, ...(epoch !== null && { lacks: epoch }) };
     const roster = rosterOf(checked.publicKey, shares);
     if (!roster || !Number.isInteger(roster.total) || !Number.isInteger(roster.threshold) || roster.threshold < 1 || roster.threshold > roster.total)
       return { ok: false, why: 'this node keeps no record of that key to sign by' };
@@ -187,7 +209,7 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
     const session = toHex(random(16)), hiding = toHex(feldmanGroup.pointFromScalar(nonces.hiding)), binding = toHex(feldmanGroup.pointFromScalar(nonces.binding));
     if (!move(session, SESSION.NONE, SESSION.COMMITTED, { nonces, digest: checked.digest, publicKey: checked.publicKey, shares, roster, hiding, binding, atMs: now(), asker }))
       return { ok: false, why: 'that session is taken' };
-    return { ok: true, session, node: me, xs: [...shares.shares.keys()], hiding, binding, bind: CENSUS_SIGN_BIND };
+    return { ok: true, session, node: me, xs: [...shares.shares.keys()], hiding, binding, bind: CENSUS_SIGN_BIND, ...(Number.isSafeInteger(shares.epoch) && { epoch: shares.epoch }) };
   }
   async function takeShare({ session, signers } = {}) {
     const s = move(session, SESSION.COMMITTED, SESSION.USED);   // ONE USE, whatever comes of it
@@ -199,10 +221,45 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
     return { ok: true, z: scalarHex(z.z) };
   }
   // THE KEY'S PUBLIC SHARES AS THIS NODE KEPT THEM (kanban #4650): the Feldman commitments its own keygen checked, so a filer that holds can name a holder whose share is junk
-  const publicShares = (publicKey) => { const h = held(publicKey); return h && Array.isArray(h.commitments) && h.commitments.length ? h.commitments : null; };
+  const publicShares = (publicKey, epoch = null) => { const h = held(publicKey, epoch); return h && Array.isArray(h.commitments) && h.commitments.length ? h.commitments : null; };
   return { takeCommit, takeShare, sessions: () => sessions.size, stateOf, publicShares };
 }
 
+/** A seat's announced endpoint as the address its doors answer at. */
+export const seatUrl = (endpoint) => String(endpoint).replace(/^ws/, 'http').replace(/(?<!\/)\/+$/, '').replace(/\/guardian$/, '');
+/** The height at which `holdersAt` answers the newest generation: what a holder signs with where its check names none. */
+export const NEWEST = Number.MAX_SAFE_INTEGER;
+/**
+ * THE GENERATION A FILER NAMES (kanban #6184): { epoch, holders: [{ key, url, ids }], total }, as the chain reads the key at `height`, by default its newest record. A holder keeps every
+ * generation it finished and signs with the newest, on the chain or not; so the filer says which it asks for, and knows each holder's share numbers there. `generationAt` and `holdersOf`
+ * the scan's, `urlOf(key)` where a holder is asked, `me` this node's key: not asked, its shares counted. Null where nothing can be read, never an error: the filer then asks as it always did.
+ */
+export async function signingGeneration({ keyHex, height = NEWEST, generationAt, holdersOf, urlOf, me = null }) {
+  try {
+    const g = generationAt(keyHex, height);
+    if (!g) return null;
+    const all = (await holdersOf(keyHex, g.height)).filter((h) => Array.isArray(h.ids) && h.ids.length);
+    const holders = all.filter((h) => h.key !== me).map((h) => ({ key: h.key, ids: h.ids, url: urlOf(h.key) })).filter((h) => h.url);
+    return holders.length ? { epoch: g.epoch, holders, total: all.reduce((n, h) => n + h.ids.length, 0) } : null;
+  } catch { return null; }
+}
+const isPoint = (v) => { if (!isHex(v, 33)) return false; try { return feldmanGroup.msm([fromHex(v)], [1n]).some((b) => b !== 0); } catch { return false; } };
+/**
+ * A COMMIT IS WHAT THE HOLDER ASKED WOULD SEND, OR IT DOES NOT COUNT (kanban #6184, #6386). `asked` the holders known at that address (none: the form alone is read). Answers why not, or null.
+ */
+function commitFault(c, asked) {
+  if (!isHex(c.node, 32)) return 'its commit names no node key';
+  const own = asked && asked.find((h) => h.key === c.node);
+  if (asked && !own) return 'its commit names another node than the holder asked there';
+  if (!Array.isArray(c.xs) || !c.xs.length) return 'its commit names no shares';
+  // the length first: a list of any length is never walked. No key has more shares than CENSUS_KEY_SHARES_MAX, whatever this node reads of it
+  if (own && own.ids && c.xs.length !== own.ids.length) return `its commit names ${c.xs.length} shares, that holder has ${own.ids.length}`;
+  if (c.xs.length > CENSUS_KEY_SHARES_MAX) return `its commit names ${c.xs.length} shares, a key has ${CENSUS_KEY_SHARES_MAX} at most`;
+  if (new Set(c.xs).size !== c.xs.length || !c.xs.every((x) => Number.isInteger(x) && x > 0 && x <= CENSUS_KEY_SHARES_MAX)) return 'its commit names a share that is no share number, or one twice';
+  if (own && own.ids && !c.xs.every((x) => own.ids.includes(x))) return 'its commit names shares that holder does not have';
+  if (!isPoint(c.hiding) || !isPoint(c.binding)) return 'its commit carries no commitment that is a curve point';
+  return null;
+}
 /**
  * THE FILER'S SIDE: asks holders until the threshold of shares has committed, then each of those for its share, and answers { ok, signature } or { ok: false, why, refused }. A share that does not add up shows in the
  * signature, which is checked here before anything is sent. `urls` the seats to ask, `own` this node's signer or null, `request` as `check` reads it. A holder that refuses is named in `refused`, with its reason
@@ -216,23 +273,36 @@ export function createCensusSigner({ key, check, held, work = censusKeyInWorker,
  * that already failed. At most `rounds` tries, and it fails closed: no signature leaves here unverified.
  */
 // `asker` { node (hex), sign(digest) }: this filer's node key - each remote ask goes signed (kanban #1386); null: unsigned, as before
-export async function gatherCensusSignature({ request, digest, publicKey, threshold, urls, own = null, fetchFn = fetch, timeoutMs = 60000, atOnce = 8, asker = null, commitments = null, rounds = 6 }) {
+// TWO PASSES (kanban #6184): first the holders of `generation` (as signingGeneration answers it), each asked to sign with it; where that gives no signature, `urls` as always. Each pass has its own commits,
+// so one set never mixes them. `total` the key's shares, by default the generation's in the first pass.
+export async function gatherCensusSignature({ request, digest, publicKey, threshold, urls, own = null, fetchFn = fetch, timeoutMs = 60000, atOnce = 8, asker = null, commitments = null, rounds = 6, generation = null, total }) {
   // no threshold is no key this node reads: with none, the empty set reaches it, and the sum of no share reads as every holder's fault (kanban #6134)
   if (!Number.isInteger(threshold) || threshold < 1) return { ok: false, why: `no threshold is read for key ${toHex(publicKey).slice(0, 16)}: nobody was asked`, refused: [] };
-  const known = publicPointsOf(commitments || (own && typeof own.publicShares === 'function' ? own.publicShares(publicKey) : null), publicKey);
-  const refused = [], dropped = new Set(), failed = [];
-  let last = null;
-  for (let round = 0; round < rounds; round += 1) {
-    const got = await gatherOnce({ request, digest, publicKey, threshold, urls: urls.filter((u) => !dropped.has(u)), own: own && !dropped.has(OWN) ? own : null, fetchFn, timeoutMs, atOnce, asker, known, failed });
-    refused.push(...got.refused);
-    if (got.ok) return { ...got, refused };
-    last = got;
-    if (got.named && got.named.length) {
-      for (const n of got.named) { dropped.add(n.ask || OWN); refused.push({ who: n.ask || 'this node', why: n.why }); }
-    } else if (got.unnamed) failed.push(got.unnamed);
-    else break;                                    // not enough commits, or no set left to try: another round asks the same
+  const refused = [];
+  // THE ONE HOLDER AT AN ADDRESS, for the ask's `to` (kanban #6635): the generation's, in both passes
+  const holdersAtUrl = new Map();
+  for (const h of generation ? generation.holders : []) holdersAtUrl.set(h.url, [...(holdersAtUrl.get(h.url) || []), h]);
+  const pass = async (g, asked) => {
+    const known = publicPointsOf(commitments || (own && typeof own.publicShares === 'function' ? own.publicShares(publicKey, g ? g.epoch : null) : null), publicKey);
+    const dropped = new Set(), failed = [], judged = g ? holdersAtUrl : new Map(), seen = { other: false, elsewhere: false };
+    let last = null;
+    for (let round = 0; round < rounds; round += 1) {
+      const got = await gatherOnce({ request: g ? { ...request, signWith: g.epoch } : request, digest, publicKey, threshold, urls: asked.filter((u) => !dropped.has(u)), own: own && !dropped.has(OWN) ? own : null, fetchFn, timeoutMs, atOnce, asker, known, failed, holdersAtUrl, judged, epoch: g ? g.epoch : null, named: generation ? generation.epoch : null, total: g && total === undefined ? g.total : total, seen });
+      refused.push(...got.refused);
+      if (got.ok) return { got: { ...got, refused } };
+      last = got;
+      if (got.named && got.named.length) {
+        for (const n of got.named) { dropped.add(n.ask || OWN); refused.push({ who: n.ask || 'this node', why: n.why }); }
+      } else if (got.unnamed) failed.push(got.unnamed);
+      else break;                                    // not enough commits, or no set left to try: another round asks the same
+    }
+    return { got: { ok: false, why: last.why, refused }, other: seen.other };
+  };
+  if (generation) {
+    const first = await pass(generation, [...holdersAtUrl.keys()]);
+    if (first.got.ok || !first.other) return first.got;
   }
-  return { ok: false, why: last.why, refused };
+  return (await pass(null, urls)).got;
 }
 const OWN = '\u0000own';
 /** The key's Feldman commitments as points, or null: the first is the even group key itself, or they are another key's (kanban #4650). */
@@ -255,8 +325,28 @@ function publicPartOf(points, all, xs) {
 const CENSUS_SIGN_ANSWER_BYTES = 1048576;   // kanban #4756
 const CURVE_N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 
+const isText = (v) => typeof v === 'string' || Number.isSafeInteger(v);
+/** A claim a holder hands back, as far as its taker prints it: whole (it can be nested too deep to write out), its ticket id and its statement. */
+const canPrint = (c) => { try { return !!(JSON.stringify(c) + `${c.id}:${c.locked?.hash}:${c.locked?.amountMsat}`); } catch { return false; } };
+/**
+ * ONE HOLDER'S ANSWER AS IT MAY BE PRINTED AND COMPARED (kanban #6184): its JSON can hold an object that nothing turns into text, and one such field threw out of the whole gather, at
+ * every try. Each field the filer prints or compares is a string or a safe integer, or is not there.
+ */
+function plain(answer) {
+  if (!answer || typeof answer !== 'object') return answer;
+  const drop = (o, f) => { if (o[f] !== undefined && !isText(o[f])) delete o[f]; };
+  const out = { ...answer };
+  for (const f of ['epoch', 'why', 'node', 'session', 'bind']) drop(out, f);
+  if (out.missed && typeof out.missed === 'object') { out.missed = { ...out.missed }; drop(out.missed, 'txid'); }
+  // what a refusal hands on is printed too (claims.learn): a ticket id or a claim that cannot be stays behind, the others go on
+  if (Array.isArray(out.unjudged)) out.unjudged = out.unjudged.filter(isText);
+  if (Array.isArray(out.claims)) out.claims = out.claims.filter(canPrint);
+  return out;
+}
+const UNREADABLE = 'an answer that cannot be read';
+
 /** ONE TRY: commits, a signing set, shares. A failure on a share answers `named` (the holders that broke it) or `unnamed` (the set, when nobody can be named). */
-async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fetchFn, timeoutMs, atOnce, asker, known, failed }) {
+async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fetchFn, timeoutMs, atOnce, asker, known, failed, holdersAtUrl, judged, epoch, named, total, seen }) {
   const post = async (url, path, body) => {
     const r = await fetchFn(`${url}${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal: AbortSignal.timeout(timeoutMs) });
     // A HOLDER'S ANSWER IS READ UP TO A CAP (kanban #4756): a commit or share answer is a few hundred bytes per x; a bare r.json() let one
@@ -270,17 +360,36 @@ async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fe
   // A COMMIT COUNTS ONCE PER NODE AND PER x, and only from a holder that binds its xs (kanban #1155): an older one would sign another list
   const take = (who, c) => {
     if (c && c.ok && c.bind !== CENSUS_SIGN_BIND) { refused.push({ who: who || 'this node', why: 'that holder does not bind its shares into the signature (kanban #1155): it needs the update' }); return; }
-    const fresh = c && c.ok && Array.isArray(c.xs) && c.xs.length && new Set(c.xs).size === c.xs.length && c.xs.every((x) => Number.isInteger(x) && x > 0 && !taken.has(x));
+    // whether a second pass is worth its time (kanban #6184)
+    if (epoch !== null && c && ((c.ok && c.epoch !== epoch) || (!c.ok && c.lacks !== undefined))) seen.other = true;
+    // whether `total` can be held against the numbers here (kanban #6184)
+    if (epoch === null && named !== null && c && c.ok && c.epoch !== undefined && c.epoch !== named) seen.elsewhere = true;
+    if (epoch !== null && c && c.ok && c.epoch !== undefined && c.epoch !== epoch) { refused.push({ who: who || 'this node', why: `it signs with the shares of epoch ${String(c.epoch).slice(0, 20)}, asked were those of ${epoch}` }); return; }
+    const fault = who && c && c.ok ? commitFault(c, judged.get(who)) : null;   // this node's own commit is not a stranger's
+    if (fault) { refused.push({ who, why: `${fault} (kanban #6184)` }); return; }
+    const fresh = c && c.ok && Array.isArray(c.xs) && c.xs.length && c.xs.every((x) => !taken.has(x));
     if (fresh && !said.some((x) => x.node === c.node)) { said.push({ ...c, ask: who }); have += c.xs.length; for (const x of c.xs) taken.add(x); } else if (c && !c.ok) refused.push({ who: who || 'this node', why: c.why, ...(Array.isArray(c.claims) && { claims: c.claims }), ...(Array.isArray(c.unjudged) && { unjudged: c.unjudged }), ...(missedOf(c.missed) && { missed: missedOf(c.missed) }) });
   };
   // A SESSION THIS FILER WILL NOT USE IS HANDED BACK (kanban #1187): a share asked with no signers ends it at the holder, so a try that comes to nothing leaves nothing open there
   const unused = [];
   const handBack = (list) => Promise.all(list.map((c) => (c.ask ? post(c.ask, '/census-sign/share', { session: c.session, signers: [] }) : own.takeShare({ session: c.session, signers: [] })).catch(() => null)));
-  const takeOrHandBack = (who, c) => { const before = said.length; take(who, c); if (c && c.ok && typeof c.session === 'string' && said.length === before) unused.push({ ...c, ask: who }); };
+  // what one holder's answer makes throw refuses that holder alone (kanban #6184)
+  const takeOrHandBack = (who, answer) => {
+    try {
+      const c = plain(answer), before = said.length;
+      take(who, c);
+      if (c && c.ok && typeof c.session === 'string' && said.length === before) unused.push({ ...c, ask: who });
+    } catch { refused.push({ who: who || 'this node', why: UNREADABLE }); }
+  };
   if (own) takeOrHandBack(null, await own.takeCommit(request).catch((e) => ({ ok: false, why: e.message })));
+  // EVERY POST ITS OWN ASK (kanban #6635): signed with the holder it is for and a fresh nonce, where exactly one holder is known at that address
+  const askOf = (url) => {
+    const at = holdersAtUrl.get(url);
+    return signAsk(at && at.length === 1 && isHex(at[0].key, 32) ? { ...request, ask: { to: at[0].key, nonce: toHex(random(16)) } } : request, asker);
+  };
   const left = [...urls];
   while (have < threshold && left.length) {
-    await Promise.all(left.splice(0, atOnce).map(async (u) => takeOrHandBack(u, await post(u, '/census-sign/commit', asker ? signAsk(request, asker) : request).catch((e) => ({ ok: false, why: e.message })))));
+    await Promise.all(left.splice(0, atOnce).map(async (u) => takeOrHandBack(u, await post(u, '/census-sign/commit', asker ? askOf(u) : request).catch((e) => ({ ok: false, why: e.message })))));
   }
   if (have < threshold) { await handBack([...said, ...unused]); return { ok: false, why: `${have} of the ${threshold} shares of that key answered`, refused }; }
   // AFTER A SUM THAT NAMED NOBODY (kanban #4650): the fewest holders that reach the threshold, the least suspected first, and never a set that already failed
@@ -301,11 +410,15 @@ async function gatherOnce({ request, digest, publicKey, threshold, urls, own, fe
   const wire = signers.map(({ id, node, xs, hiding, binding }) => ({ id, node, xs, hiding, binding }));
   const answers = await Promise.all(signers.map(async (s) => {
     const body = { session: s.session, signers: wire };
-    return s.ask ? post(s.ask, '/census-sign/share', body).catch((e) => ({ ok: false, why: e.message })) : own.takeShare(body).catch((e) => ({ ok: false, why: e.message }));
+    const answer = await (s.ask ? post(s.ask, '/census-sign/share', body) : own.takeShare(body)).catch((e) => ({ ok: false, why: e.message }));
+    try { return plain(answer); } catch { return { ok: false, why: UNREADABLE }; }
   }));
   // A HOLDER THAT GAVE NO SHARE, OR NO SCALAR, IS NAMED (kanban #4650), and the next try goes without it
   const zOf = (a) => (a && a.ok && isHex(a.z, 32) ? BigInt(`0x${a.z}`) : null);
   const missing = signers.filter((s, i) => { const z = zOf(answers[i]); return z === null || z <= 0n || z >= CURVE_N; });
+  // A SHARE NUMBER PAST THE KEY'S TOTAL (kanban #6184): who named it is left out of the next try
+  const outside = missing.length && !seen.elsewhere && Number.isInteger(total) ? signers.filter((s) => s.ask && s.xs.some((x) => x > total)) : [];
+  if (outside.length) return { ok: false, why: `a holder names a share past the ${total} of that key`, refused, named: outside.map((s) => ({ ask: s.ask, why: `names a share past the ${total} of that key` })) };
   if (missing.length) {
     return { ok: false, why: `${missing[0].node.slice(0, 16)} gave no share: ${answers[signers.indexOf(missing[0])] && answers[signers.indexOf(missing[0])].why}`, refused,
       named: missing.map((s) => ({ ask: s.ask, why: `gave no share: ${String((answers[signers.indexOf(s)] || {}).why || 'none').slice(0, 200)}` })) };

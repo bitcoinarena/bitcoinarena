@@ -60,7 +60,8 @@ test('the guardian fallback names the guardians of the verified record, and none
     await new Promise((r) => setTimeout(r, 20));
     return new Response(JSON.stringify({ federations: [{ federation: FID, record: signed }] }), { status: 200 });
   };
-  const st = await federationStatuses({ nodes: ['https://bad.example', 'https://a.example', 'https://b.example'], census,
+  const st = await federationStatuses({ nodes: ['https://bad.example', 'https://a.example', 'https://b.example'], census, guardianNodesOf: () => seats.map((n) => toHex(n.pubkey)),   // the stand-ins are its guardians here (kanban #8017)
+   
     verify: (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } }, fetcher });
   assert.equal(st.get(FID).status, 'OPEN', 'the honest record verifies');
   const w = wholeInvite(ONE);

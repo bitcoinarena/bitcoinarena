@@ -32,8 +32,9 @@ import { STAKE_EXPIRY_BLOCKS } from '../../arena-protocol/src/constants.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
 import { donationOutputsExpected } from '../../arena-protocol/src/donation.js';
 import { reservesEntryExpected, paysReserves, giftsInFeeLock, entryGiftsInFee, giftsFeeBps, ROUND_SPLIT_BPS, entryFeeBpsForRound } from '../../arena-protocol/src/reserves.js';
-import { namedClaims, namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
-import { networkOf } from '../../arena-protocol/src/constants.js';
+import { namedClaims, namedClaimKeys, arenaLockContractId, arenaLockMatchesEntry, arenaLockValid, lockStallBlocks } from '../../arena-protocol/src/arena-lock.js';
+import { networkOf, locksOutliveRound } from '../../arena-protocol/src/constants.js';
+import { lockOutlivesRound } from '../../arena-protocol/src/lock-outlives.js';
 import { toHex as hexOf } from '../../arena-protocol/src/hash.js';
 import { claimReadInput } from '../../arena-protocol/src/named-claim-proof.js';
 import { roundSplitBps } from '../../arena-protocol/src/fee-proposal.js';
@@ -191,6 +192,47 @@ export async function verifyEntryGifts({ round, port, entry, contract, entryIdBy
   return { ok: true, rows: [...devs.rows, ...res.rows.map((r) => ({ ...r, reserve: true }))] };
 }
 
+const lockNo = (no, why) => ({ ok: false, no, why });
+/**
+ * IS THIS A LOCK OF THE ROUND'S FORM, AND DOES THE FEDERATION HOLD EXACTLY IT (kanban #5181, #6252): what a seat asks of a lock no entry here has
+ * staked. One way for both forms: a stock contract to the round's one claim key, an Arena lock to its settlement seats' keys in seat order, its
+ * threshold and its round id. The form is read first and asks no federation; only its `heldAt(port, outpoint)` does, so a lock that can never fit costs
+ * no question. Each answers { ok: true, ... } or { ok: false, no, why }, `no` naming the check. `claimKey()` the round's claim key at this seat,
+ * `keyChanged()` why it is another than the lock's (a later key epoch), or null.
+ */
+export function roundLockForm({ contract, roundId, fields, claimKey, keyChanged = () => null }) {
+  const arena = !!fields.arena;
+  let arenaId = null;
+  if (arena !== namedClaims(contract))
+    return lockNo('form', arena ? 'that lock is an Arena lock, and this round locks to the stock contract to one claim key'
+      : 'that lock is a stock contract to one claim key, and this round locks to an Arena lock');
+  if (arena) {
+    const { seatKeys, threshold } = namedClaimKeys(contract);
+    if (hexOf(fields.roundId) !== hexOf(roundId)) return lockNo('round', 'that lock names another round than this one');
+    if (fields.claimKeys.length !== seatKeys.length || fields.claimKeys.some((k, i) => hexOf(k) !== hexOf(seatKeys[i])))
+      return lockNo('keys', 'that lock\'s claim keys are not this round\'s settlement seats in seat order');
+    if (fields.threshold !== threshold) return lockNo('threshold', `that lock's threshold ${fields.threshold} is not the round's ${threshold}`);
+    const valid = arenaLockValid(fields);   // the federation takes no other
+    if (!valid.ok) return lockNo('fields', valid.why);
+    try { arenaId = hexOf(arenaLockContractId(fields)); } catch (e) { return lockNo('fields', `that is not an Arena lock: ${e.message}`); }
+  } else {
+    const claimPk = claimKey();
+    if (!(claimPk instanceof Uint8Array) || hexOf(claimPk) !== hexOf(fields.claimPk)) return lockNo('keys', keyChanged() || 'that lock names another claim key than this round\'s');
+  }
+  const heldAt = async (port, outpoint) => {
+    if (arena && !port.arenaStatus) return lockNo('tool', 'this seat\'s federation tool reads no Arena lock');
+    const [st, id] = arena ? [await port.arenaStatus(outpoint), arenaId] : await Promise.all([port.status(outpoint), port.contractId(fields)]);
+    if (!st || !st.stored) return lockNo('none', 'the federation holds no lock at that outpoint: spent, or never made');
+    if (String(id) !== String(st.stored.contractId)) return lockNo('other', 'the lock at that outpoint is not the contract handed over: its id is another');
+    // the id hashes both heights, so a stock lock's sum is off only when a block came between the tool's two reads (kanban #2377): named apart, 'count'
+    if (fields.expiration !== (arena ? st.stored.expiration : st.blockCount + st.stored.blocksLeft))
+      return lockNo(arena ? 'expiration' : 'count', 'that contract\'s expiration is not the one the federation holds');
+    if (arena && fields.fallbackAfter !== st.stored.fallbackAfter) return lockNo('fallback', 'that contract\'s fallback height is not the one the federation holds');
+    return { ok: true, contractId: String(id) };
+  };
+  return { ok: true, heldAt };
+}
+
 /**
  * §23.1 STEP 5 FOR A PROTOCOL-27 ROUND (kanban #1044 B1): its locks are Arena locks. The federation must run the variant (`gate(contract, federation
  * hex)` -> null or why: a threshold of its guardians at LNv2 >= 1.100), hold at the outpoint exactly the contract handed over (its id, its expiration),
@@ -318,6 +360,10 @@ export function keepLockSessionFloor({ round, port, roundId, federationId, outpo
 // round.js seatedEntriesOf's rule - the game's players among the lock-backed entries, the lowest entry ids (kanban #2538), not their locks' order -
 // so crossing locks and crossing entries seat the same players at every seat. The /entry door still refuses a new entry once the round seats its players, kanban #1437.)
 
+// A LOCK PULLED FROM A PEER BEFORE ITS ROUND'S LOCK CLOSE AND ANSWERED AFTER IT IS NOT KEPT (kanban #7861): `tooLate` is read right before the writes.
+// Kept, its row carried a time past the close, and the threshold's time was taken only for a lock not held at all
+const ANSWERED_LATE = 'the federation answered after the lock close of its round';
+
 /**
  * Another entry of the same player key in this round holding a verified lock here (kanban #1215).
  * EITHER KIND BLOCKS EITHER KIND (kanban #1640, state audit 2026-11-12 sm2-entry-3): the check was per kind, so a page that reloaded between its
@@ -330,7 +376,7 @@ export function keepLockSessionFloor({ round, port, roundId, federationId, outpo
  * stood. Now only an entry with a stake lock keeps others out or takes the key; a fee lock alone stands beside, and its entry takes the key with its
  * stake lock if it is the lower one - so two entries of one player whose locks crossed still meet on that one at every seat (#1640, #2477).
  */
-function otherStakedUnderKey(round, entry, entryIdBytes, kind, { yieldNow = false, peerStakedLower = false, except = null } = {}) {
+function otherStakedUnderKey(round, entry, entryIdBytes, kind, { yieldNow = false, peerStakedLower = false, except = null, inLockSet = null } = {}) {
   if (typeof round.entriesOf !== 'function') return false;
   const lockOfs = [round.stakeLock, round.feeLock].filter((f) => typeof f === 'function');
   if (!lockOfs.length) return false;
@@ -350,13 +396,18 @@ function otherStakedUnderKey(round, entry, entryIdBytes, kind, { yieldNow = fals
   // locks a seat verified owns the key, at every seat alike: a later lock of a lower entry takes the key from a higher one this seat holds (its
   // rows let go, round.yieldEntryLocks, only while nothing was built on them), a lock of a higher entry is refused as before. `yieldNow`: at the
   // write, with no await before it - the holder's rows go now; before the federation is asked only whether they could.
-  const lower = (x) => Buffer.compare(me, Buffer.from(x.entryId)) < 0;
+  const outside = outsideSetOf(inLockSet, hexOf(entryIdBytes));
+  const passedOver = (x) => !!outside && outside(hexOf(x.entryId));   // kanban #7903
+  const lower = (x) => passedOver(x) || Buffer.compare(me, Buffer.from(x.entryId)) < 0;
+  const by = (x) => ({ peerStakedLower: passedOver(x) || peerStakedLower });
+  const keeps = (id) => keptByItsSet(round, hexOf(id), entry.roundId);
+  if (staked.some((x) => keeps(x.entryId) && !keeps(entryIdBytes))) return true;   // kanban #7903
   if (staked.length && (typeof round.yieldEntryLocks !== 'function' || !staked.every(lower))) return true;
-  if (!yieldNow) return !staked.every((x) => yieldable(round, x.entryId, { peerStakedLower }));
+  if (!yieldNow) return !staked.every((x) => yieldable(round, x.entryId, entry.roundId, by(x)));
   if (kind === 'fee' && !(round.stakeLock && round.stakeLock(entryIdBytes))) return false;
-  if (!staked.every((x) => round.yieldEntryLocks(x.entryId, entry.roundId, { peerStakedLower }))) return true;
+  if (!staked.every((x) => round.yieldEntryLocks(x.entryId, entry.roundId, by(x)))) return true;
   // a higher entry's fee lock alone goes too, as before; one that cannot go stands for nothing
-  if (typeof round.yieldEntryLocks === 'function') for (const x of holders) if (!staked.includes(x) && lower(x)) round.yieldEntryLocks(x.entryId, entry.roundId, { peerStakedLower });
+  if (typeof round.yieldEntryLocks === 'function') for (const x of holders) if (!staked.includes(x) && lower(x)) round.yieldEntryLocks(x.entryId, entry.roundId, by(x));
   return false;
 }
 
@@ -364,12 +415,13 @@ function otherStakedUnderKey(round, entry, entryIdBytes, kind, { yieldNow = fals
 // kanban #3369: whether other seats of the round answered that they hold this entry staked (namersAtPeers' `staked`, which server.js sets
 // only when f + 1 distinct seats of the round say so - never one seat's unsigned word, kanban #3566)
 const stakedAtPeer = (namers, entryIdBytes) => (namers || []).some((p) => p && p.staked === true && p.entryId && Buffer.from(p.entryId).equals(Buffer.from(entryIdBytes)));
-function yieldable(round, entryIdBytes, { peerStakedLower = false } = {}) {
+function yieldable(round, entryIdBytes, roundIdBytes, { peerStakedLower = false } = {}) {
   const outs = [round.stakeLock(entryIdBytes), round.feeLock ? round.feeLock(entryIdBytes) : null].filter(Boolean).map((l) => String(l.outpoint));
   if (typeof round.lockFate === 'function' && outs.some((o) => round.lockFate(o))) return false;
   if (typeof round.forfeit === 'function' && round.forfeit(entryIdBytes)) return false;
   if (typeof round.stakePlayedOn === 'function' && round.stakePlayedOn(entryIdBytes, { peerStakedLower })) return false;   // a run played on it (kanban #3223)
   if (typeof round.orderInBatch === 'function' && round.orderInBatch(entryIdBytes)) return false;   // an order in a batch (kanban #3319)
+  if (typeof round.entryBuiltOn === 'function' && round.entryBuiltOn(entryIdBytes, roundIdBytes)) return false;   // else one holder went before the next was refused (kanban #7903)
   return true;
 }
 
@@ -461,23 +513,44 @@ function claimedNamers(round, entry, kind, outpoint, atPeers) {
   }
   return ids;
 }
-function namedFirstByAnother(round, entry, entryIdBytes, kind, outpoint, atPeers = []) {
+// THE CERTIFIED LOCK SET DECIDES BETWEEN TWO NAMERS (kanban #7903): `inLockSet(entryIdHex)` is given when the round's certified set names the entry. For such an entry, another
+// entry counts as an earlier namer only when the set names it too. Answers that test, or null where the set says nothing.
+const outsideSetOf = (inLockSet, me) => (typeof inLockSet === 'function' && inLockSet(me) ? (id) => !inLockSet(id) : null);
+// CLAIMS OF ENTRIES OUTSIDE THE SET ARE NOT COUNTED FOR A NAMED ENTRY (kanban #7903), but for the entry of another round that this seat holds the lock for and that round's set
+// keeps (keptByItsSet). Answers which claimed entry ids count.
+const keptByItsSet = (round, entryIdHex, roundId) => typeof round.lockSetKeeps === 'function' && round.lockSetKeeps(roundId, entryIdHex) === true;
+function claimsThatCount(round, entry, kind, outpoint, inLockSet, me) {
+  const outside = outsideSetOf(inLockSet, me);
+  if (!outside) return () => true;
+  const at = kind === 'stake' ? round.stakeLockAt?.(outpoint) : round.feeLockAt?.(outpoint);
+  const held = at && typeof round.entry === 'function' ? round.entry(at.entryId) : null;
+  let kept = null;
+  try {
+    const heldRound = held ? decodeEntryContract(new Uint8Array(held)).roundId : null;
+    if (heldRound && hexOf(heldRound) !== hexOf(entry.roundId) && keptByItsSet(round, hexOf(at.entryId), heldRound)) kept = hexOf(at.entryId);
+  } catch { kept = null; }
+  return (id) => !outside(id) || id === kept;
+}
+function namedFirstByAnother(round, entry, entryIdBytes, kind, outpoint, atPeers = [], inLockSet = null) {
   const me = Buffer.from(entryIdBytes).toString('hex');
-  const claimed = claimedNamers(round, entry, kind, outpoint, atPeers);
-  if (claimed.size) {
-    if (!claimed.has(me)) return true;
+  const counts = claimsThatCount(round, entry, kind, outpoint, inLockSet, me);
+  const claimed = [...claimedNamers(round, entry, kind, outpoint, atPeers)].filter(counts);
+  if (claimed.length) {
+    if (!claimed.includes(me)) return true;
     // the player's own claimed entries (a reload's second entry): the one this seat took first
-    const here = claimedHere(round, entry, kind, outpoint);
-    return here.length > 0 && Buffer.from(here[0].entryId).toString('hex') !== me;
+    const here = claimedHere(round, entry, kind, outpoint).map((c) => Buffer.from(c.entryId).toString('hex')).filter(counts);
+    return here.length > 0 && here[0] !== me;
   }
   const notIt = (x) => provablyNotTheLocks(round, entry, kind, decodedOf(x));
+  const outside = outsideSetOf(inLockSet, me);
+  const passedOver = (id) => !!outside && outside(Buffer.from(id).toString('hex'));   // kanban #7903
   let first = null;
   if (typeof round.firstNamingOfLock === 'function') {
-    const f = round.firstNamingOfLock(entry.roundId, kind, outpoint, entry.playerPubkey, (bytes) => !notIt({ bytes }));
+    const f = round.firstNamingOfLock(entry.roundId, kind, outpoint, entry.playerPubkey, (bytes, id) => !passedOver(id) && !notIt({ bytes }));
     first = f ? f.entryId : null;
   } else if (typeof round.firstEntryNamingLock === 'function') first = round.firstEntryNamingLock(entry.roundId, kind, outpoint);
-  if (first && Buffer.from(first).toString('hex') !== me) return true;
-  for (const p of atPeers || []) if (p && p.entryId && Buffer.from(p.entryId).toString('hex') !== me && !notIt(p)) return true;
+  if (first && Buffer.from(first).toString('hex') !== me && !passedOver(first)) return true;
+  for (const p of atPeers || []) if (p && p.entryId && Buffer.from(p.entryId).toString('hex') !== me && !passedOver(p.entryId) && !notIt(p)) return true;
   return false;
 }
 // A CLAIMED ENTRY TAKES ITS LOCK BACK FROM AN UNCLAIMED COPY (kanban #1603, #2536 - the #1897 claim rule at the write): the page posts its entry
@@ -495,18 +568,42 @@ function namedFirstByAnother(round, entry, entryIdBytes, kind, outpoint, atPeers
 // with its stake point as payment image, so an asker of another point can never be that lock's entry; with the points equal, a fitting claim of
 // the holder keeps it (the check above); (2) `yieldNow` false only asks whether the holder could be let go (a read, like yieldable): the
 // stake lock's rows go at verifyStakeLock's last re-check, with no await before the write, after every check passed.
-function claimTakesBack(round, entry, entryIdBytes, kind, outpoint, heldBy, { yieldNow = true } = {}) {
+// SO DOES AN ENTRY THE CERTIFIED SET NAMES, FROM ONE IT DOES NOT (kanban #7903): with no claim that counts here (claimsThatCount), a lock held by
+// an entry outside the set is let go to the entry the set names, by the same rules (the player key, the stake point, nothing built on it; a
+// stake seen in a round with no receipts is nothing built on it then, kanban #7903). A hold its own round's set keeps is let go to nobody.
+function claimTakesBack(round, entry, entryIdBytes, kind, outpoint, heldBy, { yieldNow = true, inLockSet = null } = {}) {
   if (!heldBy || typeof round.yieldEntryLocks !== 'function' || typeof round.entry !== 'function') return false;
-  const claimed = claimedHere(round, entry, kind, outpoint).map((c) => hexOf(c.entryId));
-  if (!claimed.includes(hexOf(entryIdBytes)) || claimed.includes(hexOf(heldBy))) return false;
+  const me = hexOf(entryIdBytes);
+  const claimed = claimedHere(round, entry, kind, outpoint).map((c) => hexOf(c.entryId)).filter(claimsThatCount(round, entry, kind, outpoint, inLockSet, me));
+  const bySet = !claimed.length && !!outsideSetOf(inLockSet, me)?.(hexOf(heldBy));
+  if ((!bySet && !claimed.includes(me)) || claimed.includes(hexOf(heldBy))) return false;
   const held = round.entry(heldBy);
   let e; try { e = held ? decodeEntryContract(new Uint8Array(held)) : null; } catch { e = null; }
   if (!e || !Buffer.from(e.playerPubkey).equals(Buffer.from(entry.playerPubkey))) return false;
+  if (keptByItsSet(round, hexOf(heldBy), e.roundId)) return false;   // kanban #7903, whoever asks
   if (kind === 'stake' && (zero(entry.stakePoint) || hexOf(e.stakePoint) !== hexOf(entry.stakePoint))) return false;   // kanban #3808 (1)
-  if (!yieldable(round, heldBy)) return false;
+  if (!yieldable(round, heldBy, e.roundId, { peerStakedLower: bySet })) return false;
   if (!yieldNow) return true;   // kanban #3808 (2)
-  return round.yieldEntryLocks(heldBy, e.roundId);
+  return round.yieldEntryLocks(heldBy, e.roundId, { peerStakedLower: bySet });
 }
+
+// ONE CONTRACT ID, ONE LOCK - BUT NOT AGAINST AN ENTRY THE CERTIFIED SET NAMES, FOR ITS OWN PLAYER'S SECOND ENTRY (kanban #7903): for a named asker, the
+// entries holding `id` here are let go when each is of the same player key, not kept by the set of its round, and nothing is built on it. The lock that
+// then stands here keeps the return of theirs held back (round.contractIdStakedElsewhere). A read: null refuses as #4350 does, else what the caller
+// lets go at its write.
+function idHoldersToLetGo(round, entry, entryIdBytes, id, except, inLockSet) {
+  if (typeof round.contractIdHeldByAnother !== 'function' || !round.contractIdHeldByAnother(id, entryIdBytes, except)) return [];
+  if (!outsideSetOf(inLockSet, hexOf(entryIdBytes)) || typeof round.contractIdHolders !== 'function' || typeof round.yieldEntryLocks !== 'function') return null;
+  const out = [];
+  for (const holder of round.contractIdHolders(id, entryIdBytes, except)) {
+    let e; try { const held = round.entry(holder); e = held ? decodeEntryContract(new Uint8Array(held)) : null; } catch { e = null; }
+    if (!e || !Buffer.from(e.playerPubkey).equals(Buffer.from(entry.playerPubkey))) return null;
+    if (keptByItsSet(round, hexOf(holder), e.roundId) || !yieldable(round, holder, e.roundId, { peerStakedLower: true })) return null;
+    out.push({ holder, roundId: e.roundId });
+  }
+  return out;
+}
+const letIdHoldersGo = (round, holders) => holders.every((h) => round.yieldEntryLocks(h.holder, h.roundId, { peerStakedLower: true }));
 
 // what the round's other seats answer for this outpoint; never fatal - a seat that does not answer adds nothing
 async function askNamers(namersAtPeers, entry, kind, outpoint) {
@@ -514,44 +611,15 @@ async function askNamers(namersAtPeers, entry, kind, outpoint) {
   try { const got = await namersAtPeers({ kind, outpoint, entry }); return Array.isArray(got) ? got : []; } catch { return []; }
 }
 
-// A LOCK THIS SEAT SIGNED BACK, OR KEPT TO SIGN BACK, STAKES NOTHING (kanban #1639, state audit 2026-11-12): a round this seat refused flips back to
-// offered by itself (a paused market, the refuse-rounds file, a config not live), and the page posts the same entry with the lock it handed to
-// POST /refused-lock again. That lock was kept as refused here and its forfeit may be signed (fate RETURNING, the player holding a Cancel): taken
-// as a stake it played on a lock its player could take back at any moment, and every seat that signed the forfeit refused to claim it, so the
-// round's settlement never formed. Kept as refused or fated RETURNING here: refused - it comes back by its forfeit while refused, or at its expiry.
-// A CERTIFIED BATCH'S ORDER TAKES BACK A LOCK ONLY KEPT AS REFUSED (kanban #4229, audit #4138): a seat that missed an order and came back past the
-// close + grace had its lock handed to POST /refused-lock first (every field public; #4079's repair covers picks, not orders) and returnedHere
-// refused every certified replay for good - that seat never held the order whole and signed no settlement the others signed. With `certified`
-// (replayOrder, a batch whose certificate this seat checked) a lock kept as refused whose forfeit this seat has not begun (no fate RETURNING:
-// RETURNING is on disk before any share, #1184) stakes its order; once staked here its refused forfeit is refused (forfeit.js, staked).
-// A CLAIMED ENTRY TAKES BACK ITS LOCK FROM ANOTHER ROUND'S RETURN (kanban #7453): a lock's fields are public the moment it is made, so a stranger had a
-// live player's lock kept as an older closed round's before the entry came, and the entry was refused its own lock at every seat. The claim (#1897) is
-// made with the lock's own secret: with it, a lock kept as refused for no round but others stakes its entry, as long as no forfeit of it was begun here.
-const claimedBack = (round, entryIdBytes, op) => {
-  try {
-    if (!entryIdBytes || typeof round.lockClaim !== 'function' || typeof round.refusedLockIn !== 'function') return false;
-    const bytes = round.entry(entryIdBytes);
-    return !!bytes && !round.refusedLockIn(op, decodeEntryContract(bytes).roundId) && !!round.lockClaim(entryIdBytes);
-  } catch { return false; }
-};
-function returnedHere(round, outpoint, { certified = false, entryId: claimant = null } = {}) {
-  const op = `${Buffer.from(outpoint.txid).toString('hex')}:${outpoint.outIdx}`;
-  if (typeof round.refusedLockAt === 'function' && round.refusedLockAt(op)
-    && !((certified || claimedBack(round, claimant, op)) && !((typeof round.lockFate === 'function' ? round.lockFate(op) : null) || {}).state)) return 'that lock was kept at this signer node as the lock of a round it refused, for its return to the player: it stakes no entry (kanban #1639)';
-  const fate = typeof round.lockFate === 'function' ? round.lockFate(op) : null;
-  if (fate && fate.state === 'RETURNING') return 'this signer node signed a forfeit of that lock back to its player: it stakes no entry (kanban #1639)';
+// A LOCK WHOSE RETURN THIS SEAT HAS BEGUN STAKES NOTHING (kanban #1639, #7819): its player may hold a Cancel of it, and a return is a signature over the contract
+// id alone, so of every lock with that id. RETURNING is on disk before a share leaves (#1184), and this is read in the step that writes the stake. A lock only
+// kept as refused is not gone: its fields are public the moment it is made, so anybody can have it, or a second one with its id, kept before the player's entry
+// comes (#4229, #7453). And the entry's OTHER lock that waits for this one is counted with it (#4750), so it is asked the same.
+function returnBegunHere(round, id, outpoint, entryIdBytes, kind) {
+  const other = kind === 'fee' ? round.stakeLock(entryIdBytes) : round.feeLock ? round.feeLock(entryIdBytes) : null;
+  if (round.returnBegun(id, `${Buffer.from(outpoint.txid).toString('hex')}:${outpoint.outIdx}`)) return 'this signer node signed a forfeit of that lock back to its player: it stakes no entry (kanban #1639)';
+  if (other && round.returnBegun(other.contractId, other.outpoint)) return `the ${kind === 'fee' ? 'stake' : 'fee'} lock of that entry is not counted here: this signer node signed a forfeit of it back to its player (kanban #1639, #4750)`;
   return null;
-}
-
-// A WAITING STAKE LOCK THAT IS GOING BACK IS NEVER COUNTED BY ITS FEE LOCK (kanban #4750, audit #1489 wf20-c1-pat-entry-2): a stake lock verified
-// for an entry and still waiting for its fee lock that this seat since kept as a refused round's lock (POST /refused-lock), or signed back to its
-// player (fate RETURNING), would otherwise be counted - played and settled - while the committee holds a Cancel of it. Answers why, or null.
-function waitingStakeBack(round, entryIdBytes, certified = false) {   // `certified`: as returnedHere's (kanban #7116)
-  const waiting = round.stakeLock ? round.stakeLock(entryIdBytes) : null;
-  if (!waiting || (round.stakeSeen && round.stakeSeen(entryIdBytes))) return null;
-  let back;
-  try { const [t, i] = String(waiting.outpoint).split(':'); back = returnedHere(round, { txid: Buffer.from(t, 'hex'), outIdx: BigInt(i) }, { certified, entryId: entryIdBytes }); } catch { back = 'it cannot be read back'; }
-  return back ? `the stake lock of that entry is not counted here: ${back}` : null;
 }
 
 // THE DOOR'S TIME, KEPT ONLY IF THE FEDERATION ANSWERED IN TIME (kanban #1822, #1551 refute 0 s3, #1489): read right after the federation's answer
@@ -629,7 +697,7 @@ function heightToCheckAt(st, fields, contract, certified) {
   return { ok: true, height: Math.max(0, Math.min(st.blockCount, lockHeight)) };
 }
 
-export async function verifyStakeLock({ round, port, entryIdBytes, fields, claimPk, donationRecipients = null, reserveKey = null, split = undefined, timing = {}, namedGate = null, atMs = undefined, namersAtPeers = null, atUntilMs = undefined, certified = false }) {
+export async function verifyStakeLock({ round, port, entryIdBytes, fields, claimPk, donationRecipients = null, reserveKey = null, split = undefined, timing = {}, namedGate = null, atMs = undefined, namersAtPeers = null, atUntilMs = undefined, certified = false, inLockSet = null, tooLate = null }) {
   // `atMs` (kanban #1805): the time the seat's door took this lock and checked its round's lock close, before any await - kept as the lock's verified_ms
   // (round.putStakeLock), so a head-to-head lock handed before the close seats its entry however long the federation takes. Omitted (a repair, a replay): now.
   // `atUntilMs` (kanban #1822, #1551 refute 0 s3): the last moment the federation's answer may come back and `atMs` still count (server.js
@@ -661,20 +729,19 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
   // kanban #3808: only whether a claimed entry could take it back - the holder's rows go at the last re-check, never for a refused hand-over
   const taken = round.stakeLockAt ? round.stakeLockAt(outpoint) : null;
   const takesBack = !!taken && !Buffer.from(taken.entryId).equals(Buffer.from(entryIdBytes));
-  if (takesBack && !claimTakesBack(round, entry, entryIdBytes, 'stake', outpoint, taken.entryId, { yieldNow: false }))
+  if (takesBack && !claimTakesBack(round, entry, entryIdBytes, 'stake', outpoint, taken.entryId, { yieldNow: false, inLockSet }))
     return { ok: false, why: 'that stake lock already stakes another entry in this round: one lock is one entry' };
   const backFrom = takesBack ? taken.entryId : null;
   const stakeNamedFirstWhy = 'that stake lock outpoint was named first by another entry (in this round or another, at this seat or another of the round): '
     + 'a lock stakes the entry that named it first (kanban #1489, #1692, #1758)';
   // this seat's own answer at once; the other seats' is asked beside the federation below
-  if (typeof namersAtPeers !== 'function' && namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint)) return { ok: false, why: stakeNamedFirstWhy };
+  if (typeof namersAtPeers !== 'function' && namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint, [], inLockSet)) return { ok: false, why: stakeNamedFirstWhy };
   // ONE STAKED ENTRY PER PLAYER KEY IN A ROUND (kanban #1215, audit 3 #1210 MONEY-1): the settlement keys every lock by its entry's player
   // key, so a second staked entry under one key took the first one's place in the plan - a loser could make his own lock unclaimable,
   // void the round's settlement and take a lost stake back, or have one lock claimed twice
   // kanban #3369: before the seats are asked, a holder kept only by the no-receipts rule (#3320) does not refuse yet - the answer below decides
-  if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { peerStakedLower: true, except: backFrom }))
+  if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { peerStakedLower: true, except: backFrom, inLockSet }))
     return { ok: false, why: 'another entry of that player key is already staked in this round: one player key stakes one entry' };
-  { const back = returnedHere(round, outpoint, { certified, entryId: entryIdBytes }); if (back) return { ok: false, why: back }; }
   // FIELDS THAT CAN NEVER BE THE ENTRY'S LOCK COST NO FEDERATION QUESTION (kanban #2752, #1489 r7-entry-2): checked here, before the
   // federation is asked (the height check alone waits for its answer, in lockMatchesEntry below)
   // (2.0) a stock lock on a stock round here; an Arena lock's own height-free check runs first in arenaLockStands
@@ -712,8 +779,9 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
   if (!matches.ok) return matches;
   if (!at.ok) return at;   // kanban #3039: expired, and the entry's own lock
   }
+  { const early = runsOutFirst({ round, contract, fields, height: st.blockCount, kind: 'stake', certified }); if (early) return early; }
   const stakeNamers = await stakeNamersAsked;
-  if (namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint, stakeNamers)) return { ok: false, why: stakeNamedFirstWhy };
+  if (namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint, stakeNamers, inLockSet)) return { ok: false, why: stakeNamedFirstWhy };
 
   // AND ITS DONATION, IN THE SAME TRANSACTION (2026-10-03): a stake whose donation outputs are wrong or missing is
   // not counted - nothing is kept for it, and the lock may be handed over again.
@@ -745,15 +813,22 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
   { const now = round.stakeLockAt ? round.stakeLockAt(outpoint) : null;
     const nowBack = !!now && !Buffer.from(now.entryId).equals(Buffer.from(entryIdBytes));
     // kanban #3808: the holder a claimed entry takes the lock back from is asked again (a read) here, let go only after every re-check below
-    if (nowBack && !claimTakesBack(round, entry, entryIdBytes, 'stake', outpoint, now.entryId, { yieldNow: false }))
+    if (nowBack && !claimTakesBack(round, entry, entryIdBytes, 'stake', outpoint, now.entryId, { yieldNow: false, inLockSet }))
       return { ok: false, why: 'that stake lock already stakes another entry in this round: one lock is one entry' };
-    if (namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint, stakeNamers)) return { ok: false, why: stakeNamedFirstWhy };
-    const back = returnedHere(round, outpoint, { certified, entryId: entryIdBytes });
+    if (namedFirstByAnother(round, entry, entryIdBytes, 'stake', outpoint, stakeNamers, inLockSet)) return { ok: false, why: stakeNamedFirstWhy };
+    const back = returnBegunHere(round, id, outpoint, entryIdBytes, 'stake');
     if (back) return { ok: false, why: back };
     // ONE CONTRACT ID IS ONE LOCK (kanban #4350, audit #4138): a forfeit is the claim key's signature over the contract id alone, and the claim key
     // is the committee's in every round it seats - a player who made two locks with equal fields (same stake point, amount, refund key, expiration)
     // in two rounds had round 1's return as a valid Cancel of his round-2 lock
-    if (typeof round.contractIdHeldByAnother === 'function' && round.contractIdHeldByAnother(id, entryIdBytes, nowBack ? now.entryId : null, outpoint)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };
+    const idHolders = idHoldersToLetGo(round, entry, entryIdBytes, id, nowBack ? now.entryId : null, inLockSet);
+    if (!idHolders) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };
+    // the fee lock that waits for this stake is counted with it, and until now it kept nobody out: its contract id is asked too (kanban #7819)
+    { const fee = round.feeLock ? round.feeLock(entryIdBytes) : null;
+      const feeIdHolders = fee ? idHoldersToLetGo(round, entry, entryIdBytes, fee.contractId, nowBack ? now.entryId : null, inLockSet) : [];
+      if (!feeIdHolders)
+        return { ok: false, why: 'the fee lock of that entry is not counted here: a lock with its contract id already stakes another entry at this signer node (one contract id, one lock - kanban #4350)' };
+      idHolders.push(...feeIdHolders); }
     // ONE DONATION OUTPUT IS ONE ENTRY'S, AGAIN AT THE WRITE (kanban #2092): verifyDonationOutputs read donationOutputAt before the
     // federation was asked, so two hand-overs of two entries naming the same donation outputs, in flight together, both passed - one
     // entry played on the other's donation, and its rows (INSERT OR REPLACE) relabelled the first entry's. Read again here, and the rows
@@ -764,13 +839,16 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
         return { ok: false, why: 'that donation output already pays for another entry: one output is one entry\'s' };
     }
     if (typeof round.pocketLockRefusal === 'function') { const why = round.pocketLockRefusal(entryIdBytes, entry, contract); if (why) return { ok: false, why }; }   // kanban #6149
+    if (tooLate?.()) return { ok: false, askedLate: true, why: ANSWERED_LATE };   // kanban #7861, before the first write
     const backNow = nowBack ? now.entryId : null;
-    if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { peerStakedLower: stakedAtPeer(stakeNamers, entryIdBytes), except: backNow }))
+    if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { peerStakedLower: stakedAtPeer(stakeNamers, entryIdBytes), except: backNow, inLockSet }))
       return { ok: false, why: 'another entry of that player key is already staked in this round: one player key stakes one entry' };
-    // the writes, no await between them and the reads above: the taken-back holder's rows (kanban #3808), then any other the key's lower entry takes (#2477)
-    if (backNow && !claimTakesBack(round, entry, entryIdBytes, 'stake', outpoint, backNow))
+    // the writes, no await between them and the reads above: the other holders of the contract id (kanban #7903), the taken-back holder's rows (kanban
+    // #3808), then any other the key's lower entry takes (#2477)
+    if (!letIdHoldersGo(round, idHolders)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };
+    if (backNow && !claimTakesBack(round, entry, entryIdBytes, 'stake', outpoint, backNow, { inLockSet }))
       return { ok: false, why: 'that stake lock already stakes another entry in this round: one lock is one entry' };
-    if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { yieldNow: true, peerStakedLower: stakedAtPeer(stakeNamers, entryIdBytes), except: backNow }))   // last: it may let another entry's rows go (kanban #2477)
+    if (otherStakedUnderKey(round, entry, entryIdBytes, 'stake', { yieldNow: true, peerStakedLower: stakedAtPeer(stakeNamers, entryIdBytes), except: backNow, inLockSet }))   // last: it may let another entry's rows go (kanban #2477)
       return { ok: false, why: 'another entry of that player key is already staked in this round: one player key stakes one entry' }; }
   if (donated.rows.length && round.putDonationOutputs) round.putDonationOutputs(donated.rows);
   // IN A ROUND WHOSE GATE MINTS, THE STAKE COUNTS ONLY WITH ITS FEE LOCK (pick a): kept,
@@ -787,13 +865,25 @@ export async function verifyStakeLock({ round, port, entryIdBytes, fields, claim
 }
 
 /**
+ * A LOCK HANDED OVER FOR A GAME ROUND LASTS UNTIL ITS SETTLEMENT (kanban #7411), for rounds of LOCK_OUTLIVES_ROUND_VERSION: a lock that does not last that long is refused.
+ * A lock the certified set names is judged by the set. null, or the refusal.
+ */
+const runsOutFirst = ({ round, contract, fields, height, kind, certified }) => {
+  if (certified || !locksOutliveRound(contract.protocolVersion)) return null;
+  const game = round.plugins ? pluginForRound(contract, round.plugins) : null;
+  if (game && game.ok && game.plugin.manifest && game.plugin.manifest.marketTerms) return null;
+  const lasts = lockOutlivesRound(contract, { blocksLeft: fields.expiration - height, nowMs: round.now() });
+  return lasts.ok ? null : { ok: false, why: `that ${kind} lock ${lasts.why}. Enter this round later` };
+};
+
+/**
  * A SIGNER NODE VERIFIES THE PLAYER'S FEE LOCK (Pick A, 2026-09-14; §23.1 step 5
  * "and the fee lock's"; F5): the entry's 2% node fee, locked to H(F) with F in
  * the entry, the round's claim key and the player's refund key - checked field
  * by field against the entry as the stake lock is. It is claimed for the round's
  * sitting signer nodes in the one settlement, whatever the result.
  */
-export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk, namedGate = null, atMs = undefined, namersAtPeers = null, atUntilMs = undefined, certified = false }) {   // `atMs`, `atUntilMs`: as verifyStakeLock's (kanban #1805, #1822)
+export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk, namedGate = null, atMs = undefined, namersAtPeers = null, atUntilMs = undefined, certified = false, inLockSet = null, tooLate = null }) {   // `atMs`, `atUntilMs`: as verifyStakeLock's (kanban #1805, #1822)
   const stored = round.entry(entryIdBytes);
   if (!stored) return { ok: false, why: 'this node holds no such entry' };
   const entry = decodeEntryContract(stored);
@@ -813,16 +903,14 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   // only ASKS whether it could (yieldNow false, a read) - the holder's rows go at the last re-check below, with no await before putFeeLock, so a
   // hand-over refused anywhere on the way (lockFieldsMatchEntry, the federation, H(F)) lets nothing go
   const feeHolder = () => { const t = round.feeLockAt ? round.feeLockAt(outpoint) : null; return t && !Buffer.from(t.entryId).equals(Buffer.from(entryIdBytes)) ? t.entryId : null; };
-  const feeTaken = () => { const h = feeHolder(); return !!h && !claimTakesBack(round, entry, entryIdBytes, 'fee', outpoint, h, { yieldNow: false }); };
+  const feeTaken = () => { const h = feeHolder(); return !!h && !claimTakesBack(round, entry, entryIdBytes, 'fee', outpoint, h, { yieldNow: false, inLockSet }); };
   if (feeTaken()) return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
   const feeBackFrom = feeHolder();
   const feeNamedFirstWhy = 'that fee lock outpoint was named first by another entry (in this round or another, at this seat or another of the round): '
     + 'a lock pays for the entry that named it first (kanban #1489, #1692, #1758)';
-  if (typeof namersAtPeers !== 'function' && namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint)) return { ok: false, why: feeNamedFirstWhy };
-  if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: true, except: feeBackFrom }))   // kanban #3369, as for the stake
+  if (typeof namersAtPeers !== 'function' && namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, [], inLockSet)) return { ok: false, why: feeNamedFirstWhy };
+  if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: true, except: feeBackFrom, inLockSet }))   // kanban #3369, as for the stake
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };
-  { const back = returnedHere(round, outpoint, { certified, entryId: entryIdBytes }); if (back) return { ok: false, why: back }; }
-  { const back = waitingStakeBack(round, entryIdBytes, certified); if (back) return { ok: false, why: back }; }   // kanban #4750
   // (kanban #2752) fields that can never be the entry's fee lock cost no federation question (a stock lock here; an Arena lock in arenaLockStands)
   if (claimPk instanceof Uint8Array && !namedClaims(contract) && !fields.arena) { const pre = lockFieldsMatchEntry({ lock: fields, entry, kind: 'fee', claimPk, expiryBlocks: contract.stakeExpiryBlocks }); if (!pre.ok) return pre; }
   const feeNamersAsked = askNamers(namersAtPeers, entry, 'fee', outpoint);   // beside the federation (kanban #1692, #1758)
@@ -850,21 +938,26 @@ export async function verifyFeeLock({ round, port, entryIdBytes, fields, claimPk
   if (!matches.ok) return matches;
   if (!at.ok) return at;   // kanban #3039: expired, and the entry's own lock
   }
+  { const early = runsOutFirst({ round, contract, fields, height: st.blockCount, kind: 'fee', certified }); if (early) return early; }
   const feeNamers = await feeNamersAsked;
-  if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers)) return { ok: false, why: feeNamedFirstWhy };
+  if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers, inLockSet)) return { ok: false, why: feeNamedFirstWhy };
   if (feeTaken()) return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
-  { const back = returnedHere(round, outpoint, { certified, entryId: entryIdBytes }); if (back) return { ok: false, why: back }; }
-  { const back = waitingStakeBack(round, entryIdBytes, certified); if (back) return { ok: false, why: back }; }   // kanban #4750, again after the awaits
-  if (typeof round.contractIdHeldByAnother === 'function' && round.contractIdHeldByAnother(id, entryIdBytes, feeHolder(), outpoint)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };   // kanban #4350, #4772: a refused round's kept lock too
-  if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers)) return { ok: false, why: feeNamedFirstWhy };
+  { const back = returnBegunHere(round, id, outpoint, entryIdBytes, 'fee'); if (back) return { ok: false, why: back }; }
+  const idHolders = idHoldersToLetGo(round, entry, entryIdBytes, id, feeHolder(), inLockSet);   // kanban #4350, #4772: a refused round's kept lock too
+  // kanban #7903: a fee lock alone stakes nothing and would hold no return back, so it lets nobody go
+  if (!idHolders || (idHolders.length && !round.stakeLock(entryIdBytes))) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };
+  if (namedFirstByAnother(round, entry, entryIdBytes, 'fee', outpoint, feeNamers, inLockSet)) return { ok: false, why: feeNamedFirstWhy };
   if (typeof round.pocketLockRefusal === 'function') { const why = round.pocketLockRefusal(entryIdBytes, entry, contract); if (why) return { ok: false, why }; }   // kanban #6149
+  if (tooLate?.()) return { ok: false, askedLate: true, why: ANSWERED_LATE };   // kanban #7861, before the first write
   const feeBackNow = feeHolder();
-  if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow }))
+  if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow, inLockSet }))
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };
-  // the writes, no await between them and the reads above: the taken-back holder's rows (kanban #3876), then any other the key's lower entry takes (#2477)
-  if (feeBackNow && !claimTakesBack(round, entry, entryIdBytes, 'fee', outpoint, feeBackNow))
+  // the writes, no await between them and the reads above: the other holders of the contract id (kanban #7903), the taken-back holder's rows (kanban
+  // #3876), then any other the key's lower entry takes (#2477)
+  if (!letIdHoldersGo(round, idHolders)) return { ok: false, why: 'a lock with that contract id already stakes another entry at this signer node: its forfeit would cancel this lock too (one contract id, one lock - kanban #4350)' };
+  if (feeBackNow && !claimTakesBack(round, entry, entryIdBytes, 'fee', outpoint, feeBackNow, { inLockSet }))
     return { ok: false, why: 'that fee lock already pays the fee of another entry in this round: one lock is one entry' };
-  if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { yieldNow: true, peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow }))   // last: it may let another entry's rows go (kanban #2477)
+  if (otherStakedUnderKey(round, entry, entryIdBytes, 'fee', { yieldNow: true, peerStakedLower: stakedAtPeer(feeNamers, entryIdBytes), except: feeBackNow, inLockSet }))   // last: it may let another entry's rows go (kanban #2477)
     return { ok: false, why: 'another entry of that player key already has a fee lock in this round: one player key, one fee lock (kanban #1215)' };
   // THE FEE LOCK AND THE WAITING STAKE'S COUNTED ROW IN ONE COMMIT (kanban #5386, as #5179 on the stake path): a stop between them left
   // both locks held, every repeat POST /fee-lock and /lock answered "already verified here", and the stake never counted

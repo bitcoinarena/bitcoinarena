@@ -8,6 +8,7 @@
 // ("already keeps another lock for that handout"): the forfeit returns the attacker's 1 sat, and the player's stake waits for its expiry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { lockRound } from './lock-round-fixture.js';
 import { feldmanGroup } from '../src/curve.js';
 import { rand, secretScalar } from './window-fixture.js';
@@ -21,7 +22,7 @@ test('#1489-r4-2 a 1 sat lock handed to /refused-lock BEFORE the player\'s does 
   const w = await lockRound({ serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
   try {
     const base = (d) => `http://127.0.0.1:${d.port}`;
-    const key = rand(32); const e = rand(32);
+    const { key, secret } = keyPair(), e = rand(32);
     const dealt = await dealHandout({ preimage: secretScalar(), signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: key,
       ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: w.needed - 1 }, () => scalarFrom32(rand(32)) % FIELD),
       needed: w.needed, curve: feldmanGroup });
@@ -52,7 +53,7 @@ test('#1489-r4-2 a 1 sat lock handed to /refused-lock BEFORE the player\'s does 
     const listed = await (await fetch(`${base(w.a)}/stake-lock?round=${toHex(w.rid)}&refund=${toHex(refundKeyOf(key))}`)).json();
     const row = listed.find((l) => l.outpoint === `${toHex(outpoint.txid)}:0`);
     assert.ok(row, 'the player\'s stake lock is not listed by its refund key');
-    const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${row.entryId}`);
+    const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${row.entryId}&sig=${returnSig(w, row.entryId, row, secret)}`);
     const fj = f.status === 200 ? await f.json() : { why: await f.text() };
     assert.equal(f.status, 200, fj.why);
     assert.equal(listed.filter((l) => l.outpoint === row.outpoint).length, 1, 'the player\'s lock is listed twice');

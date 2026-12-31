@@ -28,13 +28,14 @@
 // its joined players signed (lobby-name.js); a row carries the ones that check
 // (identity.js `checkedNames`) - never a key in place of a name.
 import { protocolVersionName } from '../../arena-protocol/src/protocol-version.js';
-import { joinQuery, fetchRound, keptRoundContract, roundPays } from './join.js';
+import { joinQuery, fetchRound, keptRoundContract, keepRoundContract, roundPays, ROUND_404_FIRST_MS, ROUND_404_MAX_MS } from './join.js';
 import { checkedNames, NAMES_PER_SEAT, NAME_CHECKS_MAX } from './identity.js';
 import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
 import { entryOpenUntilMs } from './late-join.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { seatingCloseMs } from '../../arena-protocol/src/seating.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { marketOf, tableAnchorOf } from '../../arena-protocol/src/known-game.js';
 import { heldGame } from '../../arena-protocol/src/game-registry.js';
 import { entryWarnings } from './entry-warnings.js';
@@ -193,6 +194,29 @@ function lobbySignedArgs({ id, nodeKey, nowMs, x }) {
  *   soonest entry close first; a round past its entry close is not a row.
  */
 const CONTRACTS = new Map();                     // round id hex -> its contract (the id is its hash)
+// A ROUND'S CONTRACT IS KEPT ONLY ONCE ITS NODES HAVE SIGNED FOR IT (kanban #6991): a round's id does not cover its `nodes`. Until as many of them as the round needs have said, signed, that they hold it
+// open - the lobby's own count - the contract serves this lobby's rows alone, none of which is joinable then, and is not kept for a join. It is asked for again, of another seat, when it names no node
+// or a seat that says it holds the round is not among its nodes (the usual case: a seat says so of every drawn round it has, its node or not): once after 3 s, then every 60 s
+const UNPROVEN = new Map();                      // round id hex -> { contract, from, seen: the seats that gave one, quick, turn, again }
+const QUICK_ASKS = 3;
+const nodesWord = (contract) => (contract.nodes || []).map((k) => toHex(k)).join();
+function unprovenDue(u, counts, nowMs) {
+  if (nowMs < u.again || nowMs >= Number(u.contract.entryCloseMs)) return false;   // after its entry close nothing of it can be counted any more
+  const nodes = new Set((u.contract.nodes || []).map((k) => toHex(k))), claims = counts.filter((c) => c.fresh && c.assignedHere);
+  if (!nodes.size) return claims.some((c) => !c.committee || !!c.committee.drawn);   // before its draw it can name none, and no seat says it holds it: nothing can have changed
+  return claims.some((c) => !nodes.has(c.key));
+}
+// A RE-ASK ASKS ONE SEAT, the next in the list each time, and nothing waits for it: what it brings is counted at the next read (kanban #6991). Only a player's own tap walks
+// the seats until one answers (join.js). Measured: walking them all for every round not yet proven made an idle lobby read four times as much. A seat that hands nothing is
+// followed by the next after 3 s, three times at most; one that hands the same nodes again teaches nothing, and the next is asked a minute later (none named, twice: it only has not drawn yet)
+function askOneMore(id, u, seats, { fetcher, nowMs }) {
+  const others = seats.filter((n) => !u.seen.has(String(n))), list = others.length ? others : seats, seat = list[u.turn % list.length], was = nodesWord(u.contract);
+  u.again = nowMs + (u.quick < QUICK_ASKS ? ROUND_404_FIRST_MS : ROUND_404_MAX_MS); u.quick += 1; u.turn += 1;
+  fetchRound(id, [seat], { fetcher, nowMs, calm: true, keep: false }).then(({ contract }) => {
+    if (was && nodesWord(contract) === was) u.again = nowMs + ROUND_404_MAX_MS;   // no node before and none now: that seat has not drawn yet, and the next is asked after 3 s
+    u.contract = contract; u.from = seat; u.seen.add(String(seat)); u.turn = 0;
+  }, () => {});
+}
 // A ROUND WHOSE CONTRACT COULD NOT BE FETCHED OR READ IS NOT ASKED FOR AGAIN FOR UNREADABLE_MS (measured
 // 2026-10-08: once the seats listed the Arena series' rounds - a layout this client does not read - the page asked every seat
 // for each listed round's contract on every poll, 714 /round requests in 25 s, none of them ever kept). Round id -> when it failed.
@@ -314,7 +338,7 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   const askedAt = Date.now();
   // THE PAGE'S LOBBY, READ BY THE SEATS' OWN WINDOWS (kanban #6024, lobby-reads.js): `steady` takes each seat's list from there, already parsed
   const lists = steady ? new Map(seatLists({ nodes: unique, games: preferGames, perSeries: LOBBY_PER_SERIES, fetcher, asked, nowMs, skewMs,
-    seriesOf: (id) => { const c = CONTRACTS.get(id); return c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null; } }).map((p, i) => [unique[i], p])) : null;
+    seriesOf: (id) => { const c = CONTRACTS.get(id) || UNPROVEN.get(id)?.contract; return c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null; } }).map((p, i) => [unique[i], p])) : null;
   const answers = await Promise.all(unique.map((node) => {
     // AT MOST 8 UPCOMING ROUNDS OF EACH SERIES (`next`): a node holding two series lists ~1150 rounds otherwise - 63 s,
     // past what the lobby waits for a node. A lobby shows one round per kind; eight leaves the lead's choice its room.
@@ -325,6 +349,7 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
       : Math.min(LOBBY_LAST_MS, Math.max(LOBBY_MOST_MS, 2 * (Date.now() - askedAt)))); });
     return Promise.race([one, settled.then(() => ({ e: Object.assign(new Error(`did not answer within ${LOBBY_LAST_MS} ms of half the seats`), { silent: true }) }))]);
   }));
+  const given = new Map(), lines = new Map();   // round -> [{ node, text }], `node and series` -> its line: what the seats handed along with their lists (kanban #7090)
   for (const [k, node] of unique.entries()) {
     try {
       const { r, e, list } = answers[k];
@@ -334,6 +359,11 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
       // ONE ENTRY PER ROUND FROM ONE SEAT (kanban #2349; refute of #1864 / #2259): each repeat of a round in one seat's answer was its own
       // listing with its own signature check - one seat repeating its round 5,000 times cost 5,000 BIP-340 checks (and 5,000 items in the
       // page's verifyMany batch) on every read. The first entry for a round is kept; a later one from the same answer is dropped unread.
+      for (const b of bodies) if (b.given) {   // used once: what does not stand is asked for as ever
+        for (const x of b.rounds) { const id = String(x && x.id).toLowerCase(), text = b.given.contracts[id]; if (typeof text === 'string' && text.length < 100000) given.set(id, [...(given.get(id) || []), { node, text }]); }
+        for (const [sid, line] of Object.entries(b.given.series || {}).slice(0, 64)) if (typeof line === 'string') lines.set(`${node} ${sid}`, line);
+        b.given = null;
+      }
       const listedHere = new Set();
       for (const b of bodies) if (Number.isFinite(b.at) && Math.abs(b.at - nowMs) <= skewMs) heard.add(b.node);
       for (const { node: nodeKey, at, rounds, signedOk } of bodies) for (const x of rounds) {
@@ -389,12 +419,14 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
   for (const [id, at] of UNREADABLE) if (!(nowMs - at < UNREADABLE_MS)) UNREADABLE.delete(id);   // kanban #4168
   // Reuse any contract another caller (joinFromQuery, findOwedRounds, etc.) already verified and kept (kanban #3797).
   for (const id of said.keys()) {
-    if (!CONTRACTS.has(id)) {
-      const held = keptRoundContract(id);
-      if (held) CONTRACTS.set(id, held);
-    }
+    if (CONTRACTS.has(id)) continue;
+    const held = keptRoundContract(id), was = UNPROVEN.get(id);
+    // proven below like any other, in this read where its nodes are heard. What another part read meanwhile, for the round a player tapped first of all, is taken at once, and once
+    if (held && !was) UNPROVEN.set(id, { contract: held, held, from: null, seen: new Set(), quick: 0, turn: 0, again: nowMs + ROUND_404_FIRST_MS });
+    else if (held && was.held !== held) { was.contract = held; was.held = held; }
   }
-  const open = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !(nowMs - (UNREADABLE.get(id) ?? -Infinity) < UNREADABLE_MS))
+  const again = [...said.keys()].filter((id) => !CONTRACTS.has(id) && UNPROVEN.has(id) && unprovenDue(UNPROVEN.get(id), said.get(id), nowMs));
+  const open = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !UNPROVEN.has(id) && !(nowMs - (UNREADABLE.get(id) ?? -Infinity) < UNREADABLE_MS))
     // A ROUND STILL TAKING ENTRIES FIRST (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; measured on live UI 600: the seats list the
     // rounds closed in the last 2 h too, RPS 8 s apart, and the first read fetched its 64 contracts soonest first - every one already closed - so it made
     // no row and the game said "The next round opens in a moment" until the second read, 13-14 s after the game opened): the open ones, soonest first,
@@ -434,19 +466,44 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
     const rest = answeredFirst.filter((n) => !listedBy.has(String(n)));
     return first.length ? [...first, ...rest] : answeredFirst;
   };
+  for (const id of again.slice(0, LOBBY_CONTRACTS_PER_READ)) askOneMore(id, UNPROVEN.get(id), seatsFor(id), { fetcher: ask, nowMs });
+  // NOT ONE SEAT'S WORD FOR EVERY ROUND (the critic, 12-23; kanban #6991): a round's id does not cover its nodes, and a seat before the draw, or a false one, hands others. Taken is the one whose
+  // nodes have said in this very read that they hold the round, as many as it needs; else the one two seats handed alike; before anybody holds it any. None of these: asked for as ever
+  const taken = new Map();
+  for (const id of given.size ? wanted : []) {
+    const cs = (given.get(id) || []).map(({ node, text }) => { try { const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0)), c = decodeRoundContract(bytes); return toHex(roundId(c)) === id ? { node, bytes, nodes: new Set((c.nodes || []).map((k) => toHex(k))), needed: receiptsNeeded(c.gameVerifySlots) } : null; } catch { return null; } }).filter(Boolean);
+    const held = new Set((said.get(id) || []).filter((c) => c.fresh && c.assignedHere).map((c) => c.key)), word = (x) => [...x.nodes].join();
+    // Of several the one most of whose nodes were heard; what no second seat hands alike only beside the word of the seat that would be asked first, or one false seat spoke for a silent one
+    for (const x of cs) x.heard = [...x.nodes].filter((k) => held.has(k)).length;
+    const best = [...cs].sort((x, y) => y.heard - x.heard)[0], first = String(seatsFor(id)[0]);
+    const stands = best && best.heard >= best.needed && cs.some((x) => String(x.node) === first || (x !== best && word(x) === word(best)));
+    const one = (stands && best) || cs.find((x) => x.nodes.size && cs.some((y) => y !== x && word(y) === word(x))) || (held.size ? null : cs[0]);
+    if (one) taken.set(id, one);
+  }
+  // a contract handed along is read as that seat's own answer to GET /round, a line as its answer to GET /series-template: hashed, checked and refused there like any other
+  const handed = (node) => async (url, init) => {
+    const base = `${String(node).replace(/\/+$/, '')}/`, [door, id] = String(url).startsWith(base) ? String(url).slice(base.length).split('?id=') : [];
+    if (door === 'round' && taken.has(id) && taken.get(id).node === node) { const { bytes } = taken.get(id); taken.delete(id); return new Response(bytes); }
+    if (door === 'series-template' && lines.has(`${node} ${id}`)) return new Response(lines.get(`${node} ${id}`));
+    return ask(url, init);
+  };
+  const seatsOf = (id) => { const order = seatsFor(id), g = taken.get(id); return g ? [g.node, ...order.filter((n) => n !== g.node)] : order; };
   for (let i = 0; i < wanted.length; i += 16)
-    await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, seatsFor(id), { fetcher: ask, nowMs, calm: true })
-      .then(({ contract }) => { CONTRACTS.set(id, contract); UNREADABLE.delete(id); }, (e) => { UNREADABLE.set(id, nowMs); refused.push(`${id.slice(0, 16)}: ${e.message}`); })));
+    await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, seatsOf(id), { fetcher: taken.has(id) ? handed(taken.get(id).node) : ask, nowMs, calm: true, keep: false })
+      .then(({ contract, from }) => { UNPROVEN.set(id, { contract, from, seen: new Set([String(from)]), quick: 0, turn: 0, again: nowMs + ROUND_404_FIRST_MS }); UNREADABLE.delete(id); },
+        (e) => { UNREADABLE.set(id, nowMs); refused.push(`${id.slice(0, 16)}: ${e.message}`); })));
   // kanban #4168: the bounds, after this read's fetches
   if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; if (!said.has(id)) CONTRACTS.delete(id); }
   if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; CONTRACTS.delete(id); }
+  if (UNPROVEN.size > LOBBY_CONTRACTS_KEPT) for (const id of [...UNPROVEN.keys()]) { if (UNPROVEN.size <= LOBBY_CONTRACTS_KEPT) break; if (!said.has(id)) UNPROVEN.delete(id); }
+  if (UNPROVEN.size > LOBBY_CONTRACTS_KEPT) for (const id of [...UNPROVEN.keys()]) { if (UNPROVEN.size <= LOBBY_CONTRACTS_KEPT) break; UNPROVEN.delete(id); }
   if (UNREADABLE.size > UNREADABLE_KEPT) for (const id of [...UNREADABLE.keys()]) { if (UNREADABLE.size <= UNREADABLE_KEPT) break; UNREADABLE.delete(id); }
   // EVERY SIGNATURE THAT COULD COUNT, CHECKED IN ONE BATCH OFF THE PAGE'S THREAD (kanban #573): `verifyMany([{ sig, msg, key }])` answers
   // a promise of booleans (the page runs it in a worker); without it each listing is checked by `verify` when it is first asked, as before
   if (typeof verifyMany === 'function') {
     const todo = [];
     for (const [id, counts] of said) {
-      const contract = CONTRACTS.get(id);
+      const contract = CONTRACTS.get(id) || UNPROVEN.get(id)?.contract;
       if (!contract || BigInt(Math.floor(nowMs)) >= contract.entryCloseMs) continue;
       const signerNodes = new Set(contract.nodes.map((k) => toHex(k)));
       for (const c of counts) if (c.fresh && signerNodes.has(c.key) && c.phase === 'open' && c.assignedHere && !c.isChecked()) { const a = c.checkArgs(); if (a) todo.push([c, a]); else c.setChecked(false); }
@@ -459,7 +516,7 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
     }
   }
   for (const [id, counts] of said) {
-    const contract = CONTRACTS.get(id);
+    const contract = CONTRACTS.get(id) || UNPROVEN.get(id)?.contract;
     if (!contract) continue;
     const now = BigInt(Math.floor(nowMs));
     // A ROUND WHOSE ENTRY HAS CLOSED takes no row - but one the seats still list, closed within the last 2 h, is named apart
@@ -486,6 +543,9 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
       // why a listing did not count (kanban #1133, for a page's diagnostics)
       if (!c.fresh) why.stale++; else if (signerNodes.has(c.key) && c.phase === 'open' && c.assignedHere && !c.signed) why.sigFalse++;
     }
+    // ENOUGH OF THE NODES IT NAMES HAVE SIGNED FOR IT: from here on the contract is kept, for a join too (kanban #6991)
+    const unproven = UNPROVEN.get(id);
+    if (unproven && signerNodes.size && agreeing.size >= needed) { CONTRACTS.set(id, contract); keepRoundContract(id, contract, unproven.from || 'the lobby'); UNPROVEN.delete(id); }
     // THE SEATED (§5A.7): where the seats seat, the row lists who a certificate seats - and is not joined before one stands
     // ONLY THE LISTINGS THAT COUNT, ONE PER SIGNER NODE (kanban #4213, audit #4138): every listing's unsigned committee.seated was read, so one
     // seat outside the committee, listed first, named itself seated (a joinable row the seats refuse) or an empty seating (a drawn round held back)
@@ -560,8 +620,8 @@ export async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), v
     for (const n of unique) { const k = String(n); if (failedNow.has(k) && !silentNow.has(k)) { const times = (FAILS.get(k) || 0) + 1; FAILS.set(k, times); down.set(k, nowMs + Math.min(FAILED_NODE_SKIP_MS, FAILED_NODE_FIRST_SKIP_MS * 2 ** (times - 1))); } else if (!failedNow.has(k)) { down.delete(k); FAILS.delete(k); } }
     downSave(nowMs); }
   // kanban #6259: rounds still taking entries (of the games asked for) that the seats named and whose contract is not here - a list with some is not "read, holds none"
-  const openMissing = [...said.keys()].filter((id) => !CONTRACTS.has(id) && (soonest.get(id) ?? Infinity) > nowMs && (!prefer || !gameOf.has(id) || prefer.has(gameOf.get(id)))).length;
-  return { rows, closed, refused, unanswered, failed, asked: unique.length, skipped: unique === named ? [] : skipped, why: { ...why, openMissing, contracts: [...said.keys()].filter((id) => CONTRACTS.has(id)).length, unreadable: [...said.keys()].filter((id) => UNREADABLE.has(id)).length,
+  const openMissing = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !UNPROVEN.has(id) && (soonest.get(id) ?? Infinity) > nowMs && (!prefer || !gameOf.has(id) || prefer.has(gameOf.get(id)))).length;
+  return { rows, closed, refused, unanswered, failed, asked: unique.length, skipped: unique === named ? [] : skipped, why: { ...why, openMissing, contracts: [...said.keys()].filter((id) => CONTRACTS.has(id) || UNPROVEN.has(id)).length, unreadable: [...said.keys()].filter((id) => UNREADABLE.has(id)).length,
     contractError: (refused.find((r) => /^[0-9a-f]{16}: /.test(r)) || '').slice(0, 160) } };
 }
 

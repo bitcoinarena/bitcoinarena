@@ -368,9 +368,9 @@ export class EmergencyStep extends React.Component {
           <div className="em-card"><b>🆘 When you need it</b>
             <p>Your computer breaks, or your node will be offline for more than a day or two.</p>
             <p>Type the code at <b>testnet.bitcoinarena.io/offline</b>. Your node leaves cleanly and you keep your bond.</p></div>
-          <div className="em-card"><b>🔒 Safe to type anywhere</b>
-            <p>It cannot move money or change anything else.</p>
-            <p>Your {secret} {nostr ? 'is' : 'are'} different: type {nostr ? 'it' : 'them'} only on your own node.</p></div>
+          <div className="em-card"><b>🔒 Keep it secret</b>
+            <p>Whoever has it can take your node out, and claim your bond once its lock time is over. Never type it on somebody else's node.</p>
+            <p>Your {secret}: type {nostr ? 'it' : 'them'} only on your own node.</p></div>
         </div>
         <button type="button" id="emergency-done" disabled={busy || !code} onClick={this.done}>I have written the code down</button>
         <Msg r={msg} />

@@ -9,6 +9,7 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { Client } from '../src/client.js';
 import { handoffStartByMs, hostedEntryTooLate, notTakenWords } from '../src/handoff.js';
+import * as handoff from '../src/handoff.js';
 import { decodeEntryContract, encodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
@@ -20,7 +21,7 @@ const b32 = (n) => new Uint8Array(32).fill(n), RID = toHex(b32(0x31)), CORE = b3
 const FIELDS = { paymentImage: { kind: 'point', bytes: new Uint8Array(33).fill(2) }, amountMsat: 100000n, claimPk: new Uint8Array(33).fill(3), refundPk: new Uint8Array(33).fill(2), expiration: 900144 };
 
 /** One paid entry; the round starts in `startIn` s, seat i takes the lock from `from[i]` s on. All answers in seconds from the tap. */
-async function enter({ stay = null, hang = [], startIn = 90, from = [0, 0, 0, 0, 70, 70, 70], accepted = null, joinTick = 0, openS = 0, known = null, saved = null } = {}) {
+async function enter({ stay = null, hang = [], startIn = 90, from = [0, 0, 0, 0, 70, 70, 70], accepted = null, joinTick = 0, openS = 0, known = null, saved = null, late = false } = {}) {
   const t0 = Date.now(), at = () => (Date.now() - t0) / 1000, w = { took: {}, played: null, failed: null, why: null };
   const srv = createServer((req, res) => { const m = /^\/n(\d+)\/(entry|lock-claim|lock|fee-lock)/.exec(req.url), chunks = []; req.on('data', (c) => chunks.push(c)); req.on('end', () => {
     const i = m && Number(m[1]); if (!m) { res.writeHead(404); return res.end('no'); }
@@ -30,11 +31,12 @@ async function enter({ stay = null, hang = [], startIn = 90, from = [0, 0, 0, 0,
     res.writeHead(201); return res.end('taken'); }); });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r)); const base = (i) => `http://127.0.0.1:${srv.address().port}/n${i}`, nodes = [0, 1, 2, 3, 4, 5, 6].map(base);
   const round = { gameId: b32(9), startTimeMs: BigInt(t0 + startIn * 1000), entryCloseMs: BigInt(t0 + startIn * 1000), protocolVersion: 42, stakeMsat: 100000n, gameVerifySlots: 7 };
+  if (late) Object.assign(round, { seriesId: b32(2), entryCloseMs: round.startTimeMs + 45000n });   // a late-join series (kanban #8021)
   const entry = { roundId: b32(0x31), playerPubkey: b32(0x32), stakeCommitment: b32(0x34), stakeMsat: 100000n, feeMsat: 0n, donationMsat: 0n, joinTick, worldSecret: new Uint8Array(32), vssSharesRef: b32(5), stakePoint: new Uint8Array(33).fill(2),
     feePreimage: new Uint8Array(32), stakeLockOutpoint: { txid: b32(1), outIdx: 0n }, feeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n }, claimKeyAttestationRef: new Uint8Array(32) };
   const lock = { fields: FIELDS, needed: 5, ...(accepted ? { accepted } : {}) }; if (accepted) accepted.catch(() => {});
   let client = null; const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']), pub = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
-  const store = {}, C = { savedLock: (st, who) => (st === store && toHex(who.roundId) === toHex(entry.roundId) && toHex(who.playerPubkey) === toHex(entry.playerPubkey) ? saved : null), toHex, fromHex, entryId, encodeEntryContract, handoffStartByMs, hostedEntryTooLate, dayGameOf: () => null, dayBoardStale: () => false, dayClockRefusal: () => false,
+  const store = {}, C = { savedLock: (st, who) => (st === store && toHex(who.roundId) === toHex(entry.roundId) && toHex(who.playerPubkey) === toHex(entry.playerPubkey) ? saved : null), toHex, fromHex, entryId, encodeEntryContract, handoffStartByMs, lateJoinEntryTooLate: handoff.lateJoinEntryTooLate, hostedEntryTooLate, dayGameOf: () => null, dayBoardStale: () => false, dayClockRefusal: () => false,
     Client: { at: async (d, o) => { client = new Client({ base: base(0), core: {}, sign: o.sign, verify: () => true }); client.peers = nodes.slice(1); client.stakeLock = lock; client.openRound = () => new Promise((r) => setTimeout(r, openS * 1000)); return client; } } };
   const committee = nodes.map((endpoint, i) => ({ node: toHex(b32(i + 1)), endpoint })), join = { round: RID, state: 'joining' }, waits = [];
   const window = { ARENA_ROUND: round, ARENA_CHAIN: { headers: [1], bonds: [1] }, ARENA_ENTRY: entry, ARENA_NODES: nodes, ARENA_JOIN: join, ARENA_GAMES_FULL: [{ id: toHex(round.gameId), name: 'nextblock', manifest: { clients: ['cc'.repeat(32)] } }],
@@ -70,6 +72,15 @@ test('#7630 a home seat silent until the run could no longer start: no entry goe
   assert.equal(two.posts, undefined); assert.equal(two.state, 'maybe'); assert.match(two.why, /another tab of this browser has entered this round/); assert.deepEqual(two.told, [['maybe', false]], 'the shared record is not marked refused');
   const mine = await enter({ ...late, openS: 18, saved: { entry: null, committedTo: null } }); assert.deepEqual(mine.told, [['no', true]]);
   const out = await enter({ ...late, openS: 18, known: 'maybe' }); assert.equal(out.failed, null, out.why); assert.ok(out.posts >= 1, 'an entry that may be out is sent again');
+});
+test('#8021 a late entry: the nodes stop at start + 37 s, so from 36 s on none is sent and the lock stays free; before that, and in a round without late entry, as before', async () => {
+  const planned = { from: [0, 0, 0, 0, 0, 0, 0], startIn: -32, joinTick: 3720, known: 'no' };   // tapped 32 s after the start, the join tick 30 s ahead
+  const r = await enter({ ...planned, late: true, openS: 6 });
+  assert.equal(r.posts, undefined, 'no node was sent the entry'); assert.equal(r.played, null); assert.equal(r.state, 'no'); assert.equal(r.kept, undefined);
+  assert.match(r.why, /^the entry was not sent: the round\u2019s entry closed for it/);
+  const ok = await enter({ ...planned, late: true, openS: 2 }); assert.equal(ok.failed, null, ok.why); assert.ok(ok.posts >= 1); assert.equal(ok.state, 'in');
+  const other = await enter({ ...planned, openS: 6 }); assert.equal(other.failed, null, other.why); assert.ok(other.posts >= 1, 'no late entry: held to the start deadline only');
+  const out = await enter({ ...planned, late: true, openS: 6, known: 'maybe' }); assert.equal(out.failed, null, out.why); assert.ok(out.posts >= 1, 'an entry that may be out is sent again');
 });
 test('#6902 seats that take the lock at once: the game opens at once, with no words', async () => {
   const r = await enter({ from: [0, 0, 0, 0, 0, 999, 999] }); assert.equal(r.failed, null); assert.ok(r.played < 5, `${r.played}`); assert.deepEqual(r.waits, []);

@@ -29,7 +29,7 @@ function acts() {
     openMoney: async () => ({ ok: true }),
     showTheLobbyIfOneWasNamed: async () => {
       w.ARENA_LOBBY_ROWS = [{ id: R, joinable: true, stakeSats: 100 }];
-      w.ARENA_LOBBY_ACT = { join: (id) => { joined.push({ id, chosen: { ...w.ARENA_PICK_CHOSEN } }); setTimeout(() => { w.ARENA_PICKED = { round: id, entryIdHex: 'ee'.repeat(32) }; }, 20); return true; } };
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => { joined.push({ id, chosen: { ...press.chosen } }); setTimeout(() => { press.picked = { entryIdHex: 'ee'.repeat(32) }; }, 20); return true; } };
       return true;
     },
   });

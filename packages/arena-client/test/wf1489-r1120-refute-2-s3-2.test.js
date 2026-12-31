@@ -44,6 +44,10 @@ const fetch = async (url) => {
   if (url.includes('/served?')) return { ok: true, json: async () => ({ held: [{ roundId: toHex(ROUND), committee: NODE_KEYS.map(toHex), finals: finals.map(toHex) }] }) };
   return { ok: false, status: 503, text: async () => 'down', json: async () => ({}) };
 };
+// each press a tab of its own, its locks its own: one process would share them, and a tab that closed - here a promise that never ends - would
+// hold the item's lock for good, so the next press never reached what this case drives (kanban #7968)
+const OWN_LOCKS = { request: (name, options, run) => run({}) };
+
 const shared = () => { const kept = new Map(); return { kept, storage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k),
   key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } } }; };
 const paidKeys = (kept) => [...kept.keys()].filter((k) => k.startsWith('arena.purchase.') || k.startsWith('arena.gift.'));
@@ -70,7 +74,7 @@ for (const [name, AC] of Object.entries(BUNDLES)) {
     let aWaiting; const aReached = new Promise((r) => { aWaiting = r; });
     const tabA = { paySubmit: async (j) => { aWaiting(); await gate; paid.push(T1); return asSubmitted(T1, j); }, lockAccepted: async (s) => { if (JSON.parse(s).txid === T1) throw new Error(REFUSAL); return accepted(s); } };
     const tabB = { paySubmit: async (j) => { const t = txidN(paid.length); paid.push(t); return asSubmitted(t, j); }, lockAccepted: async (s) => { if (JSON.parse(s).txid === T1) throw new Error(REFUSAL); return accepted(s); } };
-    const base = { manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: F1, player, seats: ['https://s1', 'https://s2'], fetch, verify, nowMs: () => NOW,
+    const base = { locks: OWN_LOCKS, manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: F1, player, seats: ['https://s1', 'https://s2'], fetch, verify, nowMs: () => NOW,
       bondedKeys: NODE_KEYS.map(toHex), drawnOf: async () => ({ keys: new Set([...NODE_KEYS].map((k) => (typeof k === 'string' ? k : toHex(k)))) }), storage };
     const pA = AC.buyItem({ ...base, wallet: tabA });
     await aReached;

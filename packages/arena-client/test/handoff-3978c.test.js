@@ -51,7 +51,7 @@ test('#3978c at most one of the two; the old opaque fields are refused by name',
 
 test('#3978c the page enters the choice only as commit or pick, and refuses a pick its signed terms do not name', async () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.match(html, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0, commit: req\.commit, pick: req\.pick, stakeSats: req\.stake \};/);
+  assert.match(html, /asked: \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0, commit: req\.commit, pick: req\.pick, stakeSats: req\.stake \}/);
   // kanban #7803: the entry of an asked stake is made by entry-before-lock.js, not in the page's text
   for (const [game, choice] of [['rps', { commit: 'ab'.repeat(32) }], ['updown', { pick: 1 }]]) {
     const round = F.roundOf(game), joinAs = await entryChoice(round, { asked: { session: '51'.repeat(32), stakeSats: Number(round.stakeMsat / 1000n), ...choice }, random: F.counted() });

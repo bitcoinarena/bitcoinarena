@@ -978,9 +978,18 @@ export class Client {
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null, encodeEntryContract(entry));   // kanban #4601: and the round key's, given one
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
-    if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
+    if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') await this.stakeLock.onNamed(mine, encodeEntryContract(entry), this.entryProofHeaders ? this.entryProofHeaders[ENTRY_PROOF_HEADER].slice(128) : undefined);   // with the player's signature, '' without one
     this.entryOut = true;   // kanban #7630
-    const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
+    this.lockClaimed = [];
+    this.claimedAt = new Set();
+    const votes = new EntryVotes(async (seat, tries) => {
+      await this.#postTo(seat, entry, tries);
+      if (!this.claimedAt.has(seat)) this.#claimAt(seat, mine);
+    });
+    // a refusal says whether every seat the entry went to gave one (`nowhere`): only then may the page say that no seat has it. An entry that went to all
+    // seats at once hears each of them out for ENTRY_HOME_HEAD_MS from then on
+    const hearUntil = this.stakeLock ? Date.now() + ENTRY_HOME_HEAD_MS : 0;
+    const refused = async (e) => { throw Object.assign(e, { nowhere: await votes.refusedByAll(Math.max(0, hearUntil - Date.now())) }); };
     let socket = null;
     // A SILENT FIRST SEAT DOES NOT HOLD A FREE ENTRY (kanban #7690, measured in starts of 3.4 and 7.1 s of Orange Pill Run: 1.9 and 3.7 s were this one seat's answer, then all others
     // took the entry within 0.1 s): after HOME_QUIET_MS the same bytes go to the others too, and it is joined once the round's own drawn seats hold it as its result needs (joinsOf).
@@ -997,7 +1006,7 @@ export class Client {
       }
     }
     try {
-      const seat = await votes.take({ waitedMs, home: this.base, homeTries: this.homeSeated === false ? 1 : undefined, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
+      const seat = await votes.take({ home: this.base, homeTries: this.homeSeated === false ? 1 : undefined, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a), atOnce: !!this.stakeLock, waitedMs });
       // A SEAT THAT TOOK IT WHEN THE HOME SEAT DID NOT IS THE HOME SEAT FROM HERE (kanban #7028)
       if (seat !== this.base) {
         const was = this.base;
@@ -1008,10 +1017,10 @@ export class Client {
       }
     } catch (e) {
       // a seat's own refusal stands; silence is asked about (kanban #3673)
-      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) throw e;
+      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) return refused(e);
       // no other seat to ask: a home seat that named another entry has said what it has
       if (!this.peers.length && /^the node calls this entry /.test(String(e && e.message))) throw e;
-      if (!(await entryHeldAnywhere(mine, [this.base, ...this.peers], { until: Date.now() + ENTRY_HELD_WAIT_MS, enough: votes.heldBy(e.agreed) }))) throw e;
+      if (!(await entryHeldAnywhere(mine, [this.base, ...this.peers], { until: Date.now() + ENTRY_HELD_WAIT_MS, enough: votes.heldBy(e.agreed) }))) return refused(e);
     }
 
     // WHO THIS CLIENT JOINED, kept for the ghost field. A reload keeps the
@@ -1023,9 +1032,9 @@ export class Client {
     this.playerPubkey = entry.playerPubkey;
 
     // THE PLAYER'S CLAIM ON THE ENTRY'S LOCKS beside it (kanban #1897, #1938): what binds the stake and fee lock to this entry and no copy
-    // (not waited on: it never throws, and the join's time is the player's - `lockClaimed` holds each seat's answer to come)
-    this.lockClaimed = [];
-    if (this.stakeLock && typeof this.stakeLock.claimFor === 'function') this.lockClaimed.push(postLockClaim({ node: this.base, entryId: mine, claimFor: this.stakeLock.claimFor }));
+    // (not waited on: it never throws, and the join's time is the player's - `lockClaimed` holds each seat's answer to come). A seat gets it as soon as
+    // it took the entry; here the home seat whose answer was lost
+    if (!this.claimedAt.has(this.base)) this.#claimAt(this.base, mine);
 
     // AND ON EVERY OTHER COMMITTEE NODE, or it refuses this entry's checkpoints
     // as "no such entry" - measured: daemon B answered 404 for every Daily signer node.
@@ -1039,7 +1048,7 @@ export class Client {
     await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, votes, votes.said.get(this.base)?.voice === TOOK ? 1 : 0);
     // A JOIN THREE SEATS REFUSE AND FEWER THAN THREE BEAR OUT IS NONE (kanban #7028): their reason is thrown
     const against = votes.against();
-    if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) throw against;
+    if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) return refused(against);
 
     // AND THE STAKE LOCK GOES TO EVERY SIGNER NODE NOW THAT THE ENTRY IS THERE (§23.1
     // step 5, W1b). A signer node verifies it in the federation and only then counts
@@ -1127,13 +1136,13 @@ export class Client {
   /**
    * DO ENOUGH SEATS HOLD THIS ENTRY'S LOCKS TO GO TO THE GAME (kanban #7627)? The needed ones of every committee of the round (`lockSeats`, [[{ node, at: [address] }]]), counted by key, each
    * with the stake lock and the fee lock: a seat counts no stake before its fee lock is there (server.js waitsForFeeLock). An address that is no seat of the round, or a seat's second one,
-   * never counts. The round's seats not known here: once every address has answered, as many as needed with the stake lock, as before.
+   * never counts. The round's seats not known here: once every address has answered, as many as needed with both locks.
    */
   locksHeld() {
     const doors = this.lockTook ? [...this.lockTook.values()] : [], needed = Number(this.stakeLock && this.stakeLock.needed) || 1;
     if (!doors.length) return false;
     if (Array.isArray(this.lockSeats) && this.lockSeats.length && this.lockSeats.every((c) => c.filter((x) => doors.every((d) => x.at.some((u) => d.has(u)))).length >= needed)) return true;
-    return !this.lockUnheard.size && this.lockTook.get('lock').size >= needed;
+    return !this.lockUnheard.size && [...this.lockTook.get('lock')].filter((u) => doors.every((d) => d.has(u))).length >= needed;
   }
 
   /** The round's drawn committees, once the page knows them (ARENA_ENTRY_SEATS). */
@@ -1269,13 +1278,18 @@ export class Client {
     return agrees(entryId(entry), a.bytes, 'entry');
   }
 
+  /** The player's claim on the entry's locks (kanban #1897, #1938) to one seat that has the entry. */
+  #claimAt(seat, id) {
+    if (!this.stakeLock || typeof this.stakeLock.claimFor !== 'function') return;
+    (this.claimedAt = this.claimedAt || new Set()).add(seat);
+    (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: seat, entryId: id, claimFor: this.stakeLock.claimFor }));
+  }
+
   /** Signer nodes this client's entry on one other committee node; `posted`: its post already under way (EntryVotes). */
   async joinOn(base, posted = null) {
     try {
       await (posted || this.#postTo(base, this.joinedEntry, 1));   // bounded (kanban #3596)
-      // and the player's claim on its locks (kanban #1897, #1938)
-      if (this.stakeLock && typeof this.stakeLock.claimFor === 'function')
-        (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: base, entryId: entryId(this.joinedEntry), claimFor: this.stakeLock.claimFor }));
+      if (!posted || !this.claimedAt?.has(base)) this.#claimAt(base, entryId(this.joinedEntry));   // posted: it was found holding the entry, its own answer lost
       return { base, ok: true, why: null };
     } catch (e) { return { base, ok: false, why: String(e.message).replace(/^the node refused the entry: /, '') }; }
   }

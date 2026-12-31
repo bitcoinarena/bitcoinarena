@@ -20,6 +20,7 @@ import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 const b32 = (n) => new Uint8Array(32).fill(n);
 const RID = b32(0x31);
 const ENTRY = b32(0x32);
+const OUTPOINT = `${'66'.repeat(32)}:0`;
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const base = (k) => `http://seat${k}`;
 const seatOf = (u) => Number(new URL(u).hostname.slice(4));
@@ -66,7 +67,7 @@ function world({ misbehave = () => undefined } = {}) {
         if (own !== undefined) return own;
         return serve(seats[seatOf(u)], url, o && o.body ? new Uint8Array(o.body) : new Uint8Array());
       } });
-    f.message = async () => namedForfeitMessage({ contract, lock, roundId: RID, pubkey: stores[k].pubkey });
+    f.message = async () => ({ ...namedForfeitMessage({ contract, lock, roundId: RID, pubkey: stores[k].pubkey }), stakes: () => null, outpoint: OUTPOINT });
     seats.push(f);
   }
   return { seats, stores, seatKeys, lock, contract };
@@ -125,7 +126,10 @@ test('a member signs one list per nonce (#1137): a second list under the same co
   assert.match((await w.seats[3].share(RID, ENTRY, commits.slice(0, 6))).why, /exactly 5 signers/);
   assert.match((await w.seats[3].share(RID, ENTRY, commits.slice(0, 4))).why, /exactly 5 signers/);
   assert.match((await w.seats[3].share(RID, ENTRY, a.slice().reverse())).why, /ascending/);
+  assert.match((await w.seats[3].share(RID, ENTRY, [...a.slice(0, 4), { ...commits[4], id: 9 }])).why, /signer list/);
+  assert.equal(w.stores[3].lockFate(OUTPOINT), null, 'a refused form leaves the lock unmarked: RETURNING is final (kanban #7903)');
   assert.equal((await w.seats[3].share(RID, ENTRY, a)).ok, true, 'the refused forms left seat 3\'s nonce unspent');
+  assert.equal(w.stores[3].lockFate(OUTPOINT).state, 'RETURNING');
   // a list without the member's own nonce
   assert.match((await w.seats[6].share(RID, ENTRY, a)).why, /does not carry this signer node's own commitment/);
 });

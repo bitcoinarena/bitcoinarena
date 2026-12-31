@@ -16,24 +16,29 @@ import { pocketClaimSecret, pocketSessionSecret, pocketNeedOf } from '../../aren
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { pageCurve } from './page-curve.js';
-import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, WALLET_STOPPED, WALLET_STOPPED_AGAIN, walletKeyOf, openSealedWallet, pairPopupUrl, WALLET_MSG, pairingPath, loadPockets, savePockets, pocketLedger, sharedLock, madeJustNow } from './wallet-frame.js';
+import { walletFrameServer, walletOriginOf, WALLET_FRAME_PROTO, WALLET_STOPPED, WALLET_STOPPED_AGAIN, walletKeyOf, openSealedWallet, pairPopupUrl, WALLET_MSG, pairingPath, loadPockets, savePockets, placeLock, pocketLedger, sharedLock, madeJustNow } from './wallet-frame.js';
 import { rememberLogin, recallLogin, idbKv } from './remember-login.js';
 import { clientCommittee } from './committee.js';
+import { holdRoundGame } from './games.js';
 import { openPlayerWallet, walletDepositOffer, markSeedRecover, lookOwed, collectIntoPlayerWallet, collectWithin, withdrawCollected, takeSavedLock, savedLock, walletRestoring, restoringWords, healDue, healNote, healWallet, pendingDeposits, phraseWalletEntries, resumeDeposits, depositEnded, shutWalletStores, useRestorePoints, askFullRead, readAgainDue, keepFirstPoint, walletSecretFor, walletBusy, lockBackOf, namedLockBackOf, findOwedRounds, collectedHere, stakeWasReturned, lockExpired } from './page-lock.js';
 import { restorePoints, usedMarks, pocketWord } from './wallet-point.js';
 import { readBorn } from './wallet-born.js';
 import { frameDues, frameSent } from './frame-dues.js';
 import { frameEarlier } from './frame-earlier.js';
+import { collectFacts } from './collect-facts.js';
 import { EARLIER_HELP, earlierLine } from './stake-back-words.js';
+import { locksTakenUntilMs } from './lock-return.js';
 import { claimPocketsAfterSlash, claimWords } from './pocket-claims.js';
 import { inviteFederationId, federationIsKnown, federationStatuses } from './federations.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
+import { frameRoutes } from './second-route.js';
 
 const SELF = location.origin;
 const NODES_KEY = 'arena.wallet.nodes', INVITE_KEY = 'arena.wallet.invite';
 // THE POCKETS THIS FRAME FUNDED, KEPT ACROSS A RELOAD (review #4916 F2, kanban #5087): wallet-frame.js loadPockets/savePockets (framePockets below)
 const LOCK = sharedLock();
+const PLACE = placeLock();   // the wallet's place, shared by the money asks of every tab, taken alone by a move
 // kanban #5414: each player's pockets and tickets under keys of his own - two accounts of one browser share nothing here
 const storeOf = (player) => ({ getItem: (k) => localStorage.getItem(`${k}.${player}`), setItem: (k, v) => localStorage.setItem(`${k}.${player}`, v) });
 const PARENT = walletOriginOf((location.ancestorOrigins && location.ancestorOrigins.length ? location.ancestorOrigins[0] : '') || document.referrer || '');
@@ -72,6 +77,40 @@ function stopped(e) {
   if (again) setTimeout(go, 50);   // the answers above are on their way first
   else if (may && since < RESTART_AGAIN_MS) setTimeout(() => { if (counted()) go(); }, RESTART_AGAIN_MS - since);   // the ten minutes over: once more, for a player who did not reload
 }
+// MONEY ON ITS WAY AT A START'S SERVER (kanban #7202): an ask that moves sats is counted while it runs, and the wallet goes to another federation only with none running. While a move is
+// being decided a new one waits for it (BUSY_MS at most) and then runs on the server of that moment. `begun` tells a decision that one ran while it was reading
+const MONEY_ASKS = ['pocket.fund', 'pocket.return', 'pocket.entry', 'collect', 'receive', 'deposit', 'pay'];
+const moneyCount = () => ({ n: 0, begun: 0, deciding: null });
+// an ask holds its count and the lock this long at most: one that never ends would refuse every move of every tab for ever
+const ASK_COUNTS_MS = 120000;
+// `look` is taken with the lock held, just before the ask is counted: the wallet may have been moved while it waited. MOVED_UNDER: nothing ran, the ask is to be answered anew
+const MOVED_UNDER = Symbol('moved under the ask'), TOO_LATE = Symbol('waited too long to be paid');
+// A STAKE THAT WAITED LONGER THAN THIS FOR ITS TURN IS NOT STARTED (kanban #7202). The frame's POCKET_SEND_MS (60 s) counts from when the ask came, this wait, the wallet's check and the seats' answers
+// all in it: after that no notes leave, well under the lobby's 90 s
+const FUND_WAIT_MS = 25000;
+const onItsWay = async (work, look) => {
+  for (const until = Date.now() + BUSY_MS; server.money.deciding && Date.now() < until;) await within(server.money.deciding, until - Date.now()).catch(() => {});
+  let reply;
+  await PLACE(server.place, { mode: 'shared' }, () => {
+    const no = look && look();
+    if (no) { reply = no === TOO_LATE ? TOO_LATE : MOVED_UNDER; return undefined; }
+    const m = server.money; m.n += 1; m.begun += 1;
+    return new Promise((free) => {
+      let timer = null, held = true; const from = Date.now();
+      const give = () => { if (!held) return; held = false; clearTimeout(timer); m.n -= 1; free(); };
+      const tick = () => { if (Date.now() - from < ASK_COUNTS_MS) { timer = setTimeout(tick, 1000); return; } console.warn(`[arena] #7202 a money ask has run ${ASK_COUNTS_MS / 1000} s: a move no longer waits for it`); give(); };
+      timer = setTimeout(tick, 1000);
+      reply = (async () => work())(); reply.then(give, give);
+    });
+  });
+  return reply;   // the ask's own answer, however late: only the count and the lock were given back
+};
+// A MOVE HAS THE PLACE ALONE (kanban #7202): no money ask of any tab runs beside it. Waited for BUSY_MS at most; `busy` when it was not got
+const movingAlone = async (work, busy) => {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), BUSY_MS); let got = false;
+  try { return await PLACE(server.place, { mode: 'exclusive', signal: stop.signal }, () => { got = true; clearTimeout(t); return work(); }); }
+  catch (e) { if (got || !stop.signal.aborted) throw e; return busy; } finally { clearTimeout(t); }
+};
 /** One call into the lock client: its answer, or the words once the client broke. */
 const alive = (work) => new Promise((ok, no) => {
   if (broken.why) { no(new Error(broken.why)); return; }
@@ -99,11 +138,37 @@ const AWAY_STAY_MS = 30 * 60_000, AWAY_AGAIN_MS = 6 * 3_600_000;
 const awayOf = (player) => { try { const a = JSON.parse(localStorage.getItem(`${INVITE_KEY}.${player}.away`)); return a && a.fed ? a : null; } catch { return null; } };
 /** His rounds in another federation than `at`, found by their seats' lists and not known to be over. */
 const roundsAway = (rows, at) => rows.filter((r) => toHex(r.contract.federationId) !== at && !r.nothing);
+/** Gone to `fed` now; the visits before are remembered too, so two earlier federations do not send him from one to the other. */
+const setAway = (player, fed) => { const a = awayOf(player), were = { ...(a && a.were), ...(a ? { [a.fed]: a.atMs } : {}) }; delete were[fed]; localStorage.setItem(`${INVITE_KEY}.${player}.away`, JSON.stringify({ fed, atMs: Date.now(), were })); };
+const wasThere = (player, fed) => { const a = awayOf(player), at = a && (a.fed === fed ? a.atMs : (a.were || {})[fed]); return !!at && Date.now() - at < AWAY_AGAIN_MS; };
+/** THE EARLIER FEDERATIONS WHERE SATS OF HIS WERE LEFT (kanban #7202): fed -> { invite, sat, atMs }, `sat` null where the balance was not read. No round's row takes one away, only a balance read there. */
+const placesOf = (player) => { try { const p = JSON.parse(localStorage.getItem(`${INVITE_KEY}.${player}.places`)); return p && typeof p === 'object' ? p : {}; } catch { return {}; } };
+const setPlace = (player, fed, place) => { const p = placesOf(player); delete p[fed]; if (place) p[fed] = { ...place, atMs: Date.now() }; localStorage.setItem(`${INVITE_KEY}.${player}.places`, JSON.stringify(p)); };
+/** A round he knew of when he chose to leave 100 sat or more there: it does not take him back by itself, the tap does. A round found since does. */
+const leftThere = (player) => { const p = placesOf(player); return (r) => { const x = p[toHex(r.contract.federationId)]; return !!x && Number(x.sat) * 1000 >= Number(LEFT_BEHIND_MSAT) && (x.rounds || []).includes(toHex(roundId(r.contract))); }; };
+/** The invite of today's federation while the wallet's own is another one, else null: an earlier one, whoever sent it there (a look of its own, a tap, or a hand-over that names another since). */
+const todaysOf = (player) => { const at = fedOf(inviteOf(player)), next = readInvite(`${INVITE_KEY}.${player}.next`); return next && fedOf(next) !== at ? next : null; };
+const STILL_BACK = 'Sats of your last entry are still on their way back into your wallet. Try again in a minute';
+const BACK_HOME = "Back to today's games", BUSY_MS = 15000, READ_MS = 8000;
+const within = (p, ms) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error('no answer')), ms); })]).finally(() => clearTimeout(t)); };
+let seenHere = { fed: null, msat: 0n };   // the balance last read, and where
+/** The one tap beside the note: { go: 'home' | federation, label }, or null. */
+function placeWay(player) {
+  if (todaysOf(player)) return { go: 'home', label: BACK_HOME };
+  const p = Object.entries(placesOf(player)).find(([f]) => f !== fedOf(inviteOf(player))); return p ? { go: p[0], label: 'Go to the earlier federation' } : null;
+}
 /** What the player reads beside his balance about the place of his sats (kanban #7202), for a week, or null. */
 function placeNote(player) {
+  const at = fedOf(inviteOf(player)), out = [];
+  if (todaysOf(player) && seenHere.fed === at && seenHere.msat >= LEFT_BEHIND_MSAT) return `These ${seenHere.msat / 1000n} sat lie in an earlier federation. Withdraw them, or tap "${BACK_HOME}": they stay yours and are kept noted here`;
+  for (const [f, p] of Object.entries(placesOf(player))) if (f !== at) out.push(p.sat === null ? 'Your balance in an earlier federation was not read. Your wallet looks there again by itself' : p.sat === 0 && (p.rounds || []).length ? 'A round of yours was open in an earlier federation when you left. What it owes you lands there' : `${p.sat} sat wait in an earlier federation${p.sat * 1000 >= Number(LEFT_BEHIND_MSAT) && (p.rounds || []).length ? ', and what is still owed to you from your rounds there' : ''}`);
+  const more = placeNoteOld(player); if (more) out.push(more);
+  return out.length ? out.join('. ') : null;
+}
+function placeNoteOld(player) {
   const own = `${INVITE_KEY}.${player}`, now = Date.now(); let left = null; try { left = JSON.parse(localStorage.getItem(`${own}.left`)); } catch { left = null; }
   if (left && Number(left.sat) > 0 && now - Number(left.atMs) < PLACE_SAY_MS) return `Your wallet moved to another federation. ${Number(left.sat)} sat stayed behind in the old one: too few to pay the fee for taking them along`;
-  const far = roundsAway(frameDues({ storage: localStorage, player }).rows(), fedOf(inviteOf(player)));
+  const far = roundsAway(frameDues({ storage: localStorage, player }).rows(), fedOf(inviteOf(player))).filter((r) => !leftThere(player)(r));
   if (far.length) { const sat = far.reduce((t, r) => t + BigInt(r.contract.stakeMsat || 0n), 0n) / 1000n;
     return `${far.length === 1 ? 'A round' : `${far.length} rounds`} of yours, entered with ${sat} sat, ${far.length === 1 ? 'is' : 'are'} in another federation. What is owed to you there is kept for you. Your wallet goes there by itself to collect it once it is empty here: withdraw or play your sats first`; }
   if (now - (Number(localStorage.getItem(`${own}.elsewhere`)) || 0) < PLACE_SAY_MS) return 'This browser is new to your wallet. Your rounds of the last 7 days are looked for by themselves. If sats are missing here, they may be in another federation: they are safe there, and a browser that has opened this wallet before still shows them';
@@ -125,6 +190,7 @@ function settleFederation(player, seedHex, named, before) {
 const DEPOSIT_CLAIM_MS = 600000, DEPOSIT_WORD_MS = 20000;
 const payableUntil = (d) => { let until = Number(d.atMs || 0) + 3600000; try { const i = decodeBolt11(d.invoice); until = (i.timestamp + i.expirySecs) * 1000; } catch { /* no invoice kept: an hour, as they are made */ } return until; };
 const RECHECK_KEY = 'arena.wallet.recheck.', RECHECK_AGAIN_MS = 600000;
+const ROUTES = typeof location !== 'undefined' && typeof fetch === 'function' ? frameRoutes({ scope: globalThis, href: location.href, storage: (() => { try { return localStorage; } catch { return null; } })(), fetch: (...a) => fetch(...a), setTimeout }) : null;   // kanban #8110
 // WHAT CAME IN OVER THE WIRE (kanban #6019): the lock client reads the federation over WebSockets, which the browser's own timings do not count
 const WIRE = { bytes: 0 };
 if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = class extends globalThis.WebSocket {
@@ -133,7 +199,7 @@ if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = class ext
 // ONE LOCK CLIENT FOR THE FRAME'S LIFE (kanban #6823): its default() looks whether it runs only before it loads, so two callers at once started it twice, and the second start took the
 // first one's memory from under the open wallet ("memory access out of bounds", the balance gone). One promise for every caller; a load that failed is tried again by the next
 let lockLoading = null;
-const lockClient = () => { if (!lockLoading) lockLoading = (async () => { const lock = await import(new URL('blwp_lock_client.js', location.href).href); if (typeof lock.default === 'function') await lock.default(); return lock; })().catch((e) => { lockLoading = null; throw e; }); return lockLoading; };
+const lockClient = () => { if (!lockLoading) lockLoading = (async () => { if (ROUTES) await ROUTES.ready(); const lock = await import(new URL('blwp_lock_client.js', location.href).href); if (typeof lock.default === 'function') await lock.default(); return lock; })().catch((e) => { lockLoading = null; throw e; }); return lockLoading; };
 useRestorePoints(restorePoints({ curve: pageCurve }));   // kanban #6019
 const MARKS = usedMarks({ curve: pageCurve }), RUNS = pocketWord({ curve: pageCurve }), BORN_LATE_MS = 600000;
 const PLAIN_KEY = 'arena.wallet.plain.';   // + player: '1' this copy was opened as new, never read back; 'look' something of it was taken elsewhere: read back at the next quiet moment
@@ -265,7 +331,8 @@ function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of 
       return doubt() ? { ok: false, why: invoiceOpen() ? 'you have an open invoice: it is read once that is paid or has run out' : putOff && waits ? `${waits === 'something is going on' ? 'your wallet is busy, for example with a withdrawal' : waits}. Try again when that is through` : 'it was not read to the end: it goes on when you open this page again' } : { ok: true };
     },
     federation: () => fedOf(invite), invoiceOpen, lobbyHolds: (feds) => { held = { feds: feds.map((f) => f.toLowerCase()), atMs: Date.now() }; }, heldByLobby: () => Date.now() - held.atMs < 120000 && held.feds.includes(fedOf(invite)),
-    spent: () => alive(async () => { const c = await openNow(); return BigInt(await c.balanceMsat()) < LEFT_BEHIND_MSAT && BigInt(await c.withdrawableMsat()) <= 0n && !(JSON.parse(await c.issuingDetail()) || []).length && !walletBusy(localStorage, fromHex(seedHex), where().federationId); }),
+    // `few`: what lies there under the threshold is not asked about (he leaves by his own tap, and it is noted with its number): only whether more is still coming
+    spent: (few) => alive(async () => { const c = await openNow(); return BigInt(await c.balanceMsat()) < LEFT_BEHIND_MSAT && (few || BigInt(await c.withdrawableMsat()) <= 0n) && !(JSON.parse(await c.issuingDetail()) || []).length && !walletBusy(localStorage, fromHex(seedHex), where().federationId); }),
     takenElsewhere: () => { if (plain() === '1') localStorage.setItem(PLAIN_KEY + player, 'look'); }, lookDue: () => plain() === 'look',
     // kanban #5414: the words for a player whose wallet is still being read back from the federation here (its open started if none runs), or null
     restoring: () => {
@@ -288,7 +355,7 @@ function mainWalletOf(seedHex, player, invite, made = null) {   // `invite`: of 
     sentEcash: (intent) => alive(async () => (await openNow()).sentEcash(intent)),
     // (a deposit, a payout or a withdrawal changes the number: that is a use as well, also when the page was closed before it was asked)
     used,
-    balanceMsat: () => alive(async () => { const b = String(await (await openNow()).balanceMsat()); const last = row('last'); if (last !== b) setRow('last', b); if (last !== null && last !== b) used(); return b; }),
+    balanceMsat: () => alive(async () => { const b = String(await (await openNow()).balanceMsat()); seenHere = { fed: fedOf(invite), msat: BigInt(b) }; const last = row('last'); if (last !== b) setRow('last', b); if (last !== null && last !== b) used(); return b; }),
     sendEcash: (m, intent) => alive(async () => { const c = await openNow(); used(); return c.sendEcash(m, intent || `pocket-${Date.now()}`); }),
     receiveEcash: (e) => alive(async () => { const c = await openNow(), r = await c.receiveEcash(e); used(); return r; }),
     // a deposit into the main wallet: the same offer the lobby made before (gateways, failover, the claim kept across a reload)
@@ -340,10 +407,13 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
     mine = { seedHex, store, pockets, save: () => { try { savePockets(store, pockets); } catch { /* this visit only */ } } };
   }
   const own = mine, endpoints = (nodes || []).map((n) => n.endpoint).filter(Boolean);
+  // the game's signed manifest is held here before anything is drawn (kanban #7935)
+  const holdGameOf = (c, ridHex) => holdRoundGame({ gameId: c.gameId, roundHex: ridHex, nodes: endpoints });
   const committeeOf = async (c, ridHex) => {
     if (hooks.committeeOf) return hooks.committeeOf(c, ridHex);   // a test page's own committee, no chain (test entry only, kanban #5094)
     // the network, the bond floor and the federation are the page's word too, until held against this frame's own (kanban #6157, second review)
     const off = roundRefused(c, invite); if (off) return { ok: false, why: off };
+    await holdGameOf(c, ridHex);
     const got = await clientCommittee(ridHex, c, endpoints, { curve: pageCurve });
     if (!got || !got.ok) return { ok: false, why: (got && got.why) || 'no committee' };
     // THE SEATS AND THE THRESHOLD ARE THIS FRAME'S OWN DRAW (kanban #6157, a22-s00-collusion-pocket-6): `nodes` and what the page says of them are the
@@ -369,25 +439,23 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
   // collected into the main wallet - the same look and collect the lobby runs for its own keys
   const sent = frameSent({ storage: localStorage, player }); IDLE.set(player, () => !sent.ids().length);
   const main = mainWalletOf(seedHex, player, invite, made), dues = frameDues({ storage: localStorage, player: toHex(identity.pubkey) });   // dues: the rounds this frame still has to collect
-  const collectNow = async ({ contract, roundId, order }) => {
+  const collectNow = async ({ contract, roundId, order, over = false }) => {
     const lock = await lockClient();
     if (!invite) throw new Error('no federation to collect into yet');
     // looked at through the main wallet: only the federation says whether a lock's time is over (its refund) and whether anything is left - and only the round's own
     if (toHex(inviteFederationId(invite) || new Uint8Array(0)) !== toHex(contract.federationId)) throw new Error('that round is in another federation than the main wallet');
     const round = { ...contract, id: roundId };
-    const look = await lookOwed({ round, roundId, seed, curve: pageCurve, nodes: endpoints, storage: localStorage, order, LockClient: lock.LockClient, client: await main.open() });
+    const look = await lookOwed({ round, roundId, seed, curve: pageCurve, nodes: endpoints, storage: localStorage, order, LockClient: lock.LockClient, client: await main.open(),
+      joining: !over && Date.now() < locksTakenUntilMs(round) });   // the lobby's join cannot be seen from this origin: it says when it is over (kanban #7819)
     // paid out to this very key, and not by this frame: the wallet is used at another place too. One opened as new has never been read back - now it is, once nothing is open (kanban #6019)
     if (look.payout.state === 'gone') main.takenElsewhere();
     const got = await collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve: pageCurve, LockClient: lock.LockClient, storage: localStorage, nodes: endpoints, order });
     if (got.got && [got.got.payout, got.got.stake, got.got.refund].some((x) => x && x.ok)) main.used();   // the player's other copies hear of it now: nobody may ask for the balance before this tab is closed
-    // nothing known of it, on the word of more than two thirds of the round's own seats, listed here (kanban #5414: one listed seat was enough) and drawn - never because they could not be reached
-    const own = (nodes || []).filter((n) => contract.nodes.some((k) => toHex(k) === String(n.node).toLowerCase())), none = own.filter((n) => String(look.settledWhy).includes(`${n.endpoint}: NONE`)).length;
-    // did those seats answer where a lock of this key is (lookOwed's word a seat: its address and how many it named; an error or a status is no answer)
-    const said = (look.lockAnswers && look.lockAnswers.said) || [], heard = own.filter((n) => { const at = `${n.endpoint.replace(/^https?:\/\//, '').slice(0, 40)} `; return said.some((x) => x.startsWith(at) && /^\d{1,2}$/.test(x.slice(at.length))); }).length;
     // what this round paid this key, whoever asked first (kanban #6823: the frame's own minute pass had it, and a lobby asking after that read "nothing"). A payout that is gone went to this
     // very key; a stake that is gone may have gone to the pool, so only one this frame took itself is named. `open`: whether there is a payout is not decided yet
     const took = (x, how) => (['owed', 'collected'].includes(x.state) && (how === undefined || (x.how === 'refund') === how) ? BigInt(x.msat || 0n) : 0n);
-    const paid = { payoutMsat: String(look.payout.state === 'gone' ? BigInt(look.payout.msat || 0n) : took(look.payout)), stakeMsat: String(took(look.stake, false)), refundMsat: String(took(look.stake, true)) };
+    const paid = { payoutMsat: String(look.payout.state === 'gone' ? BigInt(look.payout.msat || 0n) : took(look.payout)), stakeMsat: String(took(look.stake, false)), refundMsat: String(took(look.stake, true)),
+      ...(look.stake.lostBeside ? { besideMsat: String(look.stake.msat) } : {}) };   // lost, and another stake beside it: the round is not over here until that one is back (kanban #7814)
     // the settlement names no payout of this key and took the stake of the lock kept here
     // GONE, AND NOT BY THIS BROWSER: his other device was first (kanban #6892). Said as that, never as won here and never as lost
     const pub = keys.roundKey(roundId, order).pubkey, ridHex = toHex(roundId), here = (what) => (what === 'payout' ? [got.got && got.got.payout] : [got.got && got.got.stake, got.got && got.got.refund]).some((x) => x && x.ok) || collectedHere(localStorage, contract.federationId, ridHex, what);
@@ -405,7 +473,10 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
     let back = null; if ((!look.settled || stakeOpen) && !got.collected) try { const c = await main.open(), kept = savedLock(localStorage, { roundId, playerPubkey: pub }); back = kept ? await lockBackOf(c, kept) : look.stake.msat ? await namedLockBackOf(c, { roundId, playerPubkey: pub, nodes: endpoints, LockClient: lock.LockClient }) : null; } catch { back = null; }
     if (back) back = { msat: String(back.msat), block: back.block, now: back.now, blockSecs: blockSecs(back.now) };
     if (elsewhere && elsewhere.what === 'payout') paid.payoutMsat = '0';   // nothing of it came here
-    return { ...got, back, paid, elsewhere, stakeOpen, settled: !!look.settled, lost, open: BigInt(paid.refundMsat) === 0n && !['none', 'gone', 'owed', 'collected'].includes(look.payout.state), final: look.final, lock: !!look.stake.msat, asked: heard * 3 > own.length * 2 && heard * 3 > Number(contract.settlementSlots) * 2, nothing: !look.settled && look.owedMsat === 0n && !(look.stake.state === 'waiting' && look.stake.msat) && none * 3 > own.length * 2 && none * 3 > Number(contract.settlementSlots) * 2 };
+    // THE PAYOUT IS IN THIS WALLET, not only owed to it (kanban #7436): `paid` counts both, and the lobby says a win before every lock is back only on this word. A history
+    // row is the round's, not the order's, and stands as soon as a payout was owed: it counts only for a payout that is gone
+    const payoutTaken = !elsewhere && (look.payout.state === 'collected' || !!(got.got && got.got.payout && got.got.payout.ok && !got.arrivingMsat) || (look.payout.state === 'gone' && here('payout')));
+    return { ...got, back, paid, payoutTaken, elsewhere, stakeOpen, settled: !!look.settled, lost, open: BigInt(paid.refundMsat) === 0n && !['none', 'gone', 'owed', 'collected'].includes(look.payout.state), final: look.final, ...collectFacts({ look, contract, nodes }) };
   };
   // one collect of a round at a time over every tab of this origin; bounded, so a step that never returns holds up no other
   const collect = (o) => LOCK(`arena-frame-collect-${toHex(o.roundId)}`, () => collectWithin(() => alive(() => collectNow(o))));
@@ -423,41 +494,132 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
   const here = () => dues.rows().filter((r) => toHex(r.contract.federationId) === fedOf(invite)), restHere = () => here().every((r) => r.nothing);
   const inviteFor = async (c) => {
     if (hooks.inviteFor) return hooks.inviteFor(c);   // test entry only
+    await holdGameOf(c, toHex(roundId(c)));
     const got = await clientCommittee(toHex(roundId(c)), c, endpoints, { curve: pageCurve }); if (!got || !got.ok) return null;
     const fed = toHex(c.federationId), f = (await federationStatuses({ nodes: endpoints, census: got.checkedCensus.entries, verify: pageCurve.verify, only: fed })).get(fed);
     return f && f.invite && f.status !== 'HALTED' ? f.invite : null;
   };
+  // WHAT STAYS OWED IN THE FEDERATION LEFT IS NOTED (kanban #7202): sats (`sat` null: not read, or an invoice open), or a round of his still open there. Only 0 sat with no round takes a place away
+  const notePlace = (at, sat) => {
+    const rounds = here().filter((r) => !r.nothing).map((r) => toHex(roundId(r.contract)));
+    const is = sent.ids(at).length ? null : sat;   // notes on their way back to it: the way there stays, and the wallet's own look goes there
+    setPlace(player, at, is === 0 && !rounds.length ? null : { invite, sat: is, rounds });
+  };
+  // what lies here, read as it is left (READ_MS a call), or null: under the threshold with more still coming (notes being issued, a claim running) it is not read, never 0 or the few read now
+  const readLeft = async () => {
+    let busy = false;
+    if (collecting.run) await within(collecting.looks, BUSY_MS).catch(() => { busy = true; });
+    try { const spent = await within(main.spent(true), READ_MS), msat = BigInt(await within(main.balanceMsat(), READ_MS));
+      return { busy, msat, sat: !busy && !main.restoring() && !main.doubt() && (spent || msat >= LEFT_BEHIND_MSAT) ? Number(msat / 1000n) : null }; } catch { return { busy, msat: null, sat: null }; }
+  };
   const moveOn = async () => {
     const own = `${INVITE_KEY}.${player}`, next = readInvite(`${own}.next`), at = fedOf(invite), was = own1, away = awayOf(player), stays = away && away.fed === at;
-    const far = roundsAway(dues.rows(), at).filter((r) => Number(r.contract.entryCloseMs) <= Date.now() && !(away && away.fed === toHex(r.contract.federationId) && Date.now() - away.atMs < AWAY_AGAIN_MS))[0];
-    const tired = stays && !!next && Date.now() - away.atMs > AWAY_STAY_MS && here().length > 0;   // its rows stay, and are gone back to
-    const shut = () => server !== was || sent.ids().length || (!tired && here().length > 0);
-    if (!(next || far) || broken.why || main.invoiceOpen() || main.heldByLobby() || shut()) return;
-    if (!tired && (!earlier.answered() || main.restoring() || main.doubt())) return;
-    let left = 0n;
-    try { if (!(await main.spent()) || shut()) return; left = BigInt(await main.balanceMsat()); } catch (e) { if (!tired) throw e; }   // it does not answer: nothing here can be used either, and its rows bring him back
+    const money = was.money, seen = money.begun;
+    const far = farOf(at), long = stays && !!next && Date.now() - away.atMs > AWAY_STAY_MS, tired = long && here().length > 0;   // its rows stay, and are gone back to
+    const shut = () => server !== was || money.n > 0 || money.begun !== seen || sent.ids(at).length || (!tired && here().length > 0), unsure = () => !!(main.restoring() || main.doubt());
+    if (!(next || far.length) || broken.why || main.invoiceOpen() || main.heldByLobby() || shut()) return;
+    if (!long && (!earlier.answered() || unsure())) return;
+    let left = 0n, unread = false;
+    const read = async () => { if (!(await main.spent()) || shut()) return false; left = BigInt(await main.balanceMsat()); return true; };
+    try { if (!(await within(read(), long ? READ_MS : BUSY_MS))) return; } catch (e) { if (!long) throw e; unread = true; }   // it does not answer: he is not kept from playing, and the place is noted
+    if (long && unsure()) unread = true;   // half read is not read
     if (left >= LEFT_BEHIND_MSAT || shut()) return;
     let to = next;
-    if (far && !tired) { const i = await inviteFor(far.contract).catch(() => null); if (i && fedOf(i) === toHex(far.contract.federationId) && mayHoldMain(i) && !shut()) to = i; }
-    if (!to || shut() || (to === next && !tired && !earlier.answeredNow())) return;
-    const goes = to !== next, back = goes ? next || invite : next;
-    if (left >= 1000n) localStorage.setItem(`${own}.left`, JSON.stringify({ sat: Number(left / 1000n), atMs: Date.now() })); else localStorage.removeItem(`${own}.left`);
-    if (goes || tired) localStorage.setItem(`${own}.away`, JSON.stringify({ fed: goes ? fedOf(to) : at, atMs: Date.now() }));
+    // the first one that names its invite; one that does not hides none behind it, and stays on the list
+    if (!tired && !unread) for (const f of far) { const i = await within(f.invite(), READ_MS).catch(() => null); if (shut()) return; if (i && fedOf(i) === f.fed && mayHoldMain(i)) { to = i; break; } }
+    const stays2 = () => !to || shut() || movedTo() || broken.why || main.invoiceOpen() || main.heldByLobby() || (!unread && unsure() && !long) || (to === next && !tired && !unread && !earlier.answeredNow());
+    if (stays2()) return;
+    await movingAlone(async () => {   // the last checks and the move itself with no money ask of any tab beside them; what was checked before is checked again
+      if (!unread) { try { left = BigInt(await within(main.balanceMsat(), READ_MS)); } catch { return; } }
+      if (left >= LEFT_BEHIND_MSAT || stays2()) return;
+      const goes = to !== next;
+      if (left >= 1000n) localStorage.setItem(`${own}.left`, JSON.stringify({ sat: Number(left / 1000n), atMs: Date.now() })); else localStorage.removeItem(`${own}.left`);
+      notePlace(at, unread ? null : 0);   // gone while tired of its rounds: they keep the place
+      if (goes || tired || unread) setAway(player, goes ? fedOf(to) : at);
+      go(to, next, unread ? 'its balance was not read' : tired ? 'nothing to take yet' : 'nothing is left');
+    });
+  };
+  // where a round of his waits, or a balance that was not read: one entry a federation, its rounds asked in turn; not one he was in a moment ago
+  const farOf = (at) => {
+    const m = new Map(), open = (f) => f !== at && !wasThere(player, f);
+    const stays = leftThere(player); for (const r of roundsAway(dues.rows(), at)) if (!stays(r)) { const f = toHex(r.contract.federationId); if (open(f) && Number(r.contract.entryCloseMs) <= Date.now()) m.set(f, [...(m.get(f) || []), r.contract]); }
+    const list = [...m].map(([fed, cs]) => ({ fed, invite: () => inviteFor(cs[Math.floor(Date.now() / 60000) % cs.length]) }));
+    for (const [fed, p] of Object.entries(placesOf(player))) if (p.sat === null && open(fed) && !m.has(fed)) list.push({ fed, invite: async () => p.invite });
+    return list;
+  };
+  const go = (to, next, why) => {
+    const own = `${INVITE_KEY}.${player}`, back = to !== next ? next || invite : next;
     localStorage.setItem(own, to); localStorage.setItem(INVITE_KEY, to); localStorage.removeItem(`${own}.next`); localStorage.removeItem(PLAIN_KEY + player);   // how the copy left behind was opened says nothing of this one
-    console.log(`[arena] #7202 the main wallet goes on in federation ${String(fedOf(to)).slice(0, 8)}: ${tired ? 'no answer or nothing to take yet' : 'nothing is left'} in ${String(at).slice(0, 8)}`);
+    console.log(`[arena] #7202 the main wallet goes on in federation ${String(fedOf(to)).slice(0, 8)}: ${why} in ${String(fedOf(invite)).slice(0, 8)}`);
     start({ seedHex, nwc, nodes, federation: back }, how);
+  };
+  // THE PLAYER'S OWN WAY (kanban #7202): `where` 'home', or an earlier federation noted here. What lies here is noted before it is left; `few`: only when that is less than LEFT_BEHIND_MSAT
+  // (a deposit asked for). A federation that does not answer holds him up for seconds, never for good
+  let going = null;
+  const alone = (work) => {   // one move at a time; new money asks wait for it
+    if (!going) { const money = own1.money; let done; money.deciding = new Promise((ok) => { done = ok; }); going = work().finally(() => { money.deciding = null; done(); going = null; }); }
+    return going;
+  };
+  const travel = (where, few) => alone(() => travelNow(where, few));
+  // ANOTHER TAB MOVED THE WALLET ON (kanban #7202): `invite` was read once; the way home and the notes are read from what all tabs share. So this one goes on after it before it says or
+  // moves anything of it: with nothing running here, and nothing the lobby still holds for this federation. Nothing is written, that tab did. null, or why not
+  const movedTo = () => { const to = readInvite(`${INVITE_KEY}.${player}`); return to && fedOf(to) !== fedOf(invite) ? to : null; };
+  const followNow = () => movingAlone(async () => followHeld(), { ok: false, why: STILL_BACK });
+  const followHeld = async () => {
+    const was = own1, at = fedOf(invite), stays = () => was.money.n > 0 || main.heldByLobby();
+    if (server !== was || !movedTo()) return { ok: true };
+    if (stays()) return { ok: false, why: STILL_BACK };
+    const { busy, sat } = await readLeft();   // noted as the player's own way notes it, before this tab is gone
+    const to = movedTo(); if (server !== was || !to) return { ok: true };
+    if (stays()) return { ok: false, why: STILL_BACK };
+    notePlace(at, main.invoiceOpen() ? null : sat); collecting.run = null;   // a pass still waiting on the old start holds none of the new one back
+    console.log(`[arena] #7202 another tab moved the main wallet on to federation ${String(fedOf(to)).slice(0, 8)}: this one follows from ${String(fedOf(invite)).slice(0, 8)}`);
+    start({ seedHex, nwc, nodes, federation: readInvite(`${INVITE_KEY}.${player}.next`) || to }, how);
+    return { ok: true };
+  };
+  const follow = async () => { if (going) await going.catch(() => {}); if (!movedTo()) return null; const r = await alone(followNow); return r.ok ? null : r; };
+  const travelNow = async (where, few) => {
+    if (where === fedOf(invite) || (where === 'home' && !todaysOf(player))) return { ok: true };   // nothing to move: no lock
+    return movingAlone(() => travelHeld(where, few), { ok: false, why: STILL_BACK });
+  };
+  const travelHeld = async (where, few) => {
+    if (movedTo()) { const f = await followHeld(); return f.ok ? server.travelHeld(where, few) : f; }   // another tab moved while this one waited: from where the wallet is now
+    const was = own1, at = fedOf(invite), no = (why) => ({ ok: false, why });
+    const next = readInvite(`${INVITE_KEY}.${player}.next`), place = placesOf(player)[where], to = where === 'home' ? todaysOf(player) : place && mayHoldMain(place.invite) ? place.invite : null;
+    if (where === at || (where === 'home' && !to)) return { ok: true };
+    if (!to) return no('that federation is not on your wallet\'s list');
+    const money = was.money;
+    const seen = money.begun;
+    const stop = () => (broken.why ? broken.why : money.n > 0 || money.begun !== seen || sent.ids(at).length || main.heldByLobby() ? STILL_BACK : main.invoiceOpen() ? 'You have an open invoice in an earlier federation. Try again once it is paid or has run out' : null);
+    let sat = null, busy = false;
+    if (collecting.run) await within(collecting.looks, BUSY_MS).catch(() => { busy = true; });
+    if (server !== was) return { ok: true };   // it went by itself meanwhile
+    if (stop()) return no(stop());
+    try { const spent = await within(main.spent(true), READ_MS), msat = BigInt(await within(main.balanceMsat(), READ_MS)); if (few && msat >= LEFT_BEHIND_MSAT) return no(`${msat / 1000n} sat of yours lie in an earlier federation, and a deposit goes to today's. Withdraw them, or tap "${BACK_HOME}", then deposit`);
+      // under the threshold with more still coming (notes being issued, a claim running): the place is kept as not read, never as 0 or as the few read now
+      if (!busy && !main.restoring() && !main.doubt() && (spent || msat >= LEFT_BEHIND_MSAT)) sat = Number(msat / 1000n); } catch { sat = null; }
+    if (server !== was) return { ok: true };
+    if (stop()) return no(stop());
+    notePlace(at, sat); setAway(player, where === 'home' ? at : fedOf(to)); collecting.run = null;   // as in followHeld
+    go(to, next, 'the player asked for it, or for a deposit');
+    return { ok: true };
   };
   // THIS WALLET RUNS ON A POCKET, said where every browser's login page asks (kanban #5414), looked for once by every page loaded and until it is kept there; never by the wallet's own page, which an older wallet may open too
   let said = false; const sayPocket = async () => { if (window.top !== window && !said) said = await RUNS.tell(seed, 8000); };
   let own1 = null;   // this start's server: a late look of a wallet that has gone on since does nothing
-  const pass = () => { if (collecting.run || broken.why || (own1 && server !== own1)) return; collecting.run = collectWithin(() => server.takeBack()).catch(() => {}).then(() => { if (main.doubt() || (main.lookDue() && restHere())) main.recheck(); else if (restHere()) main.heal(); return dues.run(collect, earlier.looked); }).then(() => main.lookAgain()).then(sayPocket).then(moveOn).catch(() => {}).finally(() => { collecting.run = null; }); };
-  collecting = { run: collecting ? collecting.run : null, timer: setInterval(pass, 60000) };
+  // `collecting.run` is the whole pass, its own move included: a start made by that move begins no second pass beside it. `collecting.looks` is what a tap or a follow waits for while it
+  // holds the place: the looks alone, for the pass's own move waits for that very place (kanban #7202)
+  const pass = () => { if (collecting.run || broken.why || (own1 && server !== own1)) return;
+    const looks = collectWithin(() => server.takeBack()).catch(() => {}).then(() => { if (main.doubt() || (main.lookDue() && restHere())) main.recheck(); else if (restHere()) main.heal(); return dues.run(collect, earlier.looked); }).then(() => main.lookAgain()).then(sayPocket);
+    collecting.looks = looks.catch(() => {}); const run = looks.then(moveOn).catch(() => {}).finally(() => { if (collecting.run === run) collecting.run = null; }); collecting.run = run; };   // its own only: a tap or a follow may have dropped it
+  collecting = { run: collecting ? collecting.run : null, looks: collecting ? collecting.looks : null, timer: setInterval(pass, 60000) };
   // kanban #5087 / #5086: one pockets map for the frame's life (loadPockets/savePockets: validated rows, never notes or keys); asks only from the parent window
+  const earlierServer = server;   // a refresh of the same player keeps the count of the asks still running
   server = walletFrameServer({ pockets: own.pockets, nodes, parentOrigin: PARENT, wallet: main, identity, committeeOf, verify: pageCurve.verify, nwc: null,
     keys, collect, dues, sent, earlier: () => (main.restoring() || broken.why ? { done: false, found: [] } : earlier.ask()), takeLock: (o) => takeSavedLock(localStorage, o), parentWindow: window.parent, persist: own.save,
     // THE TICKETS FUNDED AND WHAT WAS PAID, SHARED BY EVERY TAB AND FRAME OF THIS ORIGIN, UNDER ONE LOCK (state machine audit #5152 F3/F5)
     ledger: pocketLedger(own.store), lock: LOCK });
-  server.nodes = nodes; own1 = server;
+  server.nodes = nodes; own1 = server; server.place = `arena-wallet-place-${player}`; server.money = earlierServer && earlierServer.place === server.place ? earlierServer.money : moneyCount(); server.travel = travel; server.travelHeld = travelHeld; server.way = () => placeWay(player); server.away = () => !!todaysOf(player); server.holds = (feds) => main.lobbyHolds(feds); server.moved = () => !!movedTo(); server.follow = follow;
   tell({ paired: true, hoster: server.hoster, keepWhy, how, wantsSealed: true });
   sayPocket().catch(() => { /* with the next look */ });
   main.checked();   // read back from the federation from the first moment on: until it is, no pocket is funded (restoring)
@@ -482,6 +644,9 @@ function ownPage(now) {
   // kanban #6019: a restore starts where an earlier read had come to; should that ever have missed a note, this finds it, here and then on the player's other devices
   const all = line('button', 'Balance too low? Read everything'); all.type = 'button'; all.style.cssText = 'display:block;margin-top:8px';
   const said = line('p', ''), waits = line('p', ''), stand = line('p', '');
+  const way = line('button', ''); way.type = 'button'; way.style.cssText = 'display:none;margin-top:8px;max-width:100%';
+  const showWay = () => { const w = server && server.way ? server.way() : null; way.style.display = w ? 'block' : 'none'; way.textContent = w ? w.label : ''; way.disabled = false; };
+  way.onclick = async () => { const w = server.way(); if (!w) return; way.disabled = true; const r = await server.travel(w.go, false).catch((e) => ({ ok: false, why: String((e && e.message) || e) })); if (!r.ok) said.textContent = r.why; showWay(); read(); };
   // his rounds of other browsers (kanban #6892), and how far back they are found
   const old = line('p', ''), help = line('p', EARLIER_HELP); help.style.cssText = 'color:#9aa3af;font-size:13px';
   const look = () => { const r = ownNow.earlier(); if (r.found.length) old.textContent = r.found.map((f) => earlierLine(f)).join(' '); }; look(); setInterval(look, 5000);
@@ -496,13 +661,13 @@ function ownPage(now) {
   let lastTap = Date.now(), busy = false; for (const n of ['pointerdown', 'keydown']) document.addEventListener(n, () => { lastTap = Date.now(); }, true);
   setInterval(() => {
     ownNow.wallet.sayQuiet(Date.now() - lastTap > 180000); const was = busy, words = ownNow.wallet.restoring(); busy = !!words;
-    waits.textContent = words || ownNow.wallet.note() || ''; if (busy !== was) go.disabled = busy;
+    waits.textContent = words || ownNow.wallet.note() || ''; showWay(); if (busy !== was) go.disabled = busy;
     if (was && !busy) ended(); else if (!busy) read();
   }, 20000);
   go.onclick = async () => {
     go.disabled = true; said.textContent = 'Withdrawing\u2026';
     try {
-      const r = await alive(async () => withdrawCollected({ client: await ownNow.wallet.open(), invoiceFor: async () => ({ ok: true, invoice: inv.value.trim() }), onStep: (w) => { said.textContent = w; } }));
+      const r = await onItsWay(() => alive(async () => withdrawCollected({ client: await ownNow.wallet.open(), invoiceFor: async () => ({ ok: true, invoice: inv.value.trim() }), onStep: (w) => { said.textContent = w; } })));
       said.textContent = r.ok ? `Sent ${r.invoiceMsat == null ? '' : `${Number(r.invoiceMsat) / 1000} sat`}.` : r.why;
     } catch (e) { said.textContent = broken.why ? `${broken.why} The withdrawal may have gone out: look at your balance before you send it again.` : `Not sent: ${(e && e.message) || e}`; }
     go.disabled = false; read();
@@ -582,6 +747,33 @@ document.addEventListener('click', async () => {
   tell({ paired: false, needsTap: true, storageAccess: granted, why: why || 'no wallet key in the cookie', popupNext: true });
 });
 
+// THE LOBBY'S ASKS, WITH THE PLACE OF THE WALLET (kanban #7202): 'place' is the tap on the way beside the note; a deposit asked for while the wallet is away goes to today's federation, never
+// into the earlier one; an entry refused meanwhile names the way back
+async function answer(d, ev, again = 0, cameMs = Date.now()) {
+  const run = () => server.handle(d, ev.origin, ev.source, cameMs), plain = (look) => (d && MONEY_ASKS.includes(d.ask) ? onItsWay(run, look) : run());   // counted here, after the travel of a deposit: it does not wait for itself
+  if (!d || d.proto !== WALLET_FRAME_PROTO || !['place', 'deposit', 'balance', 'pocket.fund', 'pay'].includes(d.ask)) return plain();
+  if (d.ask !== 'pay' && server.moved()) {   // another tab's move first: a deposit never goes into the federation that one left
+    const known = await server.handle({ ...d, ask: 'hello', args: {} }, ev.origin, ev.source); if (!known || !known.ok) return known;
+    if (d.ask === 'balance' && Array.isArray(d.args && d.args.holds)) server.holds(d.args.holds.slice(0, 8).map(String));   // what the lobby holds says whether this tab may go (critic F4)
+    const late = await server.follow(); if (late && d.ask !== 'balance') return { proto: WALLET_FRAME_PROTO, id: d.id, ...late };
+  }
+  if (d.ask === 'place' || (d.ask === 'deposit' && server.away())) {
+    const known = await server.handle({ ...d, ask: 'hello', args: {} }, ev.origin, ev.source); if (!known || !known.ok) return known;   // the checks of every ask
+    const t = await server.travel(d.ask === 'place' ? String((d.args || {}).go) : 'home', d.ask === 'deposit').catch((e) => ({ ok: false, why: String((e && e.message) || e) }));
+    if (d.ask === 'place' || !t.ok) return { proto: WALLET_FRAME_PROTO, id: d.id, ...t, ...(t.ok ? {} : { way: server.way() }) };
+  }
+  // a stake or an invoice that waited behind a move looks again where the wallet is: else it would be asked of the federation the move went to (or left)
+  const look = d.ask === 'pocket.fund' || d.ask === 'deposit' ? () => (d.ask === 'pocket.fund' && Date.now() - cameMs > FUND_WAIT_MS ? TOO_LATE : server.moved() || (d.ask === 'deposit' && server.away())) : null;
+  const reply = await plain(look);
+  if (reply === TOO_LATE) return { proto: WALLET_FRAME_PROTO, id: d.id, ok: false, why: 'your wallet took too long for this round: nothing was paid. Try again' };
+  if (reply === MOVED_UNDER) return again < 3 ? answer(d, ev, again + 1, cameMs) : { proto: WALLET_FRAME_PROTO, id: d.id, ok: false, why: STILL_BACK };
+  const way = server.way();
+  if (!reply || !way) return reply;
+  if (d.ask === 'balance') return { ...reply, way };
+  if (reply.ok || d.ask === 'deposit' || !server.away()) return reply;
+  return { ...reply, why: `${reply.why}. Your wallet is in an earlier federation just now: tap "${BACK_HOME}" to play`, way };
+}
+
 window.addEventListener('message', async (ev) => {
   const d = ev.data;
   // the pairing: from our own origin only (the login page over the opener, or the pairing popup)
@@ -612,7 +804,7 @@ window.addEventListener('message', async (ev) => {
   if (!server || ev.source !== window.parent) return;
   if (broken.why) { if (d && d.proto === WALLET_FRAME_PROTO && typeof d.ask === 'string' && walletOriginOf(ev.origin) === PARENT) window.parent.postMessage({ proto: WALLET_FRAME_PROTO, id: d.id, ok: false, why: broken.why }, PARENT); return; }   // kanban #6823
   const pays = !!d && d.ask === 'pay'; broken.asks += 1; if (pays) broken.paying += 1;
-  let reply; try { reply = await server.handle(d, ev.origin, ev.source); } finally { broken.asks -= 1; if (pays) broken.paying -= 1; }
+  let reply; try { reply = await answer(d, ev); } finally { broken.asks -= 1; if (pays) broken.paying -= 1; }
   mine.save();   // kanban #5087
   if (reply) window.parent.postMessage(reply, PARENT);
 });

@@ -43,3 +43,12 @@ test('#7611 a later mark that every seat refused is replaced by the next one, as
   const no = new Set(), { w, c } = await world({ says: (w, s, k) => (k.tick === 600 ? (no.add(s.i), 'error the checkpoint does not fit') : null) }); await play(clock, w, c, { end: 3600 }); said('mark 600 refused', w, c);
   assert.equal(no.size, 7, 'every seat was asked for it'); assert.ok(w.seats[0].marks.some((m) => m.c.tick > 600 && m.c.tick < 3600)); assert.ok(w.holders(3600).length >= 5); assert.equal(await w.fork(), null); c.close();
 });
+// The line goes DURING the run, before the seats have any mark: what the page signs while it is down and never gets out may be replaced (in the browser run of the card: two signed, one sent).
+const signed = (c) => [...c.marks.values()].filter((m) => m.prev === '0'.repeat(64)).map((m) => `${m.tick}:${m.left ? 'left' : 'not-left'}`);
+for (const how of ['cut', 'dead']) test(`#7611 the line is ${how} from 1.5 s to 9.5 s into the run: the page may sign a second first mark, but no seat is shown two, and the run counts`, async () => {
+  const { w, c } = await world(); let held = null, early = []; const look = () => { held = w.seats.map((s) => s.marks.length); early = signed(c); };
+  await play(clock, w, c, { end: 3600, events: [{ at: 1500, go: () => w.setLine(how) }, { at: 9400, go: look }, { at: 9500, go: () => w.setLine('up') }] }); said(`${how} from 1.5 s to 9.5 s`, w, c);
+  console.log(`    held at 9.4 s ${held}; first marks the page had signed by then ${early.join(' ')}, in all ${signed(c).join(' ')}`);
+  assert.ok(early.length === 1 && held.every((n) => n === 0), `the line was down while the first mark was due: ${early}, held ${held}`); assert.ok(w.seats.every((s) => s.marks.length > 0), 'marks came once the line was back');
+  assert.equal(w.firsts().length, 1, `${w.firsts()}`); assert.ok(w.holders(3600).length >= 5); assert.equal(await w.fork(), null); tooLate(c, false); c.close();
+});

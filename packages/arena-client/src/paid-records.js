@@ -111,19 +111,30 @@ export function paidRecordWallet({ walletOf = null, wallets = null } = {}, fid) 
  * new payment by itself, only after the player's explicit second step (payAgain).
  */
 export const paidRecordTag = (key, rec) => `${key}#${rec.mark}`;
+const READ_BACK_WHY = 'your wallet was read again from the federation since then, and that read does not show single payments';
+const UNCOUNTED_WHY = 'that payment was started before this page counted how often your wallet is read again';
 export async function paidRecordSubmittedFor(wallet, rec) {
   if (!rec || typeof rec.submitTag !== 'string' || !rec.submitTag) return { state: 'cannot say', why: 'that payment was started before payments were tagged' };
   if (!wallet || typeof wallet.paySubmittedFor !== 'function') return { state: 'cannot say', why: 'this wallet\'s lock client cannot look a payment up' };
   try {
     const j = JSON.parse(await wallet.paySubmittedFor(rec.submitTag));
     if (j && j.state === 'submitted' && j.submitted && typeof j.submitted.txid === 'string') return { state: 'submitted', submitted: j.submitted, outcome: j.outcome || null };
-    if (j && j.state === 'not submitted') return { state: 'not submitted' };
+    if (j && j.state === 'not submitted') {
+      // kanban #7968: the tag is kept in the wallet's store, and a read-back empties it. Read back since the write-ahead (`rec.readBacks`),
+      // "not submitted" says nothing
+      // A record from before the count says nothing about read-backs: the page of then emptied a store without counting, so 0 proves nothing
+      const n = typeof wallet.readBacks === 'function' ? wallet.readBacks() : null;
+      if (n !== null && rec.readBacks === undefined) return { state: 'cannot say', why: n ? READ_BACK_WHY : UNCOUNTED_WHY };
+      if (n !== null && n !== rec.readBacks) return { state: 'cannot say', why: READ_BACK_WHY };
+      return { state: 'not submitted' };
+    }
     return { state: 'cannot say', why: 'the wallet\'s answer names no state' };
   } catch (e) { return { state: 'cannot say', why: String((e && e.message) || e) }; }
 }
 /** What the page says when the wallet cannot say (spec #4441 (c)); the second step is the press with `payAgain`. */
-export const paidUnsureWhy = (what) => `An earlier payment for this ${what} may have gone through - your wallet cannot tell yet. Check your wallet history. Pay again only if it is not there.`;
-export const PAY_AGAIN_LABEL = 'It is not in my history - pay again';
+// The history does not show such a payment (a row is written only for a finished one), so the words never send the player there (kanban #7968)
+export const paidUnsureWhy = (what, sat) => `An earlier payment ${Number(sat) > 0 ? `of ${Number(sat)} sat ` : ''}for this ${what} may have gone out. Your wallet cannot tell any more, and your wallet history does not show it. Pay again only if you accept that you may pay twice.`;
+export const PAY_AGAIN_LABEL = 'Pay again - I may pay twice';
 /** Every kept paid record's key in `storage`. */
 export function paidRecordKeys(storage) {
   const st = paidRecordStore(storage); const keys = [];

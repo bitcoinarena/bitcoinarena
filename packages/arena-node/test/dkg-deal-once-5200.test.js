@@ -4,6 +4,7 @@
 // contribution and only then stored it, so two overlapping calls both dealt: two signed deals reached the peers, they logged "signed two
 // different deals" and left the seat out of every Q, and a 2-of-2 committee never formed its claim key (PR #306 CI, 2 of 8 shards).
 import { test } from 'node:test';
+import { keyEpochSlotAt } from '../src/key-epochs.js';
 import assert from 'node:assert/strict';
 
 import { openStore } from '../src/store.js';
@@ -80,7 +81,8 @@ test('overlapping deal() calls share one deal per epoch: the members named in an
   try {
     const [a] = c.seats;
     const older = a.dkg.deal(c.nodes);                                            // epoch 0, in flight
-    assert.equal(a.dkg.openKeyEpoch(c.nodes, 1, Date.now()).ok, true);
+    const slot = keyEpochSlotAt(Date.now());                                      // kanban #6202 (ruling 22024): only the running slot's epoch is read
+    assert.equal(a.dkg.openKeyEpoch(c.nodes, slot.keyEpoch, slot.clockMs).ok, true);
     const newer = await Promise.all([a.dkg.deal([...c.nodes].reverse()), a.dkg.deal(c.nodes)]);   // the new loop and the old one's next run
     const bytes = newer.map((d) => Buffer.from(encodeContribution(d.contribution)).toString('hex'));
     assert.equal(bytes[1], bytes[0], 'two deals of one seat for the newer epoch');

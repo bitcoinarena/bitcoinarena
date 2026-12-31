@@ -391,14 +391,17 @@ test('pocket mode: the frame is handed the seats\' list, before the pocket is fu
   const funded = [], key = `${w.rhex}:0`;
   const window = { ARENA_CURVE: pageCurve, ARENA_POCKET_FRAMED: { [key]: { contractHex: stale, order: 0 } },
     ARENA_POCKET: { fund: async (o) => { funded.push(o.contractHex); return { ok: true, amountMsat: 5n }; } } };
-  const lib = { takeSeatedList, toHex, encodeRoundContract, playerWallet: async () => ({ balanceMsat: async () => '0' }), locksForRound: async () => [], oneRoundNeedMsat: () => 5n };
+  const lib = { roundKnown: async () => ({ ok: true }), roundLocks: () => true, savedLock: () => ({}), fromHex,   // kanban #8013: an honest round, and the second run is a kept lock
+    takeSeatedList, toHex, encodeRoundContract, playerWallet: async () => ({ balanceMsat: async () => '0' }), locksForRound: async () => [], oneRoundNeedMsat: () => 5n };
   const signer = () => clientSettlementSignerNodes(w.rhex, named.round, named.nodes, { curve: pageCurve, fetcher: net.fetcher, anchorAt: net.anchorAt });
   const names = { window, ARENACLIENT: lib, named, prepRound: () => ({ signer: signer() }), joinStep: (_name, f) => f(), player: { order: 0 },
-    donation: {}, donationTarget: null, vault: () => null, seed: b32(0x51), wasm: {}, onStep: () => {}, txStep: () => {}, location: { hostname: 'arena.example' },
+    donation: {}, donationTarget: null, vault: () => null, seed: b32(0x51), wasm: {}, onStep: () => {}, txStep: () => {}, location: { hostname: 'arena.example', origin: 'https://arena.example' },
     pocketFull: null,   // kanban #7307: declared above the funding, no order of its own amount here
+    back: null,   // kanban #7814: declared above too, no press kept from before a reload here
     sessionStorage: { setItem: () => {} }, console: { log: () => {} } };
-  const run = (body) => new Function(...Object.keys(names), `return (async () => { ${body} })();`)(...Object.values(names));
-  await run(between('if (window.ARENA_POCKET) {\n            // THE TICKET', '// NOT SPENDABLE YET IS SAID'));
+  const known = between('    const roundKnown = (roundIdHex, round)', '    function prepRound(');   // kanban #8013: the page's own check of the round
+  const run = (body) => new Function(...Object.keys(names), `return (async () => { ${known}\n${body} })();`)(...Object.values(names));
+  await run(between('if (window.ARENA_POCKET) {\n            await mustBeKnown(named);', '// NOT SPENDABLE YET IS SAID'));
   assert.deepEqual(funded.map(listOf), [seats]);
   // a lock kept from before a reload funds nothing: the list set on the way to it is kept for the collect
   window.ARENA_POCKET_FRAMED[key].contractHex = stale;

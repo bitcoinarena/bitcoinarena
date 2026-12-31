@@ -60,13 +60,14 @@ import { bitcoindRpc, blocksOver, blockCache, headersFrom, MAX_HEADERS } from '.
 import { arbitrationMembers, judgeProof, judgeAuditProof, judgeDoubleProof, judgeTableProof, judgeAbandoned, buildAbandonedSlash, buildSlash, slashPays, slashHold, slashReader, bondKey, readAuditRun, joinAuditRuns, settledEntries, slashLosses, tableReading, runsFirst, canOwe, memberSign, assemble, post, coreForRound, serveArbiter, payOutSlash, buildEscrowPegin, intentLanded, writeJsonAtomic, resumeIntent, resumeSlashIntent, txidOf, liquidationFromSeats, verifyHaltRecord, haltProofFromSeats, haltAnswers, resultOfRun } from '../src/arbiter.js';
 import { wsClientConfig } from '../src/federation-endpoints.js';
 import { createTrustedGuardianKeys, recordInviteSource } from '../../arena-protocol/src/trusted-guardian-keys.js';
+import { configKeysOf, otherThanPinned } from '../../arena-protocol/src/known-federations.js';
 import { createLiquidationClaims, payOutLiquidation, escrowCoverageMsat } from '../src/liquidation-claims.js';
-import { verifyFederationRecord as verifyRecordHere, splitSignedRecord as splitRecordHere, federationRecordId as federationRecordIdHere } from '../../arena-protocol/src/federation-record.js';
 import { liquidationEvent, slashEvent, stampEvent, signEvent, eventKey } from '../src/arbitration-events.js';
 import { fedimintNoteValidator } from '../src/note-validate.js';
 import { decodeSpentSet, spentNonceSet } from '../../arena-protocol/src/spent-set.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { decodeTheftProof, theftProofId, theftVerifyInput, sessionsShowMark, spendStands, THEFT_VERIFY_MODE } from '../../arena-protocol/src/theft-slash.js';
+import { ownKeysRefusal } from '../src/broadcast-keys.js';
 import { theftCapMsat, inflationCapMsat } from '../src/theft-cap.js';
 import { CARRIER_PAYOUT_FEE_MSAT, CARRIER_PEGIN_FEE_MSAT } from '../../arena-protocol/src/genesis.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
@@ -82,6 +83,7 @@ import { parseRoutes, routed } from '../src/fetch-routes.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
 import { stakeLockPort } from '../src/stake-lock-port.js';
+import { reservePayee, setReserveKeys } from '../src/reserve-payee.js';
 import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
 import { pluginForRound, hostedPlugins, payoutRuleOfRound } from '../src/plugins.js';
 import { auditEligible } from '../../arena-protocol/src/auditor.js';
@@ -94,6 +96,7 @@ import { deriveCensus, censusFirstBlock, chainCensusContract } from '../../arena
 import { bondsOf, startsByCensusKey, abandonedProofId, decodeAbandonedProof } from '../../arena-protocol/src/abandoned-slash.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
 import { readInvite } from '../src/invite.js';
+import { checkListedHaltRecord } from '../src/halt-proof-record.js';
 import { abandonedSlashPoint } from '../../arena-protocol/src/constants.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { beaconFromChain, committeeSeedFromBeacon } from '../../arena-protocol/src/beacon.js';
@@ -113,6 +116,9 @@ const state = statePath && existsSync(statePath) ? JSON.parse(readFileSync(state
 // last good state, never a truncated one the arbiter cannot start from
 const keep = () => { if (statePath) writeJsonAtomic(statePath, state); };
 if (!state.intents) state.intents = {};
+// THE RESERVE KEY PAID (kanban #8032, reserve-payee.js): kept in the state on first use; ARENA_LIQ_PAY_RESERVE_KEY rules instead
+const reserveKeysSet = setReserveKeys(env.ARENA_LIQ_PAY_RESERVE_KEY, env.ARENA_LIQ_PAY_FEDERATION);
+const payee = (federation, named) => reservePayee({ federation, named, set: reserveKeysSet, kept: (state.reserveKeys = state.reserveKeys || {}), keep });
 const say = (o) => console.log(`[arbiter] ${JSON.stringify(o)}`);
 const cache = blockCache();
 // THE AUDITORS' VRF (§13A.1): a proof against a contradicted AUDIT is judged on the AUDIT's own VRF proof (kanban #724, #725)
@@ -154,14 +160,17 @@ const abandonedFrom = network === 'regtest' && env.ARENA_ABANDONED_SLASH_HEIGHT 
 async function handleAbandoned(seat, s) {
   const proofBytes = await get(`${seat}/slashes?proof=${s.proof}`, 'bytes');
   if (toHex(abandonedProofId(proofBytes)) !== s.proof) return { done: false, why: 'the seat lists that proof and hands other bytes' };
-  const recordHeight = splitSignedRecord(decodeAbandonedProof(proofBytes).record).record.height;
+  const signed = decodeAbandonedProof(proofBytes).record, { height: recordHeight, federationId } = splitSignedRecord(signed).record;
   const atRecord = await censusRead(recordHeight);
   if (!atRecord.ok) return { done: false, why: `no census at the record: ${atRecord.why}` };
   const now = await censusRead(atRecord.tip);
   if (!now.ok) return { done: false, why: `no census at the tip: ${now.why}` };
-  const verdict = judgeAbandoned({ proofBytes, census: atRecord.entries, bonds: bondsOf(now), networkId: chainNetworkId, from: abandonedFrom,
+  // the federation's own config keys (kanban #8027, ruling 23927): none held is "cannot say", asked again the next pass
+  const guardianKeys = await guardianKeysFor(toHex(federationId), [recordInviteSource(signed, verifySig)]);
+  const verdict = judgeAbandoned({ proofBytes, census: atRecord.entries, bonds: bondsOf(now), networkId: chainNetworkId, from: abandonedFrom, guardianKeys,
     inviteFederationId: (inv) => fromHex(readInvite(inv).federationId) });
-  if (!verdict.slashed) return { done: false, why: `not slashed: ${verdict.why}` };
+  // only true builds and signs (kanban #8027): undefined is "cannot say", asked again the next pass
+  if (verdict.slashed !== true) return { done: false, why: `${verdict.slashed === undefined ? 'cannot say' : 'not slashed'}: ${verdict.why}` };
   if (startsByCensusKey(verdict.output.template)) return { done: false, why: 'a template-3 output: the census key\'s holders start it on its presig' };
   const displayTxid = toHex(fromHex(verdict.output.txid).reverse());
   const out = await rpc('gettxout', [displayTxid, verdict.output.vout, true]);
@@ -340,6 +349,7 @@ async function handle(name, listers, last = false) {
       feesOf: (fid) => fees.get(fid) || null, txidOf: async (_table, build) => (namedClaims(contract)
         ? fromHex((await portOf(home).arenaSettle({ claims: build.claims, payouts: build.payouts, nonce: build.nonce })).bodyId)
         : fromHex((await portOf(home).settle(build)).txid)) });
+    if (verdict.slashed === undefined) return { done: false, why: verdict.why };
   } else if (double) {
     verdict = judgeDoubleProof({ evidence, roundIdBytes: rid, committee, advert: accused.advert, bondOutpoint: { txid: accused.txid, vout: accused.vout } });
   } else if (audit) {
@@ -492,6 +502,7 @@ const carrierPortOf = (fid) => {
 // ARENA_STAKE_LOCK_BIN on this set's clients: ARENA_ARBITER_CLIENT_DIRS=<federation hex>=<dir>,..., or the one client ARENA_ARBITER_CLIENT_DIR);
 // ARENA_ARBITER_RETIRED names the federations a ruling closed to new peg-ins
 const payOut = (proof, v) => payOutSlash({ proof, v, set, rpc, keep, say, bin: env.ARENA_STAKE_LOCK_BIN, dirOf: (fid) => clientDirs.get(fid) || env.ARENA_ARBITER_CLIENT_DIR || null,
+  payee,
   federations: federationView, retired: String(env.ARENA_ARBITER_RETIRED || '').split(',').map((x) => x.trim().toLowerCase()).filter(Boolean),
   feeSats: BigInt(env.ARENA_ARBITER_FEE_SATS || 1000), pegInFeeSats: BigInt(env.ARENA_ARBITER_PEGIN_FEE_SATS || 1000) });
 
@@ -544,8 +555,9 @@ async function payLiquidations() {
     const remainderPayees = async (fidHex, msat) => {
       const into = String(env.ARENA_LIQ_PAY_FEDERATION || '').toLowerCase();
       const f = (await federationView()).find((x) => x.federation === into);
-      if (!f || !f.reserveKey) throw new Error(`no reserve key named for federation ${into.slice(0, 16)}: the remainder waits`);
-      return [{ key: f.reserveKey, msat, part: 'reserves' }];
+      const to = payee(into, f && f.reserveKey);
+      if (!to.key) throw new Error(`${to.why}: the remainder waits`);
+      return [{ key: to.key, msat, part: 'reserves' }];
     };
     // THE HALT AS THE SEATS LISTED IT, kept once (kanban #723): the liquidation's event says it after the seats forget the federation
     if (!v.halt) { try { const l = await claims.liquidation(fid); if (l) { v.halt = haltOfListing(l); keep(); } } catch { /* next pass */ } }
@@ -799,6 +811,10 @@ async function verifyTheft(fid, mark) {
     if (!v || v.mode !== THEFT_VERIFY_MODE) { why = 'this arbiter\'s stake-lock tool verifies no theft proof'; continue; }
     const shown = sessionsShowMark(p, v, { spendHeight });
     if (!shown.ok) { why = `the sessions: ${shown.why}`; continue; }
+    // verified with the federation's own keys, not only with those of the config in the proof (kanban #8028)
+    let from = null; try { from = recordInviteSource(p.record, verifySig); } catch { from = null; }
+    const other = ownKeysRefusal(v, await guardianKeysFor(fid, [from]));
+    if (other) { why = other; continue; }
     // kanban #4492 (RULED comment 13863 point 1): an inflation's mark height is its session's consensus height, as the verified sessions 0..mark say it
     const markHeight = mark.kind === 'unbacked-spend' ? spendHeight : (Number.isInteger(v.coversHeight) ? v.coversHeight : Number(p.mark.height));
     const capMsat = await capOf(fid, markHeight, p.mark.session, mark.kind);
@@ -1069,6 +1085,12 @@ const trustedKeys = createTrustedGuardianKeys({ fetcher: (url) => wsClientConfig
 async function guardianKeysFor(fid, invites = []) {
   state.guardianKeys = state.guardianKeys || {};
   const had = state.guardianKeys[fid];
+  // a listed federation's keys are held in the release (kanban #8027, ruling 23962): answered without asking anybody; other kept ones are dropped
+  const pinned = configKeysOf(fid);
+  if (pinned) {
+    if (otherThanPinned(pinned, had)) { delete state.guardianKeys[fid]; keep(); say({ guardianKeys: fid.slice(0, 16), note: 'the kept keys differ from the ones held here; the held ones are used' }); }
+    return pinned.map((h) => fromHex(h));
+  }
   if (Array.isArray(had) && had.length) return had.map((h) => fromHex(h));
   let k = null; try { k = await trustedKeys.of(fid, invites.filter(Boolean)); } catch { k = null; }
   if (!Array.isArray(k) || !k.length) return null;
@@ -1077,7 +1099,7 @@ async function guardianKeysFor(fid, invites = []) {
 }
 async function learnGuardianKeys() {
   for (const fid of liqClients.keys()) {
-    if (state.guardianKeys && state.guardianKeys[fid]) continue;
+    if (configKeysOf(fid) || (state.guardianKeys && state.guardianKeys[fid])) continue;
     const invites = new Map();
     for (const s of seats) {
       let j; try { j = await get(`${s}/federations`); } catch { continue; }
@@ -1108,31 +1130,9 @@ async function verifyHalt(fid, bytes) {
 // A HALT PROOF CHECKED HERE (RULED 2026-11-28 on kanban #3901 Q1): the newest record a strict majority of the seats list, signed by the federation's own guardians on this
 // arbiter's census at its height; every seat's halt observations (GET /halt-observations) weighed on this arbiter's census at its tip - its active seats, never fewer than five
 async function verifyHaltProof(fid, rows) {
-  // BY THE RECORD'S BODY, NOT ITS BYTES: each seat keeps the signatures it gathered, so one record is listed under several signature sets (measured on the devnet,
-  // kanban #3901: 14 seats, 14 byte strings of one body) - the body a strict majority lists, held by the first of its copies that stands here
-  const bodies = new Map();
-  for (const l of rows) {
-    const h = typeof l.record === 'string' ? l.record.toLowerCase() : '';
-    if (!h) continue;
-    let id; try { id = toHex(federationRecordIdHere(splitRecordHere(fromHex(h)).record)); } catch { continue; }
-    if (!bodies.has(id)) bodies.set(id, { n: 0, copies: [] });
-    const b = bodies.get(id); b.n += 1; if (!b.copies.includes(h)) b.copies.push(h);
-  }
-  const [, best] = [...bodies.entries()].sort((a, b) => b[1].n - a[1].n || (a[0] < b[0] ? -1 : 1))[0] || [null, null];
-  if (!best || best.n < Math.floor(Math.max(seats.length, rows.length) / 2) + 1) return { ok: false, why: 'no record of that federation is listed by a strict majority of the seats' };
-  let v = null, why = 'no copy of it stands';
-  for (const h of best.copies) {
-    const bytes = fromHex(h);
-    const r = splitRecordHere(bytes).record;
-    const keys = await guardianKeysFor(fid, [recordInviteSource(bytes, verifySig)]);
-    if (!keys) { why = 'this arbiter holds no guardian keys of that federation'; continue; }
-    const at = await censusRead(r.height);
-    if (!at.ok) { why = `no census at ${r.height}: ${at.why}`; continue; }
-    const got = verifyRecordHere(bytes, { census: at.entries, verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } }, inviteFederationId, networkId: chainNetworkId || null, guardianKeys: keys });
-    if (got.ok) { v = got; break; }
-    why = `the record does not stand: ${got.why}`;
-  }
-  if (!v) return { ok: false, why };
+  const v = await checkListedHaltRecord(fid, rows, { seatCount: seats.length, keysOf: (bytes) => guardianKeysFor(fid, [recordInviteSource(bytes, verifySig)]), censusAt: censusRead,
+    inviteFederationId, networkId: chainNetworkId || null, verify: (sg, m, k) => { try { return schnorr.verify(sg, m, k); } catch { return false; } } });
+  if (!v.ok) return v;
   const tip = Number(await rpc('getblockcount'));
   const now = await censusRead(tip);
   if (!now.ok) return { ok: false, why: `no census at the tip: ${now.why}` };

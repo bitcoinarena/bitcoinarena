@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
 // Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
-// kanban #5235: A COMPLAINT (#4681) OR A TWO-SIGNED-DEALS PROOF (#4353 4) RECORDED WHILE AN ATTEMPT RUN AWAITS IS SEEN BY THAT RUN.
+// kanban #5235: A TWO-SIGNED-DEALS PROOF (#4353 4) RECORDED WHILE AN ATTEMPT RUN AWAITS IS SEEN BY THAT RUN. A complaint row of older code (dealbad-,
+// #4681) drops no dealer since ruling 21954 on #6273: the run proposes and signs as without it.
 //
 // finishAttempts read the set of dealers to leave out (badDealers) once, before the run's later awaits: the ABANDONs it writes (a slice
 // handed back between them) before it proposes, and the peer ask for the ABANDONs of the last attempt it signed before it signs. A proof
@@ -64,7 +65,7 @@ function committee({ size = 7 } = {}) {
   return { dkgs, nodes, byRank, peersOf, clock, dead, reach, hooks, runOne, runAll, epoch, rows, size };
 }
 
-// the proof against `dealer`, kept at member `at` as hearComplaint / take() keep it (only its row's kind is read by the attempts)
+// the row against `dealer`, kept at member `at`: dealeq- as take() keeps a proof (only its kind is read), dealbad- as older code kept a complaint
 const recordBad = (c, at, kind, dealer) =>
   c.dkgs[at].keepAttempt(c.epoch(), `${kind}-${toHex(c.nodes[dealer])}`, 0, JSON.stringify({ deal: '', sig: '', complaint: '' }));
 
@@ -73,9 +74,11 @@ const qsOf = (c, i) => [...c.rows(i, 'proposal'), ...c.rows(i, 'seen')]
   .map((r) => ({ k: r.k, q: A.decodeAttemptMessage(r.text).q.map((h) => toHex(h.dealer)) }));
 
 for (const kind of ['dealbad', 'dealeq']) {
-  const what = kind === 'dealbad' ? 'a complaint (#4681)' : 'a two-signed-deals proof (#4353 4)';
+  const counts = kind === 'dealeq';   // ruling 21954 on #6273: a dealbad- row counts nowhere
+  const what = counts ? 'a two-signed-deals proof (#4353 4)' : 'a stored complaint of older code (#4681)';
 
-  test(`${what} recorded while a run's peer ask for ABANDONs is held: that run does not SIGN a Q naming the dealer`, async () => {
+  // ruling 21954 on #6273 for the dealbad half
+  test(`${what} recorded while a run's peer ask for ABANDONs is held: that run ${counts ? 'does not SIGN' : 'still SIGNs'} a Q naming the dealer`, async () => {
     const c = committee();
     const R = c.byRank;
     const SC = c.clock.now + 60000;
@@ -103,10 +106,12 @@ for (const kind of ['dealbad', 'dealeq']) {
     const proposals = c.rows(R[2000 % 7], 'proposal').filter((r) => r.k >= 2000);
     assert.ok(proposals.length > 0, 'a proposal of attempt 2,000 or later was made');
     const named = qsOf(c, T).filter((x) => x.k >= 2000 && x.q.includes(toHex(c.nodes[X])));
-    assert.deepEqual(named, [], `the member signed a Q naming the dealer it holds ${what} against`);
+    if (counts) assert.deepEqual(named, [], `the member signed a Q naming the dealer it holds ${what} against`);
+    else assert.ok(named.length > 0, `${what} drops no dealer: the member signs a Q naming it`);
   });
 
-  test(`${what} recorded while a proposer writes its ABANDONs: that run does not PROPOSE a Q naming the dealer`, async () => {
+  // ruling 21954 on #6273 for the dealbad half
+  test(`${what} recorded while a proposer writes its ABANDONs: that run ${counts ? 'does not PROPOSE' : 'still PROPOSES'} a Q naming the dealer`, async () => {
     const c = committee();
     const R = c.byRank;
     await c.runAll(); await c.runAll(); c.clock.now += 1000; await c.runAll(); await c.runAll();
@@ -129,8 +134,9 @@ for (const kind of ['dealbad', 'dealeq']) {
     await c.runOne(T);
     assert.ok(landed, 'rank 1 wrote ABANDON(0) in that run');
     const p1 = c.rows(T, 'proposal').filter((r) => r.k === 1);
-    assert.equal(p1.length, 1, 'rank 1 still proposed attempt 1 in that run (six members without the dealer are enough)');
+    assert.equal(p1.length, 1, 'rank 1 still proposed attempt 1 in that run (six members are enough)');
     const named = qsOf(c, T).filter((x) => x.q.includes(toHex(c.nodes[X])));
-    assert.deepEqual(named, [], `rank 1 proposed or signed a Q naming the dealer it holds ${what} against`);
+    if (counts) assert.deepEqual(named, [], `rank 1 proposed or signed a Q naming the dealer it holds ${what} against`);
+    else assert.ok(named.length > 0, `${what} drops no dealer: rank 1 proposes a Q naming it`);
   });
 }

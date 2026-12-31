@@ -199,3 +199,11 @@ for (const held of [[L, E], [E]]) test(`#6477: a stranger's copies add no row an
   for (let n = 60; n < 200; n++) assert.equal(post(net, 0, claims(n), STRANGER).status, 429);
   assert.deepEqual([checks, rowsOf(net, 0), net.certOf(0)], [before, rows, held[0]]);
 });
+
+test('#7761: a judge is told every seating with a certificate here, the replaced one too, whichever came first', () => {
+  const told = (net, i) => net.agents.get(i).seatingsOf({}, net.rid, ROLE).map((seats) => seats.map((k) => hex.indexOf(toHex(k))).join('')).sort();
+  const net = idle();
+  assert.deepEqual(told(net, 0), []);
+  bothOrders(net, [certOf(net.rid, E), certOf(net.rid, L)]);
+  for (const i of [0, 1]) assert.deepEqual(told(net, i), [E, L].sort(), `seat ${i}`);
+});

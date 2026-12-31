@@ -19,6 +19,7 @@
 // signed one.
 import { decodeObjectionBundle, objectionId } from '../../arena-protocol/src/objection.js';
 import { decodeTranscript, transcriptHash, transcriptHashFor, checkTranscript, transcriptBelongsToEntry, flatten, GENESIS } from '../../arena-protocol/src/transcript.js';
+import { batchId } from '../../arena-protocol/src/batch.js';
 import { decodeCheckpoint, checkpointId, splitSigned } from '../../arena-protocol/src/checkpoint.js';
 import { verifyEd25519Compat } from './ed25519.js';   // kanban #4170, #4907
 import { splitSignedReceipt, decodeCheckpointReceipt, receiptId, SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
@@ -178,11 +179,12 @@ export async function checkObjectionBundle({ replayRun = async (form, e, options
  * A seat also hands (kanban #1706, #1878; the arbiter and the command line hand none): `ownInputs()` its own stored run;
  * `knownRun(marks)` the run it remembered as reproducing those marks; `referenceRuns()` (async) the runs committee seats
  * hand out (GET /replay/transcript); `keepRun(form, key)` told of a run that reproduced every mark; `admitReplay(key)`
- * asked before a live run's carried inputs are replayed - false refuses them by name, unreplayed.
+ * asked before a live run's carried inputs are replayed - false refuses them by name, unreplayed; `knownPiece()` (async) why the carried transcript is
+ * a cut piece of a run this seat has already proven to be the signed result's, or null: asked last before the replay.
  */
 async function checkBundle({ bundle, roundId, entryId, entry, contract, committee, signedResultId,
   core, roundRandomness, verify, replayRun, hashTicks = [], ownInputs = null, storedInputs = null,
-  knownRun = null, referenceRuns = null, keepRun = null, admitReplay = null, heldThroughTick = null }) {
+  knownRun = null, referenceRuns = null, keepRun = null, admitReplay = null, heldThroughTick = null, knownPiece = null }) {
   // `hashTicks`: the run's state at each, handed back as replayed.hashes (an auditor's tick hash, kanban #1331/#1383)
   const ht = Array.isArray(hashTicks) && hashTicks.length ? { hashTicks } : {};
   const no = (step, why) => ({ holds: false, step, why });
@@ -335,6 +337,9 @@ async function checkBundle({ bundle, roundId, entryId, entry, contract, committe
   //    A run LIVE at its last tick is scored as the seats score it after the close (§15): at its last receipted mark.
   const marks = t.marks.map((m) => { const c = decodeCheckpoint(splitSigned(m).body); return { tick: c.tick, stateHash: c.stateHash }; });
 
+  // A CUT PIECE OF A RUN PROVEN HERE BEFORE COSTS NO REPLAY (kanban #2596)
+  if (typeof knownPiece === 'function') { const why = await knownPiece(); if (why) return no('chain', why); }
+
   // 7a. A LIVE RUN'S INPUTS THAT ARE NOT THE RUN THIS SEAT HOLDS (kanban #1706, the #1517 recheck). A live run's inputs
   //     are bound to the marks only by the replay, so a stranger holding the public transcript, receipts and inputs could
   //     change one word per copy and buy one full replay per copy, the entry held SUSPENDED behind each (#1225). A seat
@@ -469,4 +474,84 @@ async function checkBundle({ bundle, roundId, entryId, entry, contract, committe
     return { ...no('replay', 'the replay agrees with the signed result'), ...facts };
   return { holds: true, step: null, ...facts, objectorPubkey: hex(o.objectorPubkey),
     why: `the receipts are the committee's and a replay under the round's core gives ${built.result.outcome} ${built.result.score}, contradicting the signed result ${hex(signedResultId).slice(0, 16)}` };
+}
+
+/** How long an objection that would be taken waits at a seat's door for the transcript its signed result names (verify.js #namedBeyond). */
+export const NAMED_TRANSCRIPT_WAIT_MS = 60000;
+/** How long an auditor's post of an objection waits for a seat's answer: that wait and one replay up to its limit (core-sandbox.js CALL_MS, 120 s). */
+export const OBJECTION_POST_WAIT_MS = NAMED_TRANSCRIPT_WAIT_MS + 120000;
+
+const markIdOf = (m) => hex(checkpointId(decodeCheckpoint(splitSigned(m).body)));
+/** Prefixes of an objection's transcript hashed at most, from its end: the name of the signed result's transcript is looked for among them. */
+const PREFIXES_HASHED = 64;
+
+/**
+ * IS THE TRANSCRIPT THE SIGNED RESULT NAMES PLAINLY NO CONTINUATION of the one an objection carries (kanban #2596)? True when `namedHash` is the
+ * hash of the carried transcript itself, of a shorter beginning of it, or of the empty one: nothing has to be fetched to know it. False says nothing.
+ */
+export async function namedIsWithin({ bundle, namedHash, contract }) {
+  const t = decodeTranscript(decodeObjectionBundle(bundle).transcript), version = contract && contract.protocolVersion, want = hex(namedHash);
+  const heads = new Map([[hex(GENESIS), 0]]);
+  t.batches.forEach((b, i) => heads.set(hex(batchId(b)), i + 1));
+  const is = (batches, marks) => hex(transcriptHashFor({ ...t, batches, marks }, version)) === want;
+  if (is(t.batches, t.marks) || is([], [])) return true;
+  for (let n = t.marks.length - 1; n > 0 && n >= t.marks.length - PREFIXES_HASHED; n--) {
+    const upto = heads.get(hex(decodeCheckpoint(splitSigned(t.marks[n - 1]).body).inputChainHash));
+    if (upto !== undefined && is(t.batches.slice(0, upto), t.marks.slice(0, n))) return true;
+    await new Promise((go) => { setImmediate(go); });
+  }
+  return false;
+}
+
+/** Is the decoded transcript `piece` a true beginning of `t`: its marks and batches are the first ones of `t`, and `t` has more marks. */
+export const goesOnFrom = (piece, t) => piece.marks.length > 0 && t.marks.length > piece.marks.length && t.batches.length >= piece.batches.length
+  && piece.marks.every((m, i) => markIdOf(m) === markIdOf(t.marks[i])) && piece.batches.every((b, i) => hex(batchId(b)) === hex(batchId(t.batches[i])));
+
+/**
+ * IS AN OBJECTION'S TRANSCRIPT A CUT PIECE OF THE VERY RUN THE SIGNED RESULT IS OVER (kanban #2596, at a seat that does not hold the run's end)?
+ * `named`: the bytes of the transcript that result names, whose hash the caller checked. The reason to refuse the objection, or null: judge it as if
+ * those bytes were not there. All of these must hold, so a transcript made up to begin with an honest piece shields no wrong result:
+ *  - the objection's marks and batches are the first ones of the named transcript, and the named one has more marks;
+ *  - the named one is a whole chain of this entry, every mark signed by the entry's session key, its prices certified, its inputs none that
+ *    differ from what this seat stored and no load the batch door refuses;
+ *  - its replay under the round's core and beacon reproduces every mark, and scored as the close scores it gives exactly the signed result.
+ * `{ notReady }` while this seat has no level of the round to replay with.
+ * `through`: the last tick of the named run, handed back with the reason. A caller whose earlier call gave it for these very bytes and this very result hands
+ * it in again: then only the beginning and the stored inputs are compared, what the bytes alone decide (chain, signatures, prices, replay) is not done twice.
+ */
+export async function cutPieceOf({ bundle, named, entry, entryId, contract, committee, signedResultId, core, roundRandomness, verify, replayRun, storedInputs = null, through = null }) {
+  try {
+    const piece = decodeTranscript(decodeObjectionBundle(bundle).transcript), t = decodeTranscript(named), version = contract.protocolVersion;
+    if (hex(t.entryId) !== hex(entryId) || hex(t.roundId) !== hex(entry.roundId) || !goesOnFrom(piece, t)) return null;
+    const goesOn = (last) => ({ through: last, why: `that transcript stops at the checkpoint at tick ${decodeCheckpoint(splitSigned(piece.marks[piece.marks.length - 1]).body).tick}, and the transcript the signed result names goes on from it through tick ${last} and replays to that result: `
+      + 'a run cut short of its own receipted checkpoints is not that run (kanban #2596)' });
+    if (Number.isInteger(through)) return inputsDifferFromStored(replayFormOf(t), storedInputs) ? null : goesOn(through);
+    const chain = checkTranscript(t);
+    if (!chain.ok || !Number.isInteger(chain.throughTick) || !t.batches.some((b) => b.ticks.length)) return null;
+    if (!transcriptBelongsToEntry(t, entry, core && Number.isInteger(core.runTicks) ? core.runTicks : null, !!(core && core.ownClock === true)).ok) return null;
+    for (const m of t.marks) { const s = splitSigned(m); if (!verifyEd25519Compat(s.signature, checkpointId(decodeCheckpoint(s.body)), entry.sessionPubkey)) return null; }
+    const form = replayFormOf(t);
+    if (inputsLoadRefusal(form) || inputsDifferFromStored(form, storedInputs)) return null;
+    if (certifiesPrices(contract)) for (const batch of t.batches) {
+      if (batch.attests && batch.attests.length && !checkBatchPrices({ batch, roundId: t.roundId, committee, threshold: receiptsNeeded(contract.gameVerifySlots), verify,
+        require: false, median: mediansPrices(contract), certified: true }).ok) return null;
+    }
+    const marks = t.marks.map((m) => { const c = decodeCheckpoint(splitSigned(m).body); return { tick: c.tick, stateHash: c.stateHash }; });
+    let answer = await replayRun(form, entry, { core, roundRandomness, marks });
+    if (answer && answer.notReady) return { notReady: true, why: answer.why };
+    if (!answer || !answer.ok || (answer.divergedAt !== null && answer.divergedAt !== undefined) || answer.unchecked > 0) return null;
+    // scored at the last mark, as the check of an objection and the close do (kanban #4676)
+    const last = Math.min(chain.throughTick, form.ticks[form.ticks.length - 1].tick + 1), cut = (rows) => (rows || []).filter((r) => r[0] < last);
+    const ticks = form.ticks.filter((x) => x.tick < last);
+    if (!ticks.length) return null;
+    if (ticks.length < form.ticks.length) {
+      answer = await replayRun({ ticks, liquidations: cut(form.liquidations), loads: cut(form.loads), samples: cut(form.samples), tapes: cut(form.tapes) }, entry, { core, roundRandomness });
+      if (answer && answer.notReady) return { notReady: true, why: answer.why };
+    }
+    const built = resultFrom({ answer, contract, entry, transcript: { ...t, hash: transcriptHashFor(t, version) }, entryId, nodePubkey: NOBODY, stopped: true });
+    if (!built.ok) return null;
+    const run = Number(version) >= TWO_ZERO_VERSION ? runIdAs(built.result, t.batches, signedResultId) : runIdAsWritten(built.result, signedResultId, priceFrontJudged(contract));
+    if (hex(run) !== hex(signedResultId)) return null;
+    return goesOn(chain.throughTick);
+  } catch { return null; }
 }

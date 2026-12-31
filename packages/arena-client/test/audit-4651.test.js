@@ -40,7 +40,7 @@ test('one seat listing a 1-sat lock under the winner\'s refund key does not keep
   };
   const redeemed = [];
   // the federation holds BOTH locks (both are real), neither past its expiry
-  const client = { async lockStatus() { return JSON.stringify({ stored: { blocks_left: 100 } }); },
+  const client = { async lockStatus() { return JSON.stringify({ block_count: 364, stored: { blocks_left: 100 } }); },
     async redeem(txid, idx, fieldsJson) {
       redeemed.push(`${txid.slice(0, 4)}:${idx}`);
       return JSON.stringify({ forfeit_verifies: true, accepted: true, amount_msat: Number(JSON.parse(fieldsJson).amountMsat) });

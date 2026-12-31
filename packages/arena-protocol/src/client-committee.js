@@ -20,7 +20,7 @@ import { tableAnchorOf } from './known-game.js';
 import { parseTransaction, commitmentsOf, committedIds, witnessRunsOf } from './tx.js';
 import { splitSignedAdvert, decodeAdvert, advertId } from './advert.js';
 import { blockHashOf, provesTransaction, recognizeBond, merkleRootFromProof } from './chain.js';
-import { decodeAncestorAdvert } from './ancestor.js';
+import { decodeAncestorAdvert, ancestorAdvertId } from './ancestor.js';
 import { acceptAncestorEndpoint } from './ancestor-endpoint.js';
 import { readAdvertUpdate } from './advert-update.js';
 import { bondPresigStands } from './slash-presig.js';
@@ -92,18 +92,30 @@ export function servedPublicationHolds({ contract, roundId: rid, publication, he
   return { ok: true, height, beaconHeight: named.height };
 }
 
-/** The Arena advertisement a bond transaction commits to, with its signature. */
-function committedSigned(tx) {
+/** The advertisement a bond transaction commits to, with its signature: today's layout, or (`ancestor`) the ancestor network's. */
+function committedSigned(tx, { ancestor = false } = {}) {
   const committed = committedIds(commitmentsOf(tx));
   for (const item of witnessRunsOf(tx)) {
     try {
       const { body, signature } = splitSignedAdvert(item);
-      const advert = decodeAdvert(body);
-      const id = advertId(advert);
+      const advert = ancestor ? decodeAncestorAdvert(body) : decodeAdvert(body);
+      const id = ancestor ? ancestorAdvertId(body) : advertId(advert);
       if (committed(id)) return { advert, signature, id };
     } catch { /* not a signed body */ }
   }
   return null;
+}
+
+const bodyIsSigned = (c, verify) => { try { return !!c && c.signature instanceof Uint8Array && verify(c.signature, c.id, c.advert.nodePubkey) === true; } catch { return false; } };
+/**
+ * DID THE NODE SIGN THE BODY THIS EVIDENCE'S BOND COMMITS TO? The signature is in the witness, which the txid does not cover: a seat can hand a true
+ * bond out with it blanked and the census root still matches, so of two copies of one bond the one that is signed is read (committee.js unionOfEntries).
+ */
+export function evidenceIsSigned(item, verify) {
+  try {
+    const b = proofOf(item), r = proofOf(item.reaffirm);
+    return bodyIsSigned(committedSigned(parseTransaction(b.transaction), { ancestor: !!(r && r.transaction) }), verify);
+  } catch { return false; }
 }
 
 /**
@@ -126,7 +138,7 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
   if (height === null) return { ok: false, why: `bond ${toHex([...tx.txid].reverse()).slice(0, 16)} is not in any block of the agreed headers` };
   const sig = (s, m, k) => { try { return verify(s, m, k) === true; } catch { return false; } };
 
-  let advert, id, ancestor = false, vout, bondSats, ownSignature = null;
+  let advert, id, ancestor = false, vout, bondSats, ownSigned = false;
   const r = proofOf(item.reaffirm);
   if (r && r.transaction) {
     // A CARRIED BOND (spec 0A.9): its ancestor body, its re-affirmation and its update, proved and signed by the bond's key
@@ -148,13 +160,15 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
     let body = null;
     for (const w of witnessRunsOf(tx)) { try { body = decodeAncestorAdvert(splitSignedAdvert(w).body); if (body.nodePubkey && sameCC(body.nodePubkey, carried.nodePubkey)) break; body = null; } catch { body = null; } }
     if (!body) return { ok: false, why: 'the carried bond\'s ancestor body does not read' };
+    // whether the node signed that body, under the ancestor's id: a seat's census asks it of a carried bond as of any other (census.js signedOwn)
+    ownSigned = bodyIsSigned(committedSigned(tx, { ancestor: true }), verify);
     advert = body; id = new Uint8Array(32).fill(1);         // the ancestor's id is not a leaf field; it only marks "resolved"
   } else {
     // THE ADVERTISEMENT THE OUTPUT COMMITS TO. Its own signature is not asked, as a seat's census does not ask it
     // (BOND_UNCHECKED): the output key is rebuilt from the node key it names, so the body is bound to the money anyway.
     const c = committedSigned(tx);
     if (!c) return { ok: false, why: 'the bond carries no advertisement its output commits to' };
-    advert = c.advert; id = c.id; vout = advert.bondVout; ownSignature = c.signature;
+    advert = c.advert; id = c.id; vout = advert.bondVout; ownSigned = bodyIsSigned(c, verify);
   }
   const seen = recognizeBond(tx, vout, advert, { network, bond, ...(ancestor ? { ancestor: true } : {}) });
   if (!seen.ok) return { ok: false, why: seen.why };
@@ -196,7 +210,7 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
     ...(ancestor ? { ancestor: true } : {}) };
   // kanban #4285: the own body as newestPerNode ranks it - its height, its timestamp, whether the node's key signed it
   entry.own = { height, ts: typeof advert.timestamp === 'bigint' ? advert.timestamp : null, advert, advertId: id, roles: advert.roles, hostedGames: advert.hostedGames,
-    signed: !ancestor && ownSignature instanceof Uint8Array && sig(ownSignature, id, advert.nodePubkey) };
+    signed: ownSigned };
 
   // ITS NEWEST UPDATE (§5A.2), when the seat says there is one: proved, for this bond, by this bond's key, at or below the
   // census height. A seat handing an older one, or none, makes the root differ - so omission is caught there.
@@ -349,7 +363,9 @@ function newestBodyDecides(entries, contract) {
     if (body.advert && body.advert.serving === false) { out.push({ i: -1, why: 'the advertisement that decides that output says serving = false' }); continue; }
     if (!versions.includes(contract.protocolVersion)) { out.push({ i: -1, why: 'the advertisement that decides that output does not speak this round\'s version' }); continue; }
     const { own: _o, upd: _u, ...clean } = e; void _o; void _u;
-    kept.push(clean);
+    // EACH OUTPUT'S MARK IS ITS OWN BODY'S, never the deciding body's (census.js nodeSigned): from protocol 34 the draw leaves out an output its
+    // node did not sign, and without the mark the page drew a stranger's output in and named another committee than the seats
+    kept.push({ ...clean, nodeSigned: !!(raw.own && raw.own.signed) });
   }
   return { kept, out };
 }

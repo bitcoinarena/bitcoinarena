@@ -13,6 +13,8 @@
 // No reveal is taken or served here before it (server.js POST /reveal, GET /reveals), and only its entries are seated and decided
 // (verify.js #headToHeadClose). None standing anywhere by the close + window: the round is VOID.
 import { textUpTo } from './peer-read.js';
+import { resultWindow } from './finality.js';
+import { decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 /** The most of a peer's GET /lock-set answer read (kanban #2706). */
 const LOCK_SET_ANSWER_MOST = 262144;
 import { schnorr } from './schnorr.js';
@@ -182,6 +184,9 @@ export class LockSetBook {
     // record back into the room - without a setId the seat's own signature stopped counting and a committee with exactly its threshold went VOID
     return { key: toHex(this.round.pubkey), atMs: Number(row.at_ms), entries, sig: toHex(new Uint8Array(row.sig)), setId: toHex(lockSetId(lockSetOf({ roundId: rid, entries }))) };
   }
+
+  // the entries of this seat's own signed set, or null (kanban #7903)
+  signedHere(rid) { return this.#signed(rid)?.entries ?? null; }
 
   /** GET /lock-set's answer. */
   state(rid) {
@@ -441,7 +446,22 @@ export class LockSetBook {
     // unheard. A lock outside the set goes back only once every committee peer answered since the close + the window + 2 s; while one
     // is unheard it waits for its round (or its expiry), as a contested one does.
     if (peers.some((p) => !fresh(p))) return null;
+    if (this.#namedStillToTake(rid, c, cert, String(entryIdHex).toLowerCase())) return null;
     return 'that lock is not in the round\'s certified lock set: it is not in the round and goes back at once (kanban #2561)';
+  }
+
+  /**
+   * NOT WHILE THE PLAYER'S OWN CERTIFIED ENTRY IS STILL TO BE TAKEN HERE (kanban #7903): a return begun on this lock shuts that entry out of this
+   * seat for good (one key stakes one entry; a returning lock is never let go). So it waits while the set names an entry of the same player key
+   * whose stake is not seen here - or an entry this seat does not hold, whose key it cannot know - until the round's result window is over.
+   */
+  #namedStillToTake(rid, c, cert, mineHex) {
+    const rw = resultWindow(this.round, rid, c);
+    if (rw.ok || rw.closesAtMs === undefined) return false;   // the window is over, or the round has none
+    const keyOf = (idHex) => { try { const held = this.round.entry(fromHex(idHex)); return held ? toHex(decodeEntryContract(new Uint8Array(held)).playerPubkey) : null; } catch { return null; } };
+    const mine = keyOf(mineHex);
+    if (!mine) return false;
+    return cert.entries.some((id) => { const key = keyOf(String(id)); return !key || (key === mine && !this.round.stakeSeen(fromHex(String(id)))); });
   }
 
   /**

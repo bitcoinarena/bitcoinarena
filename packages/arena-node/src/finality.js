@@ -215,19 +215,30 @@ function pendingObjectionAt(round, roundIdBytes, entryIdBytes, now, heldUntilMs 
   return round.pendingObjectionAt(roundIdBytes, entryIdBytes, checking || young ? 0 : Number(now) - PENDING_OBJECTION_MS);
 }
 
+/** The round's windows as they apply here (kanban #7788): a head-to-head round's by `h2hWindowMs`, any other's by its contract. Throws where they cannot be computed. */
+function windowsHere(round, roundIdBytes, row) {
+  const contract = decodeRoundContract(new Uint8Array(row.contract));
+  let w = null; try { w = round.h2hWindowMs?.(roundIdBytes, contract) ?? null; } catch { w = null; }
+  return windowsOf(w === null ? contract : { ...contract, objectionWindowMs: BigInt(w) });
+}
+
+/** Whether what arrived at `arrivedMs` is before the round's final_after, on this seat's clock (kanban #7788); false where no window can be computed. */
+export function beforeFinalAfter(round, roundIdBytes, arrivedMs) {
+  try { const row = round.get(roundIdBytes); return !!row && BigInt(arrivedMs) < windowsHere(round, roundIdBytes, row).finalAfterMs; } catch { return false; }
+}
+
 /**
  * UNTIL WHEN AN OBJECTION THIS SEAT CANNOT CHECK YET MAY HOLD ITS ENTRY (kanban #5219), or null: it holds nothing. An objection to the signed run, half way
  * from final_after to the re-run deadline (the end + 905 s): there the seats that signed FINAL short of the threshold write VOID for good, and an honest
  * winner lost the prize to seats still waiting for the day's level. Later ones hold an agreed re-run: half way into the time a round waits for its FINAL.
+ * `quarters`: 3n is the last moment an ask of the seats begun after that may go on to (verify.js #namedBeyond).
  */
-export function objectionWaitEndsMs(round, roundIdBytes, arrivedMs) {
+export function objectionWaitEndsMs(round, roundIdBytes, arrivedMs, quarters = 2n) {
   const row = typeof round.get === 'function' ? round.get(roundIdBytes) : null;
   if (!row) return null;
-  const contract = decodeRoundContract(new Uint8Array(row.contract));
-  let w = null; try { w = round.h2hWindowMs?.(roundIdBytes, contract) ?? null; } catch { w = null; }
-  const win = windowsOf(w === null ? contract : { ...contract, objectionWindowMs: BigInt(w) });
-  if (BigInt(arrivedMs) < win.finalAfterMs) return Number((win.finalAfterMs + win.rerunDeadlineMs) / 2n);
-  return BigInt(arrivedMs) < win.ownFinalAfterMs ? Number(win.ownFinalAfterMs + NO_QUORUM_FINAL_GRACE_MS / 2n) : null;
+  const win = windowsHere(round, roundIdBytes, row);
+  if (BigInt(arrivedMs) < win.finalAfterMs) return Number(win.finalAfterMs + ((win.rerunDeadlineMs - win.finalAfterMs) * quarters) / 4n);
+  return BigInt(arrivedMs) < win.ownFinalAfterMs ? Number(win.ownFinalAfterMs + (NO_QUORUM_FINAL_GRACE_MS * quarters) / 4n) : null;
 }
 
 /** A kept FINAL, as the readers read one: its run, its final_after, its re-run's result when it is FINAL on one - whatever the evidence says now. */

@@ -27,11 +27,12 @@
 // guessing which - so the answer is that there is no answer yet, by name. A
 // SHORTER chain is not a disagreement: it is omission, it is the case this
 // design expects, and the longer one simply carries it.
-import { chainWork, blockHashOf, targetOf, workOf, previousHashOf } from '../../arena-protocol/src/chain.js';
+import { chainWork, blockHashOf, targetOf, workOf, previousHashOf, TESTNET4_ANCHOR, BITCOIN_MAINNET_GENESIS, REGTEST_GENESIS } from '../../arena-protocol/src/chain.js';
 import { HEADER_BYTES } from '../../arena-protocol/src/chain.js';
 import { sha256, toHex } from '../../arena-protocol/src/hash.js';
 import { bytesUpTo, readWithOneRetry } from './reread.js';
 import { CHAIN_BASES } from './chain-base-compiled.js';
+import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
 
 /**
  * One provider's answer, over HTTP, as 80-byte records back to back.
@@ -316,7 +317,8 @@ export function keepAgreedChain(key, chain, nowMs = Date.now()) {
  */
 export const STORED_KEPT_MS = 6 * 3600 * 1000;   // as DELTA_KEPT_MS: a delta base no older than the in-memory one may be
 export const STORED_HEADERS_MAX = 100000;
-const STORE_KEY = (key) => `arena.agreed-chain.${key}`;
+// (kanban #7064: a new name - a chain stored before a known node had to confirm it is not read)
+const STORE_KEY = (key) => `arena.agreed-chain.2.${key}`;
 // the store: { get(key) -> Promise<{ at, bytes } | null>, set(key, { at, bytes }) -> Promise }; IndexedDB in a browser, none elsewhere
 let chainStore;
 export function setChainStore(store) { chainStore = store || null; stored.clear(); }
@@ -521,7 +523,19 @@ function shippedChain(key, opts) {
   }, { ...opts, silentMs: (opts && opts.timeoutMs) || 10000 }));
   return shippedReads.get(key);
 }
-async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, held: heldBase, heldFrom, back = DELTA_BACK_BLOCKS } = {}) {
+/**
+ * TWO ANSWERS THAT CONTRADICT EACH OTHER (kanban #7064), as weigh() below tells a fork from a split at the tip: neither is a part of the other, and one leaves
+ * the other deeper than TIP_SPLIT_BLOCKS. A node some blocks behind, or on the other side of a reorganisation of a few blocks, contradicts nobody.
+ */
+function contradict(a, b) {
+  const has = (x, h) => (x.set || (x.set = new Set(x.hashes))).has(h), last = (x, back) => x.hashes[Math.max(0, x.hashes.length - 1 - back)];
+  return !has(a, last(b, 0)) && !has(b, last(a, 0)) && !(has(a, last(b, TIP_SPLIT_BLOCKS)) && has(b, last(a, TIP_SPLIT_BLOCKS)));
+}
+/** A chain a source answered before, as a provider of it: asked again it says the same, at once (committee.js, the later turns; kanban #7064). */
+export function answeredProvider(headers, { tag }) {
+  return Object.assign(async (ask, { from } = {}) => (from === undefined ? headers : Object.assign(headers.slice(from), { fromHeight: from })), { tag, delta: true });
+}
+async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, held: heldBase, heldFrom, back = DELTA_BACK_BLOCKS, builtInSaid: saidBefore, builtInLeft } = {}) {
   // AN ANCHOR IS NOT OPTIONAL, and it may not come from the page.
   //
   // Agreement and mining together still only prove that a set of headers is a
@@ -573,6 +587,13 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
   against(base);
   const UNLINKED = {};   // a seat to be read whole
   // kanban #5373: `onProgress` goes to every read, so the wait runs from the last byte of whichever read is under way
+  // kanban #7064: on testnet4 and mainnet a chain counts only when a node this page already knows holds it. For a page's read alone (`builtInSaid`: committee.js,
+  // directory.js); any other list (a hosted game's seats, a tool's) is weighed by itself
+  const builtAt = providers.map((p) => !!(p && isBuiltIn(p.tag))), builtInSaid = saidBefore || new Map();
+  // the built-in nodes nobody asked yet in this read: while there are any, no kept node decides
+  const unasked = builtInLeft ?? [...builtInKeys].filter((k) => !providers.some((p) => p && knownKey(p.tag) === k)).length;
+  const guard = !localPage && !!saidBefore && anchors.some((a) => sameHash(a, TESTNET4_ANCHOR) || sameHash(a, BITCOIN_MAINNET_GENESIS)) && !anchors.some((a) => sameHash(a, REGTEST_GENESIS));
+  const knownAt = providers.map((p) => !!(p && known.has(knownKey(p.tag))));
   const read = async (p, signal, onProgress, at) => {
     if (!from || !p.delta) return { headers: await p(ask, { signal, onProgress }), delta: false };
     let got;
@@ -616,8 +637,27 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
     const ok = answers.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length));
     return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > providers.length; });
   };
-  let sure = false;
+  let sure = false, heardKnown = false;
+  const why = {};
+  const knownOk = () => answers.some((a) => a && a.ok && knownAt[a.at]);
+  // (kanban #7064) WHOSE ANSWER LETS THE WAIT FOR THE OTHER KNOWN ONES END: a built-in node's that holds the chain being taken (more of the answers
+  // stand with it than with any chain it contradicts); a kept node's only once EVERY built-in node was asked and has failed or run into its limit, and none
+  // has shown a header in this whole read (`builtInSaid`: the turns before) - what this page kept is no reason to stop waiting for what it was built with
+  const builtInFailed = () => builtAt.every((b, i) => !b || (!newest[i] && (!!why[i] || (answers[i] && answers[i] !== UNLINKED && !answers[i].ok))));
+  // every built-in node of this turn failed and others are left: nothing can be taken here, the next turn asks those (committee.js)
+  const lost = () => guard && !!saidBefore && unasked > 0 && !builtInSaid.size && builtAt.some(Boolean) && builtInFailed();
+  const confirmed = () => {
+    const sound = answers.filter((a) => a && a.ok), own = sound.filter((a) => builtAt[a.at]);
+    if (!own.length) return knownOk() && !unasked && !builtInSaid.size && builtInFailed();
+    const withIt = (a) => sound.filter((b) => !contradict(a, b)).length;
+    return own.some((a) => { const n = withIt(a); return sound.every((b) => !contradict(a, b) || withIt(b) < n); });
+  };
+  // until when a source is waited for; null: its whole time limit
+  const waitUntil = (isKnown) => (lost() ? 0 : guard && isKnown && !confirmed() ? null : cutAt);
   const agreedEnough = () => {
+    // (kanban #7064) once confirmed, the waits below may end the others; an answer that makes another chain the one being taken takes that back
+    if (lost()) { for (const f of [...waiting]) f(); return; }
+    if (guard && confirmed() !== heardKnown) { heardKnown = !heardKnown; for (const f of [...waiting]) f(); }
     if (!sure && common()) { sure = many = true; cut(Date.now() + HEADERS_GRACE_MS); }
     if (!staged || many) return;
     const sound = answers.filter((a) => a && a.ok).map((a) => ({ of: new Set(a.hashes), at: a.hashes[a.hashes.length - 1 - (a.hashes.length > TIP_SPLIT_BLOCKS + 1 ? TIP_SPLIT_BLOCKS : 0)] }));
@@ -650,7 +690,8 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
         };
         arm(timeoutMs);
         // enough others agree meanwhile (REST_MS)
-        rest = () => { if (cutAt !== null) { clearTimeout(resting); const t = setTimeout(() => { stop.abort(); no(new Error(NOT_WAITED)); }, Math.max(0, cutAt - Date.now())); if (t.unref) t.unref(); resting = t; } };
+        // a known node is not cut off while the chain is not confirmed (waitUntil, kanban #7064): it has the whole time limit
+        rest = () => { const until = waitUntil(knownAt[at]); clearTimeout(resting); if (until !== null) { const t = setTimeout(() => { stop.abort(); no(new Error(NOT_WAITED)); }, Math.max(0, until - Date.now())); if (t.unref) t.unref(); resting = t; } };
         waiting.add(rest); rest();
       });
       const onProgress = () => { moving = true; heard.add(at); arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
@@ -665,24 +706,27 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
   };
   if (!staged) await Promise.all(providers.map(async (p, i) => { answers[i] = await askOne(p, i); agreedEnough(); }));
   else {
-    const why = {}, good = () => answers.filter((a) => a && a !== UNLINKED && a.ok).length;
+    const good = () => answers.filter((a) => a && a !== UNLINKED && a.ok).length;
     for (let left = all; left.length;) {
       if (from) {
         // the others by their newest headers; while too few have answered and the page still wants the chain, the silent ones again
         const get = (list) => Promise.all(list.map(async (i) => { answers[i] = await askOne(providers[i], i); agreedEnough(); }));
         await get(left);
-        for (let no; (no = left.filter((i) => answers[i] !== UNLINKED && !answers[i].ok)).length && good() < least && Date.now() < wantedUntil;) {
+        for (let no; (no = left.filter((i) => answers[i] !== UNLINKED && !answers[i].ok)).length && good() < least && Date.now() < wantedUntil && !(saidBefore && unasked);) {
           await new Promise((r) => setTimeout(r, 1000)); await get(no);
         }
         left = left.filter((i) => answers[i] === UNLINKED);
         if (!left.length) break;
       }
-      const one = await wholeFromOne(providers, left, { ask, timeoutMs, why, needed: good() < least, cutAt: () => cutAt });
+      const one = await wholeFromOne(providers, left, { ask, timeoutMs, why, needed: good() < least, cutAt: () => waitUntil(left.some((i) => knownAt[i])) });
       if (!one) { for (const i of left) answers[i] = { at: i, ok: false, why: why[i] || `no answer in ${timeoutMs} ms` }; break; }
       answers[one.at] = judged(one.at, one.headers, false); agreedEnough(); left = left.filter((i) => i !== one.at);
       against(answers[one.at].ok ? one.headers : null);
     }
   }
+
+  // what the built-in nodes answered, for the later turns of this read (kanban #7064): their chain, or null: headers of theirs were seen, the chain was not
+  for (const [i, a] of answers.entries()) if (builtAt[i] && (a.ok || (newest[i] && !builtInSaid.has(providers[i].tag)))) builtInSaid.set(providers[i].tag, a.ok ? a.headers : null);
 
   // cut short with no more than half of them agreeing (FEW_REST_MS): as many left out on one other chain are no silence
   if (staged && !many && agree >= least) {
@@ -698,7 +742,7 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
     const said = bad.map((b) => `provider ${b.at}: ${b.why}`).join('; ');
     return {
       ok: false,
-      why: `only ${good.length} of ${providers.length} providers gave a chain, `
+      why: (guard && !knownOk() ? `${UNCONFIRMED}: ` : '') + `only ${good.length} of ${providers.length} providers gave a chain, `
         + `which is fewer than the ${least} it takes to weigh one against another`,
       refused: said,
     };
@@ -844,9 +888,31 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
       while (cut < stop && targetOf(best.headers[cut]) <= easiest) cut++;
     }
 
+    // A NODE THE PAGE KNOWS HOLDS IT (kanban #7064): who only a link names is no witness, however many. Behind or split at the tip a known node
+    // cuts the chain as far as it holds it (one block of lag passes, as above). Where known nodes fork deeper than a tip split, MORE known nodes
+    // must hold the taken chain than contradict it - one faulty known node stops nobody, one for and one against is refused.
+    // ONCE A BUILT-IN NODE HAS ANSWERED IN THIS READ, IN WHATEVER TURN, OR WHILE ONE IS LEFT UNASKED, ONLY THE BUILT-IN ONES COUNT HERE: a kept one can be the node of the stranger
+    // who wrote the link, and enough of them would outvote the built-in ones
+    if (guard) {
+      const counts = builtInSaid.size || unasked ? builtAt : knownAt;
+      const holds = good.filter((a) => counts[a.at] && !forked.some((f) => f.at === a.at)).map((a) => {
+        const i = a.hashes.findIndex((h) => !inBest.has(h));
+        return i < 0 ? bestAt.get(a.hashes[a.hashes.length - 1]) + 1 + TIP_LAG_BLOCKS : i > 0 ? bestAt.get(a.hashes[i - 1]) + 1 : 0;
+      }).sort((x, y) => y - x);
+      const against = forked.filter((f) => counts[f.at]);
+      // the chain goes only as far as one more known node holds it than contradict it
+      const held = holds[against.length] || 0;
+      if (!held) return { ok: false, why: against.length ? against[0].why : UNCONFIRMED };
+      cut = Math.min(cut, held);
+    }
+    // the few built-in nodes asked hold less than others showed: the ones left are asked too (committee.js), this turn takes no more than these hold.
+    // NOT the longer chain at their word: a header claims its own target, so a stranger adds blocks at the honest tip for nothing
+    const cutShort = guard && unasked > 0 && best.hashes.length - cut > TIP_LAG_BLOCKS;
+
     return { ok: true, result: {
       ok: true,
       ...(cut < best.hashes.length ? { split: best.hashes.length - cut } : {}),
+      ...(cutShort ? { short: true } : {}),
       headers: best.headers.slice(0, cut),
       anchor: best.anchor,
       work: best.work,
@@ -868,16 +934,50 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
  */
 export const HEADER_SOURCES_ASKED = 4;
 // one source per seat: the origin and the first path segment (join.js sourceKey) - the seats behind one public host differ by path
-const headerSourceKey = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return null; } };
+// (kanban #7064) however an address spells it: wss as https, the host with or without its closing dot
+export const headerSourceKey = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); const head = x.pathname.split('/').filter(Boolean)[0] || '', at = x.origin.replace(/\.(?=(:\d+)?$)/, ''); return head ? `${at}/${head}` : at; } catch { return null; } };
 /** kanban #4708: tunnel services whose names change at every restart - never a stable header source. */
 export const QUICK_TUNNEL = /(^|\.)(trycloudflare\.com|ngrok-free\.(app|dev)|ngrok\.(io|app|dev)|pinggy\.(net|link|online)|lhr\.life|loca\.lt|serveo\.net|localhost\.run)$/;
 const originKey = (u) => { try { return new URL(String(u).replace(/^wss?:/i, 'https:')).origin.toLowerCase(); } catch { return ''; } };
 let preferredSources = new Set();
 /** kanban #4708: the addresses a page verified a node key at - asked first for headers. Replaces the earlier list. */
 export function preferHeaderSources(list) { preferredSources = new Set((list || []).map((x) => originKey(typeof x === 'string' ? x : x && x.endpoint)).filter(Boolean)); return preferredSources.size; }
-export function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random, prefer = preferredSources } = {}) {
+/**
+ * THE NODES THIS PAGE KNOWS (kanban #7064): the hints it was built with, known from the start (no call needed: a hosted game, the item shop,
+ * the wallet page), and the nodes a page kept after a census a known node confirmed, added by setKnownSources - never a link's. Known is the
+ * source (origin and first path segment) of an https/wss address, however a link spells it. `local`: a local page (a devnet of its own),
+ * where the rule is off.
+ */
+export const UNCONFIRMED = 'no node this page knows confirmed the chain';
+export const KNOWN_SOURCES_ASKED = 2;
+const knownKey = (u) => { try { const x = new URL(String(u).replace(/^wss:/i, 'https:')); return x.protocol === 'https:' ? headerSourceKey(x.href) : null; } catch { return null; } };
+/** source key -> an address of it: the hints, and beside them the list a page hands in (it never replaces them). */
+function knownOf(list) {
+  const known = new Map();
+  for (const x of [...BOOTSTRAP_HINTS, ...(list || [])]) {
+    const url = String((typeof x === 'string' ? x : x && x.endpoint) || '').replace(/^wss:/i, 'https:'), k = knownKey(url);
+    if (k && !known.has(k)) known.set(k, url);
+  }
+  return known;
+}
+let known = knownOf([]), localPage = false;
+export function setKnownSources(list, { local = false } = {}) {
+  known = knownOf(list);
+  localPage = !!local;
+  return known.size;
+}
+export const isKnownSource = (u) => known.has(knownKey(u));
+// built in: the hints this page was built with, however an address spells them - never a kept or a link's node (kanban #7064)
+const builtInKeys = new Set(BOOTSTRAP_HINTS.map((h) => knownKey(h.endpoint)).filter(Boolean));
+export const isBuiltIn = (u) => builtInKeys.has(knownKey(u));
+/** The built-in nodes not in `asked` (source keys), as addresses; none where headerSources adds none (a local page, a list of plain http addresses). */
+export function builtInUnasked(urls, asked) {
+  if (localPage || ((urls || []).length && urls.every((u) => knownKey(u) === null))) return [];
+  return [...known].filter(([k]) => builtInKeys.has(k) && !asked.has(k)).map(([, u]) => u);
+}
+export function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random, prefer = preferredSources, withKnown = true } = {}) {
   const bySource = new Map();
-  for (const u of urls || []) { const k = headerSourceKey(u); if (k && !bySource.has(k)) bySource.set(k, u); }
+  for (const u of urls || []) { const k = headerSourceKey(u); if (k && !bySource.has(k)) bySource.set(k, withKnown && isBuiltIn(u) ? known.get(k) || u : u); }
   const all = [...bySource.values()];
   for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
   // A NODE AT A STABLE ADDRESS FIRST (kanban #4708, live 2026-12-12: the four drawn from 59 were all quick tunnels that no longer resolve -
@@ -896,5 +996,20 @@ export function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.ra
   const rank = (u) => (prefer.has(originKey(u)) ? 0 : privateish(u) ? 3 : quick(u) ? 2 : 1);
   const usable = all.filter((u) => rank(u) < 2);
   const ordered = usable.length >= 2 ? [0, 1].flatMap((r) => usable.filter((u) => rank(u) === r)) : [0, 1, 2, 3].flatMap((r) => all.filter((u) => rank(u) === r));
-  return ordered.slice(0, Math.max(2, n));
+  const picked = ordered.slice(0, Math.max(2, n));
+  // AT LEAST TWO BUILT-IN ONES ARE ALWAYS ASKED, WHATEVER THE LIST SAYS (kanban #7064); not for a devnet's list of plain http addresses. A kept node
+  // does not count: what this page kept came from a census, and a link naming two kept ones must not leave the built-in ones unasked
+  if (!withKnown || localPage || (all.length && all.every((u) => knownKey(u) === null))) return picked;
+  const has = new Set(picked.map(headerSourceKey));
+  const more = [...known].filter(([k]) => builtInKeys.has(k) && !has.has(k)).map(([, u]) => [random(), u]).sort((x, y) => x[0] - y[0]).map(([, u]) => u);
+  // a full draw gives up places from its end: a stranger's first, then a kept node's
+  const lastOf = (is) => { for (let i = picked.length - 1; i >= 0; i--) if (is(picked[i])) return i; return -1; };
+  for (let have = picked.filter(isBuiltIn).length; have < KNOWN_SOURCES_ASKED && more.length; have++) {
+    if (picked.length < n) { picked.push(more.shift()); continue; }
+    let i = lastOf((u) => !isKnownSource(u));
+    if (i < 0) i = lastOf((u) => !isBuiltIn(u));
+    if (i < 0) break;
+    picked[i] = more.shift();
+  }
+  return picked;
 }

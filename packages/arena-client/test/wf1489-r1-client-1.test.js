@@ -48,10 +48,13 @@ function wallet() {
 }
 const paidTo = (paid, xonlyHex) => paid.filter((o) => String(o.pk).toLowerCase().endsWith(xonlyHex)).reduce((t, o) => t + BigInt(o.msat), 0n);
 
+// each case takes a store of its own: an item kept in one is not paid a second time (kanban #7968)
+const emptyStore = () => { const kept = new Map(); return { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } }; };
+
 test('a seat that invents a round with its own made-up committee is paid nothing of the nodes\' half', async () => {
   const w = wallet();
   const r = await buyItem({ drawnOf: async () => ({ keys: new Set([...NODE_KEYS].map((k) => (typeof k === 'string' ? k : toHex(k)))) }), manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet: w, federationId: 'fe'.repeat(32),
-    player, bondedKeys: NODE_KEYS.map(toHex), seats: ['https://good', 'https://bad'], fetch: seats([fake]), verify, nowMs: () => NOW });
+    player, bondedKeys: NODE_KEYS.map(toHex), seats: ['https://good', 'https://bad'], fetch: seats([fake]), verify, nowMs: () => NOW, storage: emptyStore() });
   assert.equal(r.ok, true, r.why);
   const toSybils = SYBIL_KEYS.reduce((t, k) => t + paidTo(w.paid, k), 0n);
   assert.equal(toSybils, 0n, `${toSybils} msat of the buyer's payment went to ${SYBIL_KEYS.length} keys one seat made up`);
@@ -61,7 +64,7 @@ test('a seat that names a real round with another committee does not take the ho
   const w = wallet();
   const hijack = { roundId: toHex(ROUND), committee: [SYBIL_KEYS[0]], finals: [] };
   const r = await buyItem({ drawnOf: async () => ({ keys: new Set([...NODE_KEYS].map((k) => (typeof k === 'string' ? k : toHex(k)))) }), manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet: w, federationId: 'fe'.repeat(32),
-    player, bondedKeys: NODE_KEYS.map(toHex), seats: ['https://good', 'https://bad'], fetch: seats([hijack, fake]), verify, nowMs: () => NOW });
+    player, bondedKeys: NODE_KEYS.map(toHex), seats: ['https://good', 'https://bad'], fetch: seats([hijack, fake]), verify, nowMs: () => NOW, storage: emptyStore() });
   assert.equal(r.ok, true, r.why);
   for (const k of NODE_KEYS) assert.ok(paidTo(w.paid, toHex(k)) > 0n, `node ${toHex(k).slice(0, 16)} served the round and is paid nothing`);
 });

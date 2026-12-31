@@ -28,8 +28,10 @@ test('no deposit asked at the press when another federation of the player holds 
 // (kanban #3542, the swap's gate kept): its notes move to its successor by succession, and the player is told why
 test('the exchange source: the other federation with the most spendable sats, never a CRITICAL one; none when none holds enough', () => {
   const src = cut('      const spendable = (p) => ', 'const from = src.federation;');
-  const run = (parts, needMsat, statuses = {}, to = R) => new Function('window', 'needMsat', 'to', src.replace(/\n\s*const from = src\.federation;$/, '') + '; return src.federation;')(
-    { ARENA_WALLET_BALANCE: { parts }, ARENA_FED_LOADS: new Map(Object.entries(statuses).map(([f, status]) => [f, { status }])) }, needMsat, to);
+  // whether the page knows the nodes of a federation's guardians decides what it says of a CRITICAL one (kanban #8017)
+  const run = (parts, needMsat, statuses = {}, to = R, listed = true) => new Function('window', 'needMsat', 'to', 'ARENACLIENT', src.replace(/\n\s*const from = src\.federation;$/, '') + '; return src.federation;')(
+    { ARENA_WALLET_BALANCE: { parts }, ARENA_FED_LOADS: new Map(Object.entries(statuses).map(([f, status]) => [f, { status }])) }, needMsat, to,
+    { guardianNodesOf: () => (listed ? ['aa'.repeat(32)] : null) });
   const C = 'cd'.repeat(32);
   assert.equal(run([{ federation: R, sats: 0 }, { federation: S, sats: 200 }], 100000n, { [S]: 'unverified' }), S, '4dc88be7 today: unverified, it pays');
   assert.equal(run([{ federation: S, sats: 150 }, { federation: C, sats: 400 }], 100000n), C, 'the one holding the most');
@@ -41,7 +43,11 @@ test('the exchange source: the other federation with the most spendable sats, ne
   assert.equal(only.ok, false, 'a CRITICAL federation is never the source');
   assert.equal(only.critical, C);
   assert.match(only.why, /federation cdcdcdcd, which is CRITICAL/, 'the player is told why');
-  assert.match(only.why, /successor/);
+  assert.match(only.why, /they move to its successor federation by themselves/);
+  // without that list nothing moves them by itself, and the page does not say so
+  const unlisted = run([{ federation: C, sats: 400 }], 100000n, { [C]: 'CRITICAL' }, R, false);
+  assert.match(unlisted.why, /move them yourself in the wallet \(or withdraw them\)/);
+  assert.doesNotMatch(unlisted.why, /by themselves|successor/);
   // DRAINING and HALTED are not this gate's (DRAINING moves out by itself as well, but is still spendable while it drains)
   assert.equal(run([{ federation: C, sats: 400 }], 100000n, { [C]: 'DRAINING' }), C);
 });

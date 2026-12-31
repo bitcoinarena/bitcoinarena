@@ -23,13 +23,15 @@ import { BOND_TEMPLATE_V3, holdOutputKey, panelThreshold } from '../../arena-pro
 import { arbitrationCommitmentIn, holdSlashSpend } from '../../arena-protocol/src/arbitration-tx.js';
 import { CARRIER_PEG_IN_USES, carrierPegInId, fallbackCarriers } from '../../arena-protocol/src/census-key.js';
 import { decodeSlashPayoutTable, fraudProofHash, slashDistribution, slashPayoutTableId, TWO_RESULTS } from '../../arena-protocol/src/slash.js';
+import { isTaprootOutput } from '../../arena-protocol/src/chain.js';
+import { SLASH_START_FEE_MIN } from '../../arena-protocol/src/slash-start.js';
 import { carrierSlices, fallbackWitness, releaseWitness, signedHoldSpend, slashEscrowOutput, slashHoldSpend, startFeeRate } from '../../arena-protocol/src/slash-release.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { carrierMarginOf, carrierPayoutFeeOf } from '../../arena-protocol/src/slash-presig.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
-import { gatherCensusSignature } from './census-sign.js';
+import { gatherCensusSignature, signingGeneration } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
@@ -150,6 +152,16 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     const spent = typeof prevoutsOf === 'function' ? await Promise.resolve(prevoutsOf(start, height)).catch(() => null) : null;
     return Array.isArray(spent) && spent.length === tx.inputs.length && spent.slice(1).every((o) => o && typeof o.value === 'bigint' && o.script instanceof Uint8Array) ? spent.slice(1) : null;
   }
+  /**
+   * WHO FILED IT AND WHAT IT IS OWED: the fee the start really paid, never more than its coin (kanban #7215): what an output of the start gave back is not repaid again. Nobody is owed where that
+   * output would not relay (not P2TR, or under dust): a release or a fallback carrying it never would.
+   */
+  const filerOf = (tx, prevouts) => {
+    if (!prevouts || !prevouts[1]) return null;
+    const sum = (list) => list.reduce((n, x) => n + BigInt(x.value), 0n), paid = sum(prevouts) - sum(tx.outputs);
+    const script = prevouts[1].script, sats = paid < prevouts[1].value ? paid : prevouts[1].value;
+    return isTaprootOutput(script) && sats >= SLASH_START_FEE_MIN ? { script, sats } : null;
+  };
   /** A start can be built on when its proof and its fee inputs are read. */
   const whole = (info) => !!info && !!info.bytes && info.rate !== null;
   async function readStart(e) {
@@ -167,7 +179,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     if (!coins && !feeUnread.has(start)) { feeUnread.add(start); log(`[slash] start ${start.slice(0, 16)}: this seat cannot read what its fee input spent (no transaction index, and its Bitcoin node names no previous outputs of block ${e.hold.height}). It builds no table and no escrow spend for that start; the start counts for its round all the same`); }
     const prevouts = coins && [{ value: BigInt(e.bondSats), script: e.script }, ...coins];
     const info = { start, raw, tx, height: e.hold.height, holdScript: tx.outputs[0].script, proofId: said ? said.proofId : null, slashHeight: said ? said.slashHeight : null,
-      rate: prevouts ? startFeeRate({ startRaw: raw, prevouts }) : null, filer: prevouts && prevouts[1] ? { script: prevouts[1].script, sats: prevouts[1].value } : null, bytes: null, read: null };
+      rate: prevouts ? startFeeRate({ startRaw: raw, prevouts }) : null, filer: filerOf(tx, prevouts), bytes: null, read: null };
     if (before && before.bytes && before.start === start) Object.assign(info, { bytes: before.bytes, read: before.read });
     else if (info.proofId) {
       // WHO SIGNED THE START HAS JUDGED ITS PROOF: the census key's holders of that height are asked for it before every other seat
@@ -641,7 +653,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     // no key without a value: the filer signs the ask's own keys, and JSON drops an empty one
     const request = { kind: 'fallback', start: info.start, proof: toHex(info.bytes), tableId: toHex(b.tableId), ...(b.claims && { claims: b.claims }) };
     const own = heldKey(e.advert.censusKey) ? signer() : null;
-    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: e.advert.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, fetchFn });
+    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: e.advert.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), generation: await signingGeneration({ keyHex, generationAt, holdersOf, urlOf, me }), own, fetchFn });
     if (!got.ok) { if (b.claims && servedFileClaims) await servedFileClaims.learn(toHex(info.proofId), got.refused || []); return got; }
     const { raw, txid } = signedHoldSpend({ spend: b.spend, witness: fallbackWitness({ hold, signature: got.signature }) });
     let sent;
@@ -898,14 +910,14 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   let peers = [];                                 // the census' node keys at the last pass: whom an earlier table is asked of
   // WHAT A SLASH LEFT IN ESCROW (RULED 2026-11-03, kanban #1085): slash-escrow-run.js, on this run's reads
   // WHAT A SLASH WITH NO ROUND LEFT IN ESCROW pays the liquidation's claims (kanban #1093 part 2, ruling #1111): liquidation-escrow-run.js, on this run's reads
-  const liquidation = createLiquidationEscrow({ asker, secret, me, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
+  const liquidation = createLiquidationEscrow({ generationAt, asker, secret, me, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, reserveKeyOf, claimsOf, now, stepMs, log, confirmedOf, fallbackRank, getJson, marginMsat: carrierMarginMsat,
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, askPeers, payOn,
     generationAt, startedAtTip: () => heldNow(), lacksStart: startRows.lacksStart, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
-  const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx, spenderOf, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
+  const servedFile = createServedFilePayout({ generationAt, asker, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx, spenderOf, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, claims: servedFileClaims, now, log, chainTimeAt, relayFloor });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
   const unbuilt = new Set();                      // starts whose hold this seat could not rebuild, as said in its log

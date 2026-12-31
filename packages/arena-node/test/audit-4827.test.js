@@ -110,6 +110,7 @@ import { encodeBoundProof, boundProofId } from '../../arena-protocol/src/bound-s
 import { encodeTheftProof, theftProofId } from '../../arena-protocol/src/theft-slash.js';
 import { signSpentSet } from '../../arena-protocol/src/spent-set.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
+import { broadcastKeysHash } from '../src/broadcast-keys.js';
 
 test('kanban #6571: bound, theft, halt and abandonment proofs are kept only when signed and naming a bond output of the node', async () => {
   const F = new Uint8Array(32).fill(0x3b), INV = `fed:${toHex(F)}`;
@@ -127,6 +128,7 @@ test('kanban #6571: bound, theft, halt and abandonment proofs are kept only when
   const s = federationRecords({ round: { pubkey: ns[6].pubkey, identity: { secret: ns[6].secret }, db: { prepare: () => ({ all: () => [], get: () => ({ m: 0 }) }) } },
     roster: { censusFor: () => ({ ok: true, entries: cen }) }, newest: () => ({ rid: new Uint8Array(32).fill(9), contract: { censusHeight: 120, networkId: NETWORK_ID_REGTEST } }),
     inviteFor: () => null, networkId: NETWORK_ID_REGTEST, abandonBlocks: 10, keepProof: (id, b) => kept.set(id, b), proofOf: (id) => kept.get(id) || null, verifySessions: async () => verified,
+    guardianKeysOf: async (f) => (f === toHex(F) ? gs.map((n) => n.guardianKey) : null),   // the config's keys, held here (kanban #8028)
     censusAt: async () => cen, chainTip: async () => 900, bondsAt: async () => cen, store: { load: () => [{ federation: toHex(F), record: toHex(rec) }], save: () => {} } });
   await s.restore(inviteFederationId);
   const put = (take, idOf, b) => s[take](toHex(idOf(b)), b, inviteFederationId);
@@ -145,7 +147,10 @@ test('kanban #6571: bound, theft, halt and abandonment proofs are kept only when
   verified = { federationMatches: true, sessions: 1, verified: 0, unverified: [0] };
   assert.equal((await put('takeTheftProof', theftProofId, theft)).status, 409);
   assert.equal(kept.size, 1);
-  verified = { federationMatches: true, sessions: 1, verified: 1, unverified: [] };
+  verified = { federationMatches: true, sessions: 1, verified: 1, unverified: [], broadcastKeysHash: broadcastKeysHash(ns.slice(3).map((n) => n.guardianKey)) };
+  assert.equal((await put('takeTheftProof', theftProofId, theft)).status, 409, 'verified with other keys than the federation\'s');
+  assert.equal(kept.size, 1);
+  verified = { ...verified, broadcastKeysHash: broadcastKeysHash(gs.map((n) => n.guardianKey)) };
   assert.deepEqual(await put('takeTheftProof', theftProofId, theft), { ok: true, status: 201 });
   const halt = (over = {}) => encodeHaltAbandonedProof({ federationId: F, nodePubkey: gs[1].pubkey, txid: cen[1].txid, vout: 0, record: rec, observations: obs, ...over });
   for (const over of [{ vout: 7 }, { record: padded }, { observations: [...obs, nobodys] }]) assert.equal((await put('takeHaltAbandonedProof', haltAbandonedProofId, halt(over))).ok, false);

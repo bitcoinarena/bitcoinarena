@@ -15,7 +15,7 @@ import { pageCurve } from '../src/page-curve.js';
 import { contractFor } from '../../arena-node/test/window-fixture.js';
 import { CLAIM } from '../../arena-node/test/lock-fixture.js';
 import { roundId, entryId, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
-import { entryProofDigest } from '../../arena-protocol/src/entry-proof.js';
+import { entryProofDigest, pocketEntryDigest } from '../../arena-protocol/src/entry-proof.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 
@@ -92,6 +92,16 @@ test('#6779 two reloads: the first had handed the entry and its lock over, the s
   const x = await staked(), first = seats(); assert.equal((await again(x, first)).ok, true); const t0 = Date.now(); let net = seats(() => (Date.now() - t0 < 1500 ? down : null)); net.s.forEach((s) => { s.entries.set(x.kept.entryIdHex, 1); s.locks.set(x.kept.entryIdHex, {}); });
   assert.equal((await again(x, net)).ok, true); one(x, net); net = seats(() => down); assert.deepEqual(await again(x, net, 300), { ok: true, locked: false, unsure: true }, 'no seat reached until the margin: not said to be out, nor to be in');
 });
+test('#6779 two reloads: one seat took the entry before the second one and is silent now, the others say "no such entry": not said to be out', async () => {
+  const x = await staked(), open = () => new Promise(() => {}), first = seats((i) => (i ? open : null)), w = page({ store: x.store, fetcher: first.fetcher }); let tab = JSON.stringify(x.kept);
+  w.ARENA_HOSTER_KEEP = (o) => { tab = JSON.stringify(o); }; w.ARENA_ENTRY_AGAIN(JSON.parse(tab), 5, Date.now() + 6000); await sleep(300); assert.equal(first.holding(x.kept.entryIdHex), 1, 'one seat has the entry and its lock');
+  const net = seats((i) => (i ? refuses : down)), kept = JSON.parse(tab); assert.deepEqual(await page({ store: x.store, fetcher: net.fetcher }).ARENA_ENTRY_AGAIN(kept, 5, Date.now() + 6000), { ok: true, locked: false }); assert.ok(net.s[1].posts >= 1, 'and it is sent to the others again');
+});
+test('#6779 an answer after the last moment, or once the page is done with the bytes, writes the record no more', async () => {
+  for (const done of [false, true]) { const x = await staked(), net = seats(() => () => new Promise((go) => setTimeout(() => go(new Response('', { status: 201 })), 500))), w = page({ store: x.store, fetcher: net.fetcher }); let kept = 0;
+    w.ARENA_HOSTER_KEEP = () => { kept += 1; }; const r = w.ARENA_ENTRY_AGAIN(x.kept, 5, Date.now() + (done ? 900 : 300)); if (done) x.kept.posting = null; const now = Date.now;
+    try { await sleep(700); assert.equal(kept, 0); await r; } finally { Date.now = () => now() + 3600000; await sleep(1500); Date.now = now; } }   // the client offers the lock on for minutes: its time is up here, so the file ends
+});
 test('#6779 fourteen addresses, seven of them no seat of the round: they say nothing about the entry', async () => {
   const nodes = [...NODES, ...NODES.map((n) => n.replace('seat', 'other'))], none = () => new Response('no such round', { status: 404 }), run = async (silent, has) => { const x = await staked(); x.kept.nodes = nodes; const net = seats((i) => (i > 6 ? none : i < silent ? down : refuses), { nodes });
     if (has) net.s[6].entries.set(x.kept.entryIdHex, 1); return again(x, net, 300); };
@@ -109,7 +119,7 @@ test('#6889 the round\'s seats are counted by key: dead addresses of other nodes
   assert.equal((await run([others[0]], (k) => { k.seats = null; })).unsure, true, 'seats not known and an address silent'); assert.equal((await run([], (k) => { k.seats = null; })).ok, false, 'every address says no');
 });
 test('#6889 the seats kept with the entry: every address this page knows a key by', () => {
-  const store = shelf(), A = 'a1'.repeat(32), B = 'b2'.repeat(32); store.setItem('arena.nodes.testnet', JSON.stringify([{ node: A.toUpperCase(), endpoint: 'https://a.example/' }, 'https://plain.example']));
+  const store = shelf(), A = 'a1'.repeat(32), B = 'b2'.repeat(32); store.setItem('arena.nodes.testnet.2', JSON.stringify([{ node: A.toUpperCase(), endpoint: 'https://a.example/' }, 'https://plain.example']));
   const window = { ARENA_VIA_ALT: (u) => (u === 'https://net.example/a' ? 'https://a2.example' : u), ARENA_ANNOUNCED: 1 }, C = { toHex, checkedCensusFor: () => 'census', seatEndpointsOf: (c, [k], { announced }) => (k === A ? [announced ? 'https://a3.example' : 'https://net.example/a'] : []) };
   new Function('window', 'ARENACLIENT', 'vault', 'location', cut('    window.ARENA_ENTRY_SEATS = ', '    // THE SAME ENTRY AGAIN'))(window, C, () => store, { hostname: 'x' });
   assert.deepEqual(window.ARENA_ENTRY_SEATS({}, [[fromHex(A), B], null, []]), [[{ node: A, at: ['https://a.example', 'https://a3.example', 'https://net.example/a', 'https://a2.example'] }, { node: B, at: [] }]]);
@@ -137,7 +147,41 @@ test('#6779 bytes that are not the kept entry, or a lock another entry has: noth
   const x = await staked(), net = seats(); assert.equal((await again({ ...x, kept: { ...x.kept, entryIdHex: 'ab'.repeat(32) } }, net)).ok, false);
   PL.bindLockEntry(x.store, { ...x.who, entryId: b32(9) }); const other = await again(x, net); assert.equal(other.ok, false); assert.match(other.why, /one lock is one entry/); assert.equal((await again({ ...x, store: shelf() }, net)).ok, false); assert.equal(net.bodies, 0);
 });
-test('#6779 the page keeps the bytes before the post, for a paid entry only, and drops them when the post fails', () => {
+test('#6779 the page keeps the bytes before the post, for a paid entry only, and drops them when no seat can have the entry', () => {
   const go = PAGE.slice(PAGE.indexOf('window.ARENA_HOSTED_GO = async')), at = (s) => { const i = go.indexOf(s); assert.ok(i > 0, s); return i; };
-  assert.ok(at('if (paidEntry && client.stakeLock && clients.length) keep({ ...goingOf(entry), posting: ') < at('try { await client.join(entry); } catch')); assert.match(go, /catch \(e\) \{\n\s+if \(paidEntry\) keep\(null\);/);
+  assert.ok(at('if (paidEntry && client.stakeLock && clients.length) keep(posting = { ...goingOf(entry), order: framedOrder, draw: draw - 1, version: Number(round.protocolVersion), posting: ') < at('try { await client.join(entry); } catch'));
+  // dropped only when no seat can have it: every one refused, or nothing went out; a paid one is never made again: its lock is named in it once (kanban #7964, #7814)
+  assert.match(go, /\n\s+const gone = !!\(\(e && e\.nowhere\) \|\| !client\.entryOut\);\n\s+if \(paidEntry && \(anew \|\| gone\)\) keep\(null\);/);
+  assert.match(go, /\n\s+const anew = \(stale \|\| clock\) && !paidEntry;\n/);
+});
+/** Seats that take the entry only with its player's signature behind the session key's as they do for a ticket's entry. */
+const signedOnly = (net, frameKey) => ({ s: net.s, fetcher: async (u, o = {}) => {
+  if (new URL(u).pathname === '/entry' && o.method === 'POST') { const p = String(o.headers['x-arena-entry-proof']), body = new Uint8Array(o.body);
+    if (p.length !== 256 || !pageCurve.verify(fromHex(p.slice(128)), pocketEntryDigest(entryId(decodeEntryContract(body))), frameKey)) return new Response('error the entry carries no signature of its player', { status: 403 });
+    return net.fetcher(u, { ...o, headers: { ...o.headers, 'x-arena-entry-proof': p.slice(0, 128) } }); }
+  return net.fetcher(u, o); } });
+test('#7845 a run whose first post carried the player\'s signature carries it again after a reload, kept or made once more by the same wallet frame', async () => {
+  const secret = b32(0x77), key = pageCurve.pointX(secret), sigOf = (x) => toHex(pageCurve.signSchnorr(pocketEntryDigest(fromHex(x.kept.entryIdHex)), secret));
+  // kept with the entry: the frame is not asked, it may not be connected yet
+  const x = await staked(key), a = signedOnly(seats(), key); x.kept.playerSig = sigOf(x); assert.deepEqual(await again(x, a), { ok: true, locked: true });
+  // reloaded before the signature was kept: the frame is asked for the same bytes, with the order and the draw the entry was made with
+  const y = await staked(key), b = signedOnly(seats(), key), asked = []; y.kept.order = 2; y.kept.draw = 3;
+  const w = page({ store: y.store, fetcher: b.fetcher }); w.ARENA_POCKET_ENTRIES = { sign: async (...q) => { asked.push(q); return sigOf(y); } };
+  assert.equal((await w.ARENA_ENTRY_AGAIN(y.kept, 5, Date.now() + 6000)).ok, true); assert.equal(asked.length, 1);
+  assert.deepEqual([asked[0][0], asked[0][1], toHex(asked[0][2]), asked[0][3].choice, asked[0][3].keep], [RID, 2, y.kept.posting, 'run', { draw: 3 }]);
+  // the first post needed none (no ticket, a round of 42): posted as it was, without the frame
+  const n = await staked(key), d = seats(), u = page({ store: n.store, fetcher: d.fetcher }); n.kept.playerSig = ''; u.ARENA_POCKET_ENTRIES = { sign: async () => assert.fail('asked') };
+  assert.equal((await u.ARENA_ENTRY_AGAIN(n.kept, 5, Date.now() + 6000)).ok, true);
+  // the frame says no: nothing is posted, and its words are told; it never answers: not waited for past the margin
+  const z = await staked(key), c = signedOnly(seats(), key), v = page({ store: z.store, fetcher: c.fetcher }); v.ARENA_POCKET_ENTRIES = { sign: async () => { throw new Error('your wallet did not sign this entry'); } };
+  const no = await v.ARENA_ENTRY_AGAIN(z.kept, 5, Date.now() + 6000); assert.equal(no.ok, false); assert.match(no.why, /did not sign this entry/); assert.equal(c.s.reduce((n, s) => n + s.posts, 0), 0);
+  v.ARENA_POCKET_ENTRIES = { sign: () => new Promise(() => {}) }; const t0 = Date.now(); assert.equal((await v.ARENA_ENTRY_AGAIN(z.kept, 5, Date.now() + 500)).ok, false); assert.ok(Date.now() - t0 < 2000);
+});
+test('#7845 the page keeps the signature with the bytes, before the entry is out', async () => {
+  const src = cut('      const keepSigned = ', '      const makeKey = async'), kept = [];
+  const got = new Function('ARENACLIENT', 'kept', `let posting = null; ${src}; return { set: (p) => { posting = p; }, keepSigned };`)({ toHex, fromHex }, kept);
+  assert.equal(got.keepSigned('', (r) => kept.push(r)), null); assert.equal(kept.length, 0);
+  got.set({ entryIdHex: 'ab', posting: 'cd' }); assert.equal(got.keepSigned('', (r) => kept.push(r)), null); assert.equal(kept.pop().playerSig, '', 'none needed is kept too'); assert.equal(toHex(got.keepSigned('66'.repeat(64), (r) => kept.push(r))), '66'.repeat(64)); assert.deepEqual(kept, [{ entryIdHex: 'ab', posting: 'cd', playerSig: '66'.repeat(64) }]);
+  assert.match(PAGE, /keep\(posting = \{ \.\.\.goingOf\(entry\), order: \w+, draw: draw - 1, version: Number\(round\.protocolVersion\), posting: /);
+  assert.match(PAGE, /\.\.\.\(!window\.ARENA_POCKET_ENTRIES \|\| window\.ARENA_POCKET_ENTRIES\.unsigned\(roundIdHex, framedOrder, Number\(round\.protocolVersion\)\) \? \{ playerSig: '' \}/, 'a round of 42 without a ticket waits for no wallet after a reload');
 });

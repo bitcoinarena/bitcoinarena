@@ -36,5 +36,24 @@ test('the lobby paint waits 30 s while the player is in a run', () => {
   assert.match(html, /const LOBBY_IN_RUN_MS = 30000;/);
   assert.match(html, /const inRun = \(\) => !!\(window\.ARENA_JOIN && window\.ARENA_JOIN\.state === 'joined' && window\.ARENA_UNITY_LOBBY && window\.ARENA_UNITY_LOBBY\.showing === false\);/);
   // kanban #3335: an Orange Pill Run in play holds the paint as well (its check sits before the in-run one)
-  assert.match(html, /setInterval\(\(\) => \{ if \(painting \|\| !readsNow\(\)\) return; (if \(window\.ARENA_OPR_IN_PLAY && window\.ARENA_OPR_IN_PLAY\(\)\) return; )?if \(inRun\(\) && Date\.now\(\) - \(window\.ARENA_LOBBY_PAINTED_AT \|\| 0\) < LOBBY_IN_RUN_MS\) return;/);
+  assert.match(html, /setInterval\(\(\) => \{ if \(painting \|\| !readsNow\(\) \|\| openingGame\(\)\) return; (if \(window\.ARENA_OPR_IN_PLAY && window\.ARENA_OPR_IN_PLAY\(\)\) return; )?if \(inRun\(\) && Date\.now\(\) - \(window\.ARENA_LOBBY_PAINTED_AT \|\| 0\) < LOBBY_IN_RUN_MS\) return;/);
+});
+
+// kanban #7552: a hosted game that is opening has the line. The page's own loop and its own openingGame, cut out, on a clock of the test's
+test('#7552 the lobby starts no read while a hosted game opens: until the game is up, 15 s at the longest, and never while an order or a join goes', async () => {
+  const cut = (from, to) => { const i = html.indexOf(from); assert.ok(i > 0, from); return html.slice(i, html.indexOf(to, i) + to.length); };
+  const code = cut('const openingGame = () =>', "=== 'joining'); };") + '\n' + cut('const LOBBY_IN_RUN_MS', ';') + '\n' + cut('const inRun = () =>', ';\n') + '\n' + cut('setInterval(() => { if (painting || !readsNow()', '}, 1000);');
+  const run = async (set, seconds) => {
+    let now = 1e12, tick, paints = 0; const window = {}; set(window, now);
+    new Function('window', 'Date', 'setInterval', 'readsNow', 'paint', 'let painting = false;\n' + code)(window, { now: () => now }, (f) => { tick = f; }, () => true, async () => { paints++; });
+    for (let i = 0; i < seconds; i++) { now += 1000; tick(); await new Promise(setImmediate); }
+    return paints;
+  };
+  const opening = (w, now) => { w.ARENA_PLAY_FRAME_AT = { round: 'r', t0: now }; };
+  assert.equal(await run(() => {}, 10), 10, 'no game: every second');
+  assert.equal(await run(opening, 10), 0, 'opening');
+  assert.equal(await run(opening, 20), 6, 'from 15 s on as before');
+  assert.equal(await run((w, now) => { opening(w, now); w.ARENA_PLAY_FRAME_AT.loaded = true; }, 10), 10, 'the game is up');
+  assert.equal(await run((w, now) => { opening(w, now); w.ARENA_ORDER_BUSY_UNTIL = now + 60000; }, 10), 10, 'an order goes');
+  assert.equal(await run((w, now) => { opening(w, now); w.ARENA_JOIN = { state: 'joining' }; }, 10), 10, 'a join goes');
 });

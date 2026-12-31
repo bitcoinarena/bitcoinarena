@@ -181,7 +181,7 @@ test('a suspended entry is SUSPENDED one millisecond before its re-run window en
     const twoLater = resultFinality(at(w, s.win.ownFinalAfterMs), w.rid, s.eid);
     const released = new (w.holder.stakeSecrets.constructor)(at(w, edge), {}).mayRelease(w.rid, s.eid);
     const onRecord = new LockSettlement(at(w, edge, mine), {}).entriesOnRecord(w.rid, null);
-    const forfeit = await new Forfeit(at(w, edge, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid);
+    const forfeit = await new Forfeit(at(w, edge, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid);
     const proven = at(w, edge, { ...mine, provenTwoFirstMarks: () => true, noQuorum: () => null });
     const forfeited = resultFinality(proven, w.rid, s.eid);
     const provenRelease = new (w.holder.stakeSecrets.constructor)(proven, {}).mayRelease(w.rid, s.eid);
@@ -274,7 +274,7 @@ test('a second valid objection inside the re-run\'s own objection window makes t
     const edge = s.own - 1;
     const released = new (w.holder.stakeSecrets.constructor)(at(w, edge), {}).mayRelease(w.rid, s.eid);
     const onRecord = new LockSettlement(at(w, edge, { stakeSeen: (eid) => toHex(eid) === toHex(s.eid) }), {}).entriesOnRecord(w.rid, null);
-    const forfeit = await new Forfeit(at(w, edge, { stakeLock: () => ({ fields: {} }) }), {}).message(w.rid, s.eid);
+    const forfeit = await new Forfeit(at(w, edge, { stakeLock: () => ({ outpoint: 'aa:0', fields: {} }), lockClaim: () => new Uint8Array(64) }), {}).message(w.rid, s.eid);
     console.log('  FACTS:', JSON.stringify({ agreedAfterFiling: s.agreed - s.filed, secondAfterAgreed: filedSecond - s.agreed,
       inside: inside.state, closed: closed.state, threeLater: threeLater.state, released: released.ok,
       table: onRecord.ok ? onRecord.entries.map((e) => `${e.outcome}/${e.score}`) : onRecord.why }), '|', inside.why);

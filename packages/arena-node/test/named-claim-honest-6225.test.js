@@ -20,12 +20,15 @@ import { runOf } from '../../arena-protocol/src/rerun.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
 import { computePayoutTable, netStakeMsat } from '../../arena-protocol/src/payout.js';
-import { lockSettlement, lateLockSettlement } from '../../arena-protocol/src/lock-settlement.js';
-import { payoutRuleForRound } from '../../arena-protocol/src/manifest.js';
+import { lockSettlement, lateLockSettlement, attestedLockSettlement } from '../../arena-protocol/src/lock-settlement.js';
+import { claimPayees } from '../../arena-protocol/src/named-claim-payees.js';
+import { payoutRuleForRound, marketOfRound } from '../../arena-protocol/src/manifest.js';
 import { joinNamedClaimEvidence, namedClaimProofBody, NAMED_ROW_OFF_TABLE, NAMED_ROW_PAYEE } from '../../arena-protocol/src/named-claim-proof.js';
 import { encodeFraudProof, encodeSlashProof } from '../../arena-protocol/src/slash.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { marketRates } from '../src/order-batch.js';
+import { donationInFee } from '../../arena-protocol/src/fee.js';
 import { TEST_DONATION_SET_REGTEST } from '../../arena-protocol/src/test-donation-sets.js';
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { takesAnyFederation } from '../../arena-protocol/src/constants.js';
@@ -66,12 +69,14 @@ const WON = ['DELIVERED', 900], SECOND = ['DELIVERED', 500], LOST = ['FAILED', 0
  * A round of players with these results. `keys` their player keys where a test picks one; `sites` the website key an entry names; `gameSet` the game's own
  * donation set, null for a game this seat does not host. Answers the planner's settlements, and what the seats' filer and judge say of an accepted one.
  */
-function roundOf(outcomes, { keys = {}, sites = {}, gameSet = GAME_SET } = {}) {
+function roundOf(outcomes, { keys = {}, sites = {}, gameSet = GAME_SET, fields = {}, lockSeats = {}, signers = {} } = {}) {
   const E = outcomes.map((_, i) => ({
     roundId: RID, playerPubkey: keys[i] || xonly(0x61 + i), sessionPubkey: b32(0x0b), stakeCommitment: b32(0x0c), stakeMsat: 100000n, feeMsat: 10000n, donationMsat: 0n, joinTick: 0,
     worldSecret: b32(i + 1), vssSharesRef: new Uint8Array(32), stakePoint: point(0x11 + i), feePreimage: b32(0x21 + i), stakeLockOutpoint: { txid: b32(0x31 + i), outIdx: 0n },
-    feeLockOutpoint: { txid: b32(0x31 + i), outIdx: 1n }, claimKeyAttestationRef: new Uint8Array(32), ...(sites[i] ? { frontendPk: sites[i] } : {}),
+    feeLockOutpoint: { txid: b32(0x31 + i), outIdx: 1n }, claimKeyAttestationRef: new Uint8Array(32), ...(sites[i] ? { frontendPk: sites[i] } : {}), ...(fields[i] || {}),
   }));
+  const namedBy = new Map();   // a lock is its first entry's
+  E.forEach((e, i) => [e.stakeLockOutpoint, e.feeLockOutpoint].map(op).filter((k) => !namedBy.has(k)).forEach((k) => namedBy.set(k, (lockSeats[i] || committee).map(toHex))));
   const EID = E.map((e) => entryId(e));
   const all = E.map((_, i) => i);
   const rowsOf = (idx) => idx.map((i) => ({ entryId: EID[i], pubkey: E[i].playerPubkey, outcome: outcomes[i][0], score: outcomes[i][1], stakeMsat: 100000n, feeMsat: 10000n, donationMsat: 0n,
@@ -113,7 +118,7 @@ function roundOf(outcomes, { keys = {}, sites = {}, gameSet = GAME_SET } = {}) {
   const judgeWith = (over = {}) => createProofJudge({ committeeOf: () => ({ ok: true, committee }), coreOf: () => null, beaconOf: () => ({ ok: false }), replayRunOf: () => null,
     censusOf: () => ({ ok: true, entries: seats.map((x, i) => ({ pubkey: x.pubkey, txid: b32(0x90 + i), vout: i, advert: {} })) }), manifestOf: () => NEXTBLOCK_MANIFEST,
     clientOf: async () => ({ fees: async () => FEES }), claimRead, payeesOf: payeesFor, entriesOf: () => E,
-    bodyOf: async (_input, build) => ({ ok: true, bodyId: bodyHash(build.claims.map((c) => `${op(c.outpoint)}:${c.amountMsat}`), build.payouts.map((p) => [toHex(p.payoutPk), p.msat]), toHex(build.nonce)) }), ...over });
+    bodyOf: async (_input, build) => (new Set(build.claims.map((c) => namedBy.get(op(c.outpoint)).join())).size > 1 ? { ok: false, why: 'the locks name different claim keys or thresholds' } : { ok: true, bodyId: bodyHash(build.claims.map((c) => `${op(c.outpoint)}:${c.amountMsat}`), build.payouts.map((p) => [toHex(p.payoutPk), p.msat]), toHex(build.nonce)) }), ...over });
 
   /** The seats' own settlement of the entries `idx`: with `gifts` false no fee locks were minted; `unopened` the losers whose P nobody could open. */
   async function settle(idx = all, { fee = true, unopened = [] } = {}) {
@@ -131,7 +136,7 @@ function roundOf(outcomes, { keys = {}, sites = {}, gameSet = GAME_SET } = {}) {
     const outputs = change(plan.payouts.map((p) => ({ kind: 'outgoing', claim_pk: toHex(p.payoutPk), refund_pk: toHex(p.payoutPk), amount_msat: Number(p.msat) }))).map((o, i) => ({ ...o, out_idx: i }));
     const body_id = bodyHash(claims.map((c) => `${op(c.outpoint)}:${c.amountMsat}`), outputs.map((o) => [o.refund_pk, o.amount_msat, ...(o.claim_pk === o.refund_pk ? [] : [o.claim_pk])]), toHex(plan.nonce));
     return claims.map((c) => ({ session: 4, txid, outpoint: op(c.outpoint), kind: 'claim', signers: [0, 1, 2, 3, 4], named_keys: seats.slice(0, 5).map(xhex), one_signer_set: true, body_id, agg_key: AGG, outputs,
-      lock: { round_id: toHex(RID), amount_msat: Number(c.amountMsat), refund_pk: toHex(refundKeyOf(owner.get(op(c.outpoint)).playerPubkey)), payment_image: c.kind === 'fee' ? { hash: '00' } : { point: '02' } }, ...over }));
+      lock: { round_id: toHex(RID), claim_keys: namedBy.get(op(c.outpoint)), amount_msat: Number(c.amountMsat), refund_pk: toHex(refundKeyOf(owner.get(op(c.outpoint)).playerPubkey)), payment_image: c.kind === 'fee' ? { hash: '00' } : { point: '02' } }, ...over }));
   }
   /** One honest seat's timed pass over what the federation accepted, and every filed level-2 proof judged. */
   async function levelTwo(spends) {
@@ -147,11 +152,12 @@ function roundOf(outcomes, { keys = {}, sites = {}, gameSet = GAME_SET } = {}) {
       left: verdicts.map((v) => String((v.held || {}).leftMsat)), unread: report.level2.flatMap((x) => x.unread) };
   }
 
-  /** Every run FINAL: a signed result and five seats' FINAL signatures. */
-  const finalOf = (i) => {
-    const body = { roundId: RID, playerPubkey: E[i].playerPubkey, outcome: outcomes[i][0], score: outcomes[i][1], transcriptHash: b32(0x44 + i), simCoreHash: b32(1), nodePubkey: committee[0] };
+  /** Every run FINAL: a signed result and five FINAL signatures, each made once. */
+  const signed = new Map(), once = (key, make) => { if (!signed.has(key)) signed.set(key, make()); return signed.get(key); };
+  const finalOf = (i, [outcome, score] = outcomes[i], by = signers[i] || seats.slice(0, 5)) => {
+    const body = { roundId: RID, playerPubkey: E[i].playerPubkey, outcome, score, transcriptHash: b32(0x44 + i), simCoreHash: b32(1), nodePubkey: committee[0] };
     return { entry: E[i], signedResult: joinSignedResult(encodePlayerResult(body), schnorr.sign(resultId(body), seats[0].secret)),
-      finalSigs: seats.slice(0, 5).map((s) => signFinalSig({ roundId: RID, entryId: EID[i], runId: runOf(body), signerPubkey: s.pubkey, signedAtMs: finalAfterMs + 1n }, (d) => schnorr.sign(d, s.secret))) };
+      finalSigs: by.map((s) => once(`${i}:${outcome}:${score}:${xhex(s)}`, () => signFinalSig({ roundId: RID, entryId: EID[i], runId: runOf(body), signerPubkey: s.pubkey, signedAtMs: finalAfterMs + 1n }, (d) => schnorr.sign(d, s.secret)))) };
   };
   /** A table over the entries `idx`, made from `plan`, whose payouts `lines` may change: whoever files it, nobody signed it. */
   function tableOf(plan, idx, lines = (p) => p) {
@@ -160,12 +166,12 @@ function roundOf(outcomes, { keys = {}, sites = {}, gameSet = GAME_SET } = {}) {
     return { roundId: RID, claimPk: new Uint8Array(33), nonce: built.nonce, claims: built.claims, payouts: lines(built.payouts),
       rows: f.activated.map((e, k) => ({ entryId: e.entryId, pubkey: e.pubkey, amountMsat: f.table[k].amountMsat, outcome: e.outcome, score: e.score })) };
   }
-  /** The judge's word on a row (a) proof against seat 2 that shows `table` over the entries `idx`, the federation having accepted `spends`. */
-  async function levelOne(table, idx, spends, { txid = SETTLEMENT_TX, ...over } = {}) {
+  /** The judge's word on a row (a) proof against seat 2 that shows `table` over the entries `idx`, the federation having accepted `spends`; `moreFinals` [entry, result, signers] beside their own. */
+  async function levelOne(table, idx, spends, { txid = SETTLEMENT_TX, moreFinals = [], ...over } = {}) {
     spendsNow = spends;
     const proof = namedClaimProofBody({ row: NAMED_ROW_OFF_TABLE, roundId: RID, accused: committee[1], spendTxid: txid, tableId: settlementTableId(table), advert: adverts.get(xhex(seats[1])) });
     const record = joinNamedClaimEvidence(encodeSlashProof(proof), { row: NAMED_ROW_OFF_TABLE, config: Uint8Array.from([9]), firstSession: 3, sessions: [Uint8Array.from([1]), Uint8Array.from([2])],
-      table: encodeSettlementTable(table), entries: idx.map((i) => E[i]), preimages: idx.map((i) => ({ entryId: EID[i], preimage: b32(0x11 + i) })), finals: idx.map(finalOf) });
+      table: encodeSettlementTable(table), entries: idx.map((i) => E[i]), preimages: idx.map((i) => ({ entryId: EID[i], preimage: b32(0x11 + i) })), finals: [...idx.map((i) => finalOf(i)), ...moreFinals.map((x) => finalOf(...x))] });
     return judgeWith(over)(encodeFraudProof({ evidence: record, contract: encodeRoundContract(contract) }));
   }
   const late = async (i, main) => {
@@ -228,6 +234,151 @@ test('#6641 a walk-away nobody wins over, with fee locks: the donation sets get 
     const plan = await r.settle();
     assert.ok(plan.remainder && plan.feeClaims.length === outcomes.length, 'one transaction claims the walk-away\'s stake and every fee lock');
     assert.deepEqual(await r.levelTwo(r.accepted(plan)), HONEST);
+  }
+});
+
+// AN ATTESTED MARKET THAT IS NO TWO-OUTCOME BOOK (kanban #6641 F1): no book's ledger names its rates or its game's keys, and giftsFor answers no gifts for it
+async function threeWay({ hosts = true, manifestHosted = true, sides = ['home', 'draw', 'away'], sites = {}, audited = false } = {}) {
+  const gameId = b32(0x77), c = { ...contract, gameId, marketKind: 'pool', configHash: b32(0), simCoreHash: b32(0) }, rid = roundIdOf(c);
+  const manifest = { gameName: 'three-way', resultType: 2, outcomes: sides, marketTerms: { nodeFeeBps: 50, donationBps: 50 } };
+  const E = [0, 1, 2].map((i) => ({ entryId: toHex(b32(0x81 + i)), pubkey: xonly(0x61 + i), stakeMsat: 1000000n, feeMsat: 10000n, donationMsat: 0n, feePreimage: b32(0x21 + i), ...(sites[i] ? { frontendPk: sites[i] } : {}) }));
+  const by = (f) => new Map(E.map((e, i) => [toHex(e.pubkey), f(e, i)]));
+  const out = (i, o) => ({ txid: b32(0x31 + i), outIdx: o });
+  const locks = by((e, i) => ({ outpoint: out(i, 0n), amountMsat: netStakeMsat(e), refundPk: refundKeyOf(e.pubkey) }));
+  const feeLocks = by((e, i) => ({ outpoint: out(i, 1n), amountMsat: e.feeMsat, preimage: e.feePreimage }));
+  const signerNodes = { gameVerify: committee, settlement: committee, ...(audited ? { auditReserveKey: RESERVE_KEY } : {}) };
+  const plan = attestedLockSettlement({ roundId: rid, table: { rows: E.map((e, i) => ({ entryId: e.entryId, won: i === 0, netMsat: netStakeMsat(e), payoutMsat: i === 0 ? 3n * netStakeMsat(e) : 0n })) }, entries: E, locks, feeLocks, fees: FEES,
+    signerNodes, contract: c, feeBps: 50, donation: { recipients: { network: NETWORK_SET, game: GAME_SET } } });
+  assert.equal(plan.ok, true, plan.why);
+  const round = { plugins: new Map([[toHex(gameId), { gameId, manifest }]]), entriesOf: () => E.map((entry) => ({ entryId: fromHex(entry.entryId), entry })), ...unwritten };
+  const settlements = new LockSettlement(round, { curve, donationTargetFor: () => ({ ok: true, target: { network: NETWORK_SET, game: GAME_SET } }), reserveKeyFor: async () => RESERVE_KEY });
+  assert.deepEqual(await settlements.giftsFor(c), { ok: true, gifts: null }, 'the settlement reads no gifts for a market');
+  const src = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8');
+  const from = src.indexOf('const namedPayeesFor = async (contract, rid) => {'), to = src.indexOf('settlements.payeesFor = namedPayeesFor;');
+  const scope = {
+    settlements: { signerNodesFor: () => signerNodes, portForFederation: async () => ({ fees: async () => FEES }), giftsFor: (x) => settlements.giftsFor(x), feesFor: null },
+    auditSetFor: () => ({ eligible: new Map() }), fedRecords: null, FEDERATION_CLOCKS, chain: 'regtest', refundKeyOf, toHex, fromHex,
+    donationSetFor: () => ({ ok: true, set: { recipients: NETWORK_SET } }), takesAnyFederation, round, reserveKeyFor: async () => RESERVE_KEY, payeeReserveKeysAt,
+    reserveEpochAtRound: () => 'e1', reserveEpochOf: () => 'e1', reserveKeys_: { keyOfEpoch: () => null }, orderBook: { ledger: () => ({ ok: false, why: 'the order book trades a two-outcome market (Up / Down)' }) },
+    hosted: new Map(hosts ? [[toHex(gameId), { donationSet: GAME_SET, ...(manifestHosted ? { manifest } : {}) }]] : []),
+    marketRates, donationInFee, marketOfRound, feesFor: () => null,
+  };
+  const payees = await new Function(...Object.keys(scope), `${src.slice(from, to)}\nreturn namedPayeesFor;`)(...Object.values(scope))(c, rid);
+  const outputs = plan.payouts.map((p, i) => ({ kind: 'outgoing', claim_pk: toHex(p.payoutPk), refund_pk: toHex(p.payoutPk), amount_msat: Number(p.msat), out_idx: i }));
+  const spends = plan.claims.map((x) => ({ outputs, agg_key: AGG, lock: { amount_msat: Number(x.amountMsat), refund_pk: toHex(refundKeyOf(x.pubkey || E[0].pubkey)), payment_image: x.kind === 'fee' ? { hash: '00' } : { point: '02' } } }));
+  const entryKeys = new Set(E.map((e) => toHex(refundKeyOf(e.pubkey))));
+  const keys = Object.keys(sites).length ? { players: entryKeys, sites: new Set(Object.values(sites).map((k) => toHex(k))) } : entryKeys;
+  const feesHeld = plan.claims.filter((x) => x.kind === 'fee').reduce((s, x) => s + Number(x.amountMsat), 0);
+  return { payees, plan, outputs, feesHeld, said: (change = (o) => o) => claimPayees({ spends: spends.map((s) => ({ ...s, outputs: change(s.outputs) })), entryKeys: keys, payees }) };
+}
+
+test('#6641 an honest settlement of a three-outcome market, its donation share paid from the fee locks, is not an off-table claim', async () => {
+  const r = await threeWay();
+  assert.ok(r.outputs.some((o) => o.refund_pk === toHex(GAME_SET[0].recipientPk)), 'the settlement pays the game\'s own key');
+  assert.deepEqual(r.said(), { false: false, unread: [] }, r.said().why);
+  // a stranger paid the game's share stays false
+  const bad = r.said((o) => o.map((x) => (x.refund_pk === toHex(GAME_SET[0].recipientPk) ? { ...x, claim_pk: toHex(STRANGER), refund_pk: toHex(STRANGER) } : x)));
+  assert.equal(bad.false, true);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to the market\'s donation keys', async () => {
+  const r = await threeWay();
+  const dev = GAME_SET[0].recipientPk, winner = toHex(refundKeyOf(xonly(0x61)));
+  // under half of the pot, taken from the winner: the donation of a pool market is its fee locks' alone
+  const taken = 900000;
+  assert.ok(r.outputs.some((o) => o.refund_pk === winner && o.amount_msat > taken));
+  const said = r.said((o) => [...o.map((x) => (x.refund_pk === winner ? { ...x, amount_msat: x.amount_msat - taken } : x)), { kind: 'outgoing', ...to(dev), amount_msat: taken, out_idx: o.length }]);
+  assert.equal(said.false, true, 'the losers\' stakes left the round as donation');
+});
+
+test('#6641 a three-outcome market nobody won has no walk-away remainder: a seat paid the losers\' stakes is off the table', async () => {
+  const r = await threeWay();
+  const winner = toHex(refundKeyOf(xonly(0x61))), seat = refundKeyOf(committee[2]);
+  assert.ok(r.payees.nodeKeys.has(toHex(seat)));
+  // no player is paid, and under 75 % of the pot goes to a seat: a game round's walk-away would give the seats that, a pool market never
+  assert.ok(r.outputs.some((o) => o.refund_pk === winner && o.amount_msat > 1400000));
+  const said = r.said((o) => o.map((x) => (x.refund_pk === winner ? { ...x, amount_msat: 1400000, ...to(seat) } : x)));
+  assert.equal(said.false, true, 'the losers\' stakes left the round in the node row');
+  assert.match(said.why, /node row/);
+});
+
+// ALL THAT IS NOT THE WINNERS' FITS IN THE FEE LOCKS (#6641): `moved` takes msat off the winner's line and pays it to each [key, msat] of `to_`
+const WINNER = () => toHex(refundKeyOf(xonly(0x61)));
+const moved = (to_) => (o) => [...o.map((x) => (x.refund_pk === WINNER() ? { ...x, amount_msat: x.amount_msat - to_.reduce((s, [, m]) => s + m, 0) } : x)),
+  ...to_.map(([key, m], i) => ({ kind: 'outgoing', ...to(key), amount_msat: m, out_idx: o.length + i }))];
+const paid = (r, key) => r.outputs.filter(paidTo(key)).reduce((s, o) => s + o.amount_msat, 0);
+const WEBSITE = point(0x55);
+const EXCESS = /more than the fee locks/;
+
+test('#6641 a three-outcome market\'s node row and donation together stay within its fee locks, not each within them', async () => {
+  const r = await threeWay();
+  const seat = refundKeyOf(committee[2]), dev = GAME_SET[0].recipientPk;
+  const nodes = r.outputs.filter((o) => r.payees.nodeKeys.has(o.refund_pk)).reduce((s, o) => s + o.amount_msat, 0);
+  const donated = paid(r, NETWORK_SET[0].recipientPk) + paid(r, dev);
+  const said = r.said(moved([[seat, r.feesHeld - nodes], [dev, r.feesHeld - donated]]));
+  assert.equal(said.false, true, 'the node row and the donation each hold the whole fee: the losers\' stakes paid one of them');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to a website of one entry', async () => {
+  const r = await threeWay({ sites: { 1: WEBSITE } });
+  assert.ok(paid(r, WEBSITE) > 0, 'the settlement pays the website');
+  const said = r.said(moved([[WEBSITE, 900000]]));
+  assert.equal(said.false, true, 'the losers\' stakes left the round as a website\'s share');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to the reserves', async () => {
+  const r = await threeWay();
+  assert.ok(r.payees.reserveKeys.has(toHex(RESERVE_KEY)));
+  const said = r.said(moved([[RESERVE_KEY, 900000]]));
+  assert.equal(said.false, true, 'the losers\' stakes left the round to the reserves');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who pay the losers\' stakes to the signer set\'s own key', async () => {
+  const r = await threeWay();
+  const own = fromHex(`02${AGG}`);
+  const said = r.said(moved([[own, 900000]]));
+  assert.equal(said.false, true, 'the losers\' stakes stayed with the signer set');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 the signers of a three-outcome market stay guilty who send the losers\' stakes away with the signer set\'s key only as the way back', async () => {
+  const r = await threeWay();
+  const said = r.said((o) => moved([[STRANGER, 900000]])(o).map((x) => (x.refund_pk === toHex(STRANGER) ? { ...x, refund_pk: `02${AGG}` } : x)));
+  assert.equal(said.false, true, 'the losers\' stakes left the round as a send');
+  assert.match(said.why, EXCESS);
+});
+
+test('#6641 an honest three-outcome settlement with a website and the reserves\' part keeps all but the winner\'s within its fee locks', async () => {
+  const r = await threeWay({ sites: { 0: WEBSITE, 1: WEBSITE }, audited: true });
+  assert.ok(paid(r, WINNER()) > 0 && paid(r, WEBSITE) > 0 && paid(r, RESERVE_KEY) > 0, 'a winner, a website and the reserves are paid');
+  assert.equal(r.outputs.filter((o) => o.refund_pk.slice(2) === AGG).length, 0);
+  assert.ok(r.outputs.filter((o) => o.refund_pk !== WINNER()).reduce((s, o) => s + o.amount_msat, 0) <= r.feesHeld);
+  assert.deepEqual(r.said(), { false: false, unread: [] }, r.said().why);
+});
+
+test('#6641 with the reserve key unread, a three-outcome market\'s stakes paid to a website or left with the signer set are unread, never clean', async () => {
+  for (const to of [WEBSITE, fromHex(`02${AGG}`)]) {
+    const r = await threeWay({ sites: { 1: WEBSITE } });
+    r.payees.reserveKeys = null;
+    const said = r.said(moved([[to, 900000]]));
+    assert.equal(said.false, false, said.why);
+    assert.match(said.unread.join(' '), /cannot be judged/);
+  }
+});
+
+test('#6641 only a market of three or more outcomes is read as a pool here: two may be a book whose ledger this seat does not read', async () => {
+  assert.equal((await threeWay()).payees.market.pool, true);
+  assert.equal((await threeWay({ sides: ['up', 'down'] })).payees.market.pool, false);
+});
+
+test('#6641 a seat that cannot read a market\'s game keys or rates leaves them unread, and calls nothing false', async () => {
+  for (const how of [{ hosts: false }, { manifestHosted: false }]) {
+    const r = await threeWay(how);
+    assert.equal(r.payees.gameDonationKeys, null, JSON.stringify(how));
+    assert.equal(r.said().false, false, r.said().why);
   }
 });
 
@@ -375,4 +526,102 @@ test('#6225 the signers stay guilty who take a lost stake nobody won, or a late 
   const both = [...r.accepted(main), ...r.accepted(after, { txid: LATE_TX, change: (o) => o.map((x) => (paidTo(r.refund(0))(x) ? { ...x, ...to(STRANGER) } : x)) })];
   const late = await r.levelOne(whole, r.all, both, { txid: LATE_TX });
   assert.equal(late.verdict, true, late.why);
+});
+
+const people = (from, n) => Array.from({ length: n }, (_, i) => { const secret = b32(from + i); return { secret, pubkey: schnorr.getPublicKey(secret) }; }), keysOf = (list) => list.map((x) => x.pubkey);
+const spares = people(0x48, 2), outsiders = people(0x55, 7), drawn = [...committee, ...keysOf(spares)];   // two drawn who never sat, and seven keys of one stranger
+const byNine = { committeeOf: () => ({ ok: true, committee: drawn }) };
+const steal = (r) => ({ claim: (c) => [...c, { outpoint: r.E[0].stakeLockOutpoint, amountMsat: 90000n, kind: 'stake' }] });   // a winner's stake
+const divert = (r) => ({ change: (o) => o.map((x) => (paidTo(r.refund(0))(x) ? { ...x, ...to(STRANGER) } : x)) });          // a winner's pay
+const naming = (keys) => (s) => ({ ...s, lock: { ...s.lock, claim_keys: keys.map(toHex) } });
+/** The verdicts of the judge, and of one that counts every node drawn: as before #7761, and as this one does over locks that name them all. */
+const twoJudges = async (r, table, idx, spends, moreFinals = []) => [await r.levelOne(table, idx, spends, { ...byNine, moreFinals }), await r.levelOne(table, idx, spends.map(naming(drawn)), { ...byNine, moreFinals })];
+
+test('#7761 guilty only by the FINALs of all drawn and by those of the seats that the claim\'s own locks name: no attacker convicts an honest seat, and the five stay guilty', async () => {
+  const FIVE = [...committee.slice(1, 6), ...keysOf(spares)], mixed = [...seats.slice(0, 3), ...spares];
+  const onlyStake = (r) => ({ claim: () => [{ outpoint: r.E[0].stakeLockOutpoint, amountMsat: 90000n, kind: 'stake' }] });
+  const beside = (claim_keys, over = {}) => (spends) => { const x = { ...spends[0], outpoint: `${'ee'.repeat(32)}:0`, lock: { ...spends[0].lock, claim_keys: claim_keys.map(toHex), ...over } }; return [x, ...spends]; };
+  const own2 = { lockSeats: { 2: FIVE } }, short = [0, 1, 3], otherRound = { round_id: 'ab'.repeat(32) };
+  const every = { signers: Object.fromEntries([0, 1, 2, 3, 4].map((i) => [i, mixed])) };
+  // entry 4 is the stranger's, signed FINAL by the stranger's own keys; `fee(i)` a player's fee lock named as its own
+  const stranger = (fields = {}, lockSeats = outsiders) => ({ fields: { 4: fields }, lockSeats: { 4: keysOf(lockSeats) }, signers: { 4: outsiders.slice(0, 5) } });
+  const lockOfPlayer = (i, outIdx) => ({ txid: b32(0x31 + i), outIdx }), fee = (i) => ({ feeLockOutpoint: lockOfPlayer(i, 1n), feePreimage: b32(0x21 + i) });
+  const real = [0, 1, 2, 3], all5 = [...real, 4], forged = { lockSeats: Object.fromEntries(real.map((i) => [i, [committee[1], ...keysOf(outsiders).slice(1)]])), signers: Object.fromEntries(real.map((i) => [i, outsiders.slice(1, 6)])) };
+  // three who sat, two who never did and the guardians, whose locks name the three, the accused and strangers
+  const three = [0, 2, 3].map((i) => seats[i]), joined = { lockSeats: Object.fromEntries(real.map((i) => [i, keysOf([seats[1], ...three, ...outsiders.slice(0, 3)])])), signers: Object.fromEntries(real.map((i) => [i, [...three, ...spares, ...outsiders.slice(0, 2)]])) };
+  for (const [name, verdict, { more = [], opts, how = () => ({}), settled = real, shown = settled, also = (x) => x }] of [
+    ['five who sat steal a winner\'s stake', true, { how: steal }],
+    ['five who sat pay a winner\'s money to a stranger', true, { how: divert }],
+    ['the round\'s own settlement', false, {}],
+    ['five with an entry of their own, whose lock names two who never sat, steal', false, { opts: own2, how: steal }],   // no honest seat lets that entry into its table
+    ['five with an entry of their own pay a stranger', false, { opts: own2, how: divert }],
+    ['five with an entry of their own steal, that entry not in the table', true, { opts: own2, how: steal, shown: short }],
+    ['five with an entry of their own pay a stranger, that entry not in the table', undefined, { opts: own2, how: divert, shown: short }],
+    ['five hold back the FINALs of an entry and pay a stranger', undefined, { how: divert, shown: short }],
+    ['an honest settlement in a round with such an entry', false, { opts: own2 }],
+    ['five spend a lock beside the table that names others, and steal', true, { how: steal, also: beside(FIVE) }],
+    ['five spend a lock beside the table that names others, and steal, and one lock of the claim is not read (#6641)', undefined, { how: steal, also: (x) => [...beside(FIVE)(x), { ...x[0], outpoint: `${'0e'.repeat(32)}:0`, lock: null, named_keys: null }] }],
+    ['five spend a lock beside the table that names others, and pay a stranger', undefined, { how: divert, also: beside(FIVE) }],
+    ['five spend a lock beside the table that names the seats, and pay a stranger', undefined, { how: divert, also: beside(committee) }],
+    ['five spend a lock of another round too, and steal', true, { how: steal, also: beside(FIVE, otherRound) }],
+    ['five spend a lock of another round too, and pay a stranger', true, { how: divert, also: beside(FIVE, otherRound) }],
+    ['an honest settlement and a lock of another round in one claim', false, { also: beside(committee, otherRound) }],
+    ['five take only a lock that the table does not claim', false, { how: onlyStake }],   // read by whom it pays (level 2)
+    ['three who sat and two who never did sign other FINALs: the accused is honest', false, { opts: every, how: steal }],
+    ['three who sat and two who never did, and an entry whose lock names the two', false, { opts: { ...every, lockSeats: { 2: [...committee.slice(0, 3), ...FIVE.slice(1, 3), ...keysOf(spares)] } }, how: steal }],
+    ['the guardians write the claim and locks that name the accused and six keys of their own, which sign the FINALs', false, { opts: forged, how: divert }],
+    ['three who sat, two who never did and the guardians, whose locks name the three and strangers: neither count may borrow from the other', false, { opts: joined, how: divert }],
+    ['a stranger\'s winner on locks of its own, beside the round\'s entries', false, { more: [WON], opts: stranger(), shown: all5 }],
+    ['a stranger\'s winner alone, with a player\'s fee lock', false, { more: [WON], opts: stranger(fee(0)), shown: [4] }],
+    ['a stranger\'s winner with a player\'s fee lock, beside the others', false, { more: [WON], opts: stranger(fee(0)), shown: [1, 2, 3, 4] }],
+    ['a stranger\'s winner on a lock that names the seats, with a player\'s fee lock', false, { more: [WON], opts: stranger(fee(0), seats), shown: [1, 2, 3, 4] }],
+    ['a stranger\'s walk-away with a player\'s stake lock', false, { more: [WALKED], opts: stranger({ stakeLockOutpoint: lockOfPlayer(0, 0n), stakePoint: point(0x11) }), shown: [4] }],
+    ['a stranger\'s loser with a player\'s fee lock, beside the winners', false, { more: [LOST], opts: stranger(fee(3)), shown: [0, 1, 2, 4] }],
+  ]) {
+    const r = roundOf([...PLAYED, ...more], opts), spends = also(r.accepted(await r.settle(settled), how(r)));
+    const [said, before] = await twoJudges(r, r.tableOf(await r.settle(shown), shown), shown, spends);
+    assert.equal(said.verdict, verdict, `${name}: ${said.why}`);
+    assert.ok(said.verdict !== true || before.verdict === true, `${name}: guilty only since the locks are asked`);
+  }
+});
+
+test('#7761 a FINAL that speaks for the accused is not left out: three who sat and two who never did signed it, and nobody is guilty by it either', async () => {
+  const r = roundOf([WON, LOST, WON, LOST]), shown = [0, 1, 3], mixed = [...seats.slice(0, 3), ...spares], short = await r.settle(shown, { fee: false }), whole = await r.settle(r.all, { fee: false });
+  const told = await twoJudges(r, r.tableOf(await r.settle(shown), shown), shown, r.accepted(await r.settle(shown), divert(r)), [[0, LOST, mixed]]);
+  assert.deepEqual(told.map((x) => x.verdict), [false, false], `a second FINAL of one entry: ${told[0].why}`);
+  const paid = await twoJudges(r, r.tableOf(short, shown), shown, r.accepted(whole), [[2, WON, mixed]]);
+  assert.deepEqual(paid.map((x) => x.verdict), [false, false], `one more winner, whom the claim pays: ${paid[0].why}`);
+});
+
+test('#7761 whoever this judge finds guilty, one that counts every node drawn finds guilty too: any mixture of locks and FINALs', async () => {
+  let seed = 7761;
+  const below = (n) => { seed = (Math.imul(seed, 1103515245) + 12345) >>> 0; return (seed >>> 8) % n; };
+  const some = (list, n) => { const from = [...list], out = []; while (out.length < n && from.length) out.push(...from.splice(below(from.length), 1)); return out; };
+  const sat = seats, everybody = [...sat, ...spares, ...outsiders], signers = {}, r = roundOf([WON, LOST, WON, LOST], { signers }), shown = [0, 1, 3];
+  const plan = await r.settle(shown), table = r.tableOf(plan, shown), whole = r.accepted(await r.settle(r.all, { fee: false }));   // `whole` settles one more winner, takes no fee
+  const claims = [r.accepted(plan), whole, r.accepted(plan, steal(r)), r.accepted(plan, divert(r))], seen = { both: 0, cleared: 0, neither: 0, strangers: 0, spoken: 0 };
+  for (let n = 0; n < 300; n++) {
+    const kind = [0, 1, 1, 2, 2, 3, 3, 3][below(8)], pools = [sat, [...sat, ...spares], everybody, [sat[1], ...outsiders.slice(1)]], own = [0, 0, 1, 2, 3][below(5)], names = keysOf(some(pools[own], 7));
+    for (const i of shown) signers[i] = some(own === 3 ? outsiders : pools[[0, 0, 1, 2][below(4)]], 5 + below(5));
+    const more = [[], [], [[0, LOST, some(pools[1], 5)]], [[2, WON, some(pools[1], 5)]]][below(4)], beside = below(3) ? [] : [{ ...claims[2][0], outpoint: `${'ee'.repeat(32)}:0` }].map(naming(keysOf(some(everybody, 7))));
+    const spends = [...beside, ...claims[kind].map(naming(names))];
+    const [now, before] = await twoJudges(r, table, shown, spends, more), places = (list) => list.map((x) => everybody.indexOf(x));
+    const what = JSON.stringify({ n, kind, names: names.map((k) => everybody.findIndex((x) => x.pubkey === k)), signers: shown.map((i) => places(signers[i])), more: more.map(([i, , by]) => [i, places(by)]), beside: beside.length });
+    assert.ok(now.verdict !== true || before.verdict === true, `guilty only here: ${what}: ${now.why}`);
+    const inLock = (x) => names.includes(x.pubkey), five = (list, may) => list.filter(may).length >= 5;
+    // and it lets nobody go but where a row has no five FINALs of the drawn that the locks name
+    assert.ok(more.length || before.verdict !== true || (now.verdict === true) === shown.every((i) => five(signers[i], (x) => inLock(x) && drawn.includes(x.pubkey))), `let go: ${what}: ${now.why}`);
+    if (kind > 1 && !beside.length && before.verdict !== true && shown.every((i) => five(signers[i], inLock))) seen.strangers += 1;
+    if (more.length && before.verdict !== true && !five(more[0][2], inLock)) seen.spoken += 1;
+    seen[now.verdict === true ? 'both' : before.verdict === true ? 'cleared' : 'neither'] += 1;
+  }
+  assert.ok(Math.min(...Object.values(seen)) >= 15, `each kind came up: ${JSON.stringify(seen)}`);
+});
+
+test('#7761 a claim reader that does not say whom a lock names: the judge cannot say', async () => {
+  const r = roundOf(PLAYED), plan = await r.settle(), spends = r.accepted(plan, { change: (o) => o.map((x) => (paidTo(r.refund(0))(x) ? { ...x, ...to(STRANGER) } : x)) });
+  for (const s of spends) delete s.lock.claim_keys;
+  const said = await r.levelOne(r.tableOf(plan, r.all), r.all, spends);
+  assert.equal(said.verdict, undefined, said.why);
+  assert.match(said.why, /does not say which seats a lock names/);
 });

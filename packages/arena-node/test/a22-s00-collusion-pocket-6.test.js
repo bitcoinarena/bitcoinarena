@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { chainOf, FIRST_TIME, SPACING } from '../../arena-protocol/tools/chainview.js';
 import { bondTransaction } from '../../arena-protocol/tools/bond.js';
+import { advertId } from '../../arena-protocol/src/advert.js';
 import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -25,10 +26,10 @@ import { keepAgreedChain, agreedChainKey } from '../../arena-client/src/headers.
 { const real = globalThis.setInterval; globalThis.setInterval = (...x) => { const t = real(...x); t.unref(); return t; }; }   // the frame's own look runs as long as its tab: not the test
 const b32 = (n) => new Uint8Array(32).fill(n), NODES = Array.from({ length: 12 }, (_, i) => i + 1), A = 1, B = 2;
 const HEIGHT = 24, TIP = 36;
-const bonds = NODES.map((n) => bondTransaction({ nodePubkey: keyFor(n), operatorId: `operator-${n}`, protocolVersions: [40, 41, 42], roles: ['game', 'verify', 'settlement'], hostedGames: [NEXTBLOCK_GAME_ID],
+const advertOf = (n) => ({ nodePubkey: keyFor(n), operatorId: `operator-${n}`, protocolVersions: [40, 41, 42], roles: ['game', 'verify', 'settlement'], hostedGames: [NEXTBLOCK_GAME_ID],
   endpoint: `ws://node${n}`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0, bondTxid: new Uint8Array(32),
-  bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n },
-{ previousTxid: b32(0xa0 + n), previousVout: 0, outputKey: bondFor(keyFor(n)) }));
+  bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n });
+const bonds = NODES.map((n) => bondTransaction(advertOf(n), { signature: schnorr.sign(advertId(advertOf(n)), b32(n)), previousTxid: b32(0xa0 + n), previousVout: 0, outputKey: bondFor(keyFor(n)) }));
 const blocks = Array.from({ length: TIP + 1 }, (_, h) => ({ transactions: h >= 1 && h <= bonds.length ? [bonds[h - 1]] : [] }));
 const view = chainOf(blocks, 0), headers = view.blocks.map((b) => b.header);
 const byTxid = new Map(bonds.map((raw) => [toHex(parseTransaction(raw).txid), raw]));

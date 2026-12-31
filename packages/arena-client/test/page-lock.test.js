@@ -27,7 +27,7 @@ import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 
 import { pendingWindowLine, savedLockExpiration, PAYOUT_GRACE_MS, ISSUE_POLL_MS, awaitIssued } from '../src/page-lock.js';
 import { lockStake, fundPlayerWallet, earlyDepositOffer, walletSecretFor, markSeedRecover, seedRecovers, walletStoreFor, withdrawPlayerWallet, handLock, lockSecretFor, lockAmountMsat, lockLine, saveLock, savedLock, markLockCommitted,
-  refundStake, redeemStake, redeemPayout, redeemSlashPayout, payoutLine, returnStake, collectOwed, stakeBackLine, saveCollect, savedCollects, markCollectDone, keptLockUse, withdrawCollected, collectIntoPlayerWallet, invoiceAmountMsat, withdrawLine, refundKept, refundLine, lookOwed, owedToLine as owedLine, collectAndWithdraw, tabLockWallet, findOwedRounds, feeSecretFor, ledgerRows, ledgerReadSavedStakes, playerWallet, depositChoices, depositOffer, withdrawChoices, playerWithdrawable, pendingDeposits, resumeDeposits, restOfFeesMsat, shortOnlyByFees, restInvoiceMsat, ceilNote, NOTE_MSAT, roundsDepositMsat, locksForRound, settingsDepositOffer, DEPOSIT_INSUFFICIENT } from '../src/page-lock.js';
+  refundStake, redeemStake, redeemPayout, redeemSlashPayout, payoutLine, returnStake, collectOwed, owedToLine, stakeBackLine, saveCollect, savedCollects, markCollectDone, keptLockUse, withdrawCollected, collectIntoPlayerWallet, invoiceAmountMsat, withdrawLine, refundKept, refundLine, lookOwed, owedToLine as owedLine, collectAndWithdraw, tabLockWallet, findOwedRounds, feeSecretFor, ledgerRows, ledgerReadSavedStakes, playerWallet, depositChoices, depositOffer, withdrawChoices, playerWithdrawable, pendingDeposits, resumeDeposits, restOfFeesMsat, shortOnlyByFees, restInvoiceMsat, ceilNote, NOTE_MSAT, roundsDepositMsat, locksForRound, settingsDepositOffer, DEPOSIT_INSUFFICIENT } from '../src/page-lock.js';
 import { replayLinkFor } from '../src/replay-link.js';
 import { lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
 import { sha256, taggedHash } from '../../arena-protocol/src/hash.js';
@@ -49,6 +49,7 @@ import { TRUCK_68E2_HASH } from '../../nextblock/plugin/truck-cores.js';   // th
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 import { pointKey } from '../../arena-protocol/test/point-key-fixture.js';  // kanban #1675: fixture keys are curve points
+import { keepLock } from './kept-lock-fixture.js';
 import { signedSeats } from './settled-signed.js';   // kanban #2108: seats sign their /settled answers
 // The shape of a real invite (bech32m, prefix `fed1`, separator `1`): the first
 // rehearsal's page threw on its own invite because this constant had no separator.
@@ -542,6 +543,13 @@ test('after the settlement the winner\'s page redeems its own stake by the signe
   assert.equal(again.kept, true);
   assert.equal(again.amountMsat, 980000n);
   assert.equal(asked.length + redeemed.length + joins, 0);
+
+  // THE STAKE THAT CAME BACK LAY BESIDE A LOST ONE (kanban #7814): after a reload the round still reads as lost, with what came back
+  tab.clear();
+  await returnStake({ ...ask, storage, client: new Wallet(), fetcher: signerNodes(), lostBeside: true });
+  const later = await lookOwed({ ...ask, storage, fetcher: signerNodes() });
+  assert.match(owedToLine(later), /^You lost this round/, 'the kept note forgot that the round was lost');
+  redeemed.length = 0; asked.length = 0;
 
   // A LOSER: every signer node refuses the forfeit as not a qualifier - nothing asked of the wallet, and NOT FINAL on their words (kanban
   // #1163): a stake the settlement claimed reads gone in the federation, one it did not comes back by the player's key at its expiry
@@ -1046,7 +1054,7 @@ test('the page withdraws nothing on a timer: its interval functions look, the pa
   // the withdraw panel's Withdraw button - the panel is React's (kanban #564, WithdrawPanel), whose go() alone calls the `send` rule the
   // page hands it - never on a timer (above).
   const fromWallet = [...page.matchAll(/ARENACLIENT\.withdrawPlayerWallet\(/g)].map((m) => m.index);
-  const settingsAt = page.indexOf("        send: async ({ amountMsat, invoice, onStep }) => ARENACLIENT.withdrawPlayerWallet(");
+  const settingsAt = page.indexOf("        send: async ({ amountMsat, invoice, onStep }) => window.ARENA_MONEY_OUT(async () => ARENACLIENT.withdrawPlayerWallet(");
   const inside = (i, at, end) => at >= 0 && i > at && i < page.indexOf(end, at);
   // AND A ZAP OR A TIP: the zap box's pay(), reached only from its Zap press - send(), which the React card's Zap button alone calls
   // (onGo: () => send(), kanban #564) - one call, inside it
@@ -2108,6 +2116,7 @@ test('a kept lock for a round the signer nodes refuse is handed to them, owed ba
     if (url.includes('/stake-lock')) return new Response(JSON.stringify(keeps && handed.length
       ? [{ entryId: 'aa'.repeat(32), outpoint: `${'d8'.repeat(32)}:0`, fields: lockFieldsToJson(fields), contractId: 'c9', refused: true },
         { entryId: 'bb'.repeat(32), outpoint: `${'d8'.repeat(32)}:1`, fields: lockFieldsToJson(feeFields), contractId: 'c8', refused: true }] : []), { status: 200 });
+    if (url.includes('lock=fee')) return new Response('no fee lock is kept under that id', { status: 409 });
     if (url.includes('/forfeit')) return new Response(JSON.stringify({ signature: 'ab'.repeat(64), contractId: 'c9', claimPk: toHex(CLAIM) }), { status: 200 });
     return new Response('no', { status: 404 });
   };
@@ -2126,7 +2135,8 @@ test('a kept lock for a round the signer nodes refuse is handed to them, owed ba
   assert.equal(look.stake.refused, true);
   assert.equal(look.stakeMsat, 100000n, 'the stake and its fee lock are not both owed back');
   // AND REDEEMED WITH NO SETTLEMENT
-  const got = await collectOwed({ look, client: wallet, ...ask, invite: INVITE, LockClient: { join: async () => wallet }, fetcher: seats() });
+  const tab = await keepLock(tabStorage(), { roundId: rid, playerPubkey: player.pubkey, lock: kept.lock, fee: kept.lock.feeLock });   // the page signs only for a lock in its record (kanban #7819)
+  const got = await collectOwed({ look, client: wallet, ...ask, storage: tab, invite: INVITE, LockClient: { join: async () => wallet }, fetcher: seats() });
   assert.equal(got.stake && got.stake.ok, true, JSON.stringify(got.stake, (k, v) => (typeof v === 'bigint' ? String(v) : v)));
   assert.deepEqual(redeemed.sort(), [`${'d8'.repeat(4)}:0`, `${'d8'.repeat(4)}:1`]);
   // A ROUND THE SEATS OFFER: nothing kept, the expiry path as before
@@ -2494,4 +2504,19 @@ test('a protocol-27 round: one arenaLockSubmit with stake, fee and donations, no
   const { LockClient } = lockClient({ feeRule: RULE, both: true, submit: true });
   await assert.rejects(lockStake({ round: { ...round27, protocolVersion: 26 }, roundId: rid27, invite: INVITE, seed, stake: { stakePoint: POINT }, playerPubkey: player,
     LockClient, storage: tabStorage() }), /no claim key has its seats' attestation/);
+});
+
+// kanban #7814: an Arena lock is handed on without a tag, so nobody can find it again for a page that closed before the answer: the next PLAY locks no second stake over it
+test('#7814 a page closed while its Arena lock is handed on: the next PLAY locks no second stake', async () => {
+  const round40 = { ...round, stakeMsat: 100000n, protocolVersion: 40 }, who = { roundId: b32(0x28), playerPubkey: player };
+  const { LockClient, log } = lockClient({ feeRule: RULE, both: true, donations: true, submit: true, arena: 'same' }), tab = tabStorage(), left = tabStorage();
+  await fundPlayerWallet({ round: round40, invite: INVITE, seed, LockClient, storage: tab, donationMsat: 0n });
+  const ask = (storage) => lockStake({ round: round40, ...who, invite: INVITE, seed, stake: { stakePoint: POINT, preimage: b32(3), body: b32(4) }, LockClient, storage, keep: true });
+  const submit = LockClient.prototype.arenaLockSubmit;   // what the browser holds at that moment is all the closed page leaves
+  LockClient.prototype.arenaLockSubmit = function (...a) { if (!left.length) for (let i = 0; i < tab.length; i += 1) left.setItem(tab.key(i), tab.getItem(tab.key(i))); return submit.apply(this, a); };
+  await ask(tab);
+  const key = `arena.lock.intent.${toHex(who.roundId)}.${toHex(player).slice(0, 16)}`;   // younger than LOCK_INTENT_LIVE_MS it counts as a tab still at work
+  left.setItem(key, JSON.stringify({ ...JSON.parse(left.getItem(key)), atMs: Date.now() - 3600000 }));
+  const said = await ask(left).then(() => 'a second stake is locked', (e) => e.message);
+  assert.deepEqual([log.filter((l) => l.arenaLockSubmit).length, said], [1, 'This page got no answer about an earlier payment for this round, so it cannot tell whether your stake went out. To be safe, it pays nothing more for this round now. Other rounds are not affected by this.']);
 });

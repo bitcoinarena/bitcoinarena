@@ -25,24 +25,25 @@ function fakeWin(href, { opener = null } = {}) {
   return { win, fire: (ev) => listeners.message.forEach((f) => f(ev)), click: (id) => clicks.forEach((f) => f({ target: { closest: (sel) => (sel.includes(`#${id}`) ? { id } : null) } })), opened };
 }
 
-test('#4895 #5152 the flag: off unless asked for (?pocket=1, that visit alone), never on mainnet (#6937, #7592)', () => {
+test('#4895 #5152 the flag under the word asked: off unless asked for (?pocket=1, that visit alone), never on mainnet (#6937, #7592)', () => {
   const s = kv();
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'testnet: off with nothing asked (owner 2026-12-23: after the bars and the fast games)');
+  assert.equal(pocketFlag({ search: '', store: kv(), testnet: true }), true, 'the word of this network is new-chrome (kanban #5414): on with nothing asked');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true, word: 'asked' }), false, 'testnet: off with nothing asked (owner 2026-12-23: after the bars and the fast games)');
   assert.equal(pocketFlag({ search: '', store: s, testnet: false }), false, 'mainnet: off by default');
   assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: false }), false, 'never on mainnet, even when asked');
-  assert.equal(pocketFlag({ search: '?pocket=0', store: s, testnet: true }), false, 'not with ?pocket=0');
+  assert.equal(pocketFlag({ search: '?pocket=0', store: s, testnet: true, word: 'asked' }), false, 'not with ?pocket=0');
   assert.ok(!s.m.get(POCKET_FLAG_KEY), 'nothing kept');
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'nor on the next visit');
-  s.set(POCKET_FLAG_KEY, '0'); assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'one kept from before counts no more'); assert.equal(s.m.get(POCKET_FLAG_KEY), '');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true, word: 'asked' }), false, 'nor on the next visit');
+  s.set(POCKET_FLAG_KEY, '0'); assert.equal(pocketFlag({ search: '', store: s, testnet: true, word: 'asked' }), false, 'one kept from before counts no more'); assert.equal(s.m.get(POCKET_FLAG_KEY), '');
   assert.deepEqual(['?net=testnet&pocket=0', '?pocket=0', '', '?net=testnet'].map(withoutPocket), ['?net=testnet', '', '', '?net=testnet']);
-  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: true }), true, 'asked for');
-  assert.equal(pocketFlag({ search: '', store: s, testnet: true }), false, 'the visit after it: off again');
+  assert.equal(pocketFlag({ search: '?pocket=1', store: s, testnet: true, word: 'asked' }), true, 'asked for');
+  assert.equal(pocketFlag({ search: '', store: s, testnet: true, word: 'asked' }), false, 'the visit after it: off again');
   const old = kv(); old.set(POCKET_FLAG_KEY, '1');
-  assert.equal(pocketFlag({ search: '', store: old, testnet: true }), false, 'an older browser that kept ?pocket=1 is off too');
+  assert.equal(pocketFlag({ search: '', store: old, testnet: true, word: 'asked' }), false, 'an older browser that kept ?pocket=1 is off too');
   const broken = { get: () => { throw new Error('no storage'); }, set: () => { throw new Error('no storage'); } };
-  assert.equal(pocketFlag({ search: '', store: broken, testnet: true }), false, 'no storage: off');
-  assert.equal(pocketFlag({ search: '?pocket=0', store: broken, testnet: true }), false, 'no storage: off with ?pocket=0');
-  assert.equal(pocketFlag({ search: '?pocket=1', store: broken, testnet: true }), true, 'no storage: on when asked for');
+  assert.equal(pocketFlag({ search: '', store: broken, testnet: true, word: 'asked' }), false, 'no storage: off');
+  assert.equal(pocketFlag({ search: '?pocket=0', store: broken, testnet: true, word: 'asked' }), false, 'no storage: off with ?pocket=0');
+  assert.equal(pocketFlag({ search: '?pocket=1', store: broken, testnet: true, word: 'asked' }), true, 'no storage: on when asked for');
 });
 
 test('#4895 off: nothing changes - no listener, no tab, the hand-over as before', () => {
@@ -170,7 +171,7 @@ test('#5086 with the wallet frame on the hand-over carries no seed and no NWC; o
 const PAGE = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 const cut = (from, to) => { const at = PAGE.indexOf(from), end = PAGE.indexOf(to, at); assert.ok(at > 0 && end > at, `${from} is in verify-page.js`); return PAGE.slice(at, end); };
 const SEED = 'ab'.repeat(32), SECRET = 'cd'.repeat(32), NWC = `nostr+walletconnect://${'12'.repeat(32)}?relay=wss%3A%2F%2Frelay.example&secret=${SECRET}`;
-async function leaves({ flag, node, word = 'on', others = {}, made = 0, relay = 'none', chromium = true, runs = null, tells = true, stops = false, fed = 'fed1invite', held = null, kept = {} }) {
+async function leaves({ flag, node, word = 'on', others = {}, made = 0, relay = 'none', chromium = true, runs = null, tells = true, stops = false, fed = 'fed1invite', held = null, kept = {}, second = null, tune = null, code = 'goNodeSite()' }) {
   const base = 'https://seat1.example', sha = (b) => createHash('sha256').update(b).digest('hex'), bytes = new TextEncoder().encode('signed'), moved = [], bad = [], told = [], noted = [];
   const w = fakeWin('https://arena-verify.github.io/login.html?net=testnet');
   const pocket = installPocket({ win: w.win, on: flag, pairing: () => ({ seedHex: SEED, nwc: NWC, nodes: [{ node: '11'.repeat(32), endpoint: base }] }) });
@@ -178,11 +179,14 @@ async function leaves({ flag, node, word = 'on', others = {}, made = 0, relay = 
   const ctx = vm.createContext({ checked: { base, bundle: 'b1', files: new Map([['verify-sw.js', file], ['verify-sw.html', file]]), listText: 'list', release: { version: 'v' } }, picked: { endpoint: base, node: '11'.repeat(32) },
     signedFile: async () => ({ bytes, got: file.sha256, signed: { ok: true, tuple: {} } }), sha256: async (b) => sha(b), EVIDENCE_SLACK: 0, SIGNED_FILES_REQUIRED: true, SERVED_FILE_NOTICE: '', reportServed() {},
     pocketNodeElsewhere, POCKET_SWITCH: { testnet4: word }, censusKeys: new Set(['11'.repeat(32), ...Object.keys(others)]), checkPick: async (x) => (others[x.node] === 'bad' ? { ok: false, why: 'x' } : checkedAt(x.endpoint)), checkOwnDirectory: async () => ({ ok: true }), ownFiles: () => [], localOk: false, listNetwork: 'testnet4',
-    pocket, pocketForNode: async ({ base: at }) => ((at === base ? node : others[Object.keys(others).find((k) => at === `https://${k.slice(0, 2)}.example`)] === 'fits') ? { on: true, round: 'ee'.repeat(32), protocol: 42 } : { on: false, why: 'older rounds only' }), handoverWallet, federationForHandover: async () => fed, fedHeld: held, LAST_FEDERATION_KEY, fedsRead: [], store: { get: (k) => (k.startsWith(POCKET_RUNS_KEY) ? runs : kept[k] || null), set(k, v) { if (k.startsWith(POCKET_RUNS_KEY)) noted.push(v); else kept[k] = v; } }, POCKET_PAUSED, pocketSaid: { says: async (s, ms) => { told.push(`asked ${Buffer.from(s).toString('hex') === SEED}${ms ? ` ${ms}` : ''}`); return relay; }, tell: async () => { told.push('told'); return tells; } }, keptFederation, POCKET_RUNS_KEY, walletSays: (o) => walletSays({ ...o, word }), isChromium: () => chromium, pocketAsked: false, newWalletMs: made, inviteFederationId: () => new Uint8Array(32), takesDeposits: () => true, takeNewWallet: () => ({ made: 5 }),
+    pocket, pocketForNode: async ({ base: at }) => ((at === base ? node : others[Object.keys(others).find((k) => at === `https://${k.slice(0, 2)}.example`)] === 'fits') ? { on: true, round: 'ee'.repeat(32), protocol: 42 } : { on: false, why: 'older rounds only' }), handoverWallet, federationForHandover: async () => { if (second) await second.wait; return fed; }, fedHeld: held, LAST_FEDERATION_KEY, fedsRead: [], store: { get: (k) => (k.startsWith(POCKET_RUNS_KEY) ? runs : kept[k] || null), set(k, v) { if (k.startsWith(POCKET_RUNS_KEY)) noted.push(v); else kept[k] = v; } }, POCKET_PAUSED, pocketSaid: { says: async (s, ms) => { told.push(`asked ${Buffer.from(s).toString('hex') === SEED}${ms ? ` ${ms}` : ''}`); const h = Buffer.from(s).toString('hex'); if (second && h === second.seed) return second.relay; if (second && !second.done) { second.done = true; setTimeout(() => { ctx.seed = Uint8Array.from(Buffer.from(second.seed, 'hex')); if (second.go) vm.runInContext('goNodeSite()', ctx); setTimeout(second.free, 40); }, 5); } return relay; }, tell: async () => { told.push('told'); return tells; } }, keptFederation, POCKET_RUNS_KEY, walletSays: (o) => walletSays({ ...o, word }), isChromium: () => chromium, pocketAsked: false, newWalletMs: made, seedMade: made ? Uint8Array.from(Buffer.from(SEED, 'hex')) : null, isB: 0, inviteFederationId: () => new Uint8Array(32), takesDeposits: () => true, takeNewWallet: () => ({ made: 5 }),
     get: async () => null, getJson: async () => null, fetch: async () => ({ ok: false }), seed: Uint8Array.from(Buffer.from(SEED, 'hex')), nwc: NWC, justCreated: true, verifiedAt: new Map([['11'.repeat(32), base], ...Object.keys(others).map((k) => [k, `https://${k.slice(0, 2)}.example`])]),
-    hex: (u) => Buffer.from(u).toString('hex'), crumb() {}, progress() {}, say() {}, $: () => ({}), stateOk() {}, stateBad: (t) => bad.push(t), T() {}, hostName: String, nodeName: String, URL, TextEncoder,
+    hex: (u) => Buffer.from(u).toString('hex'), W: { walletMarkOf: () => '00'.repeat(32) }, crumb() {}, progress() {}, say() {}, $: () => ({}), stateOk() {}, stateBad: (t) => bad.push(t), T() {}, hostName: String, nodeName: String, URL, TextEncoder,
     document: { createElement: () => ({ click() { moved.push(this.href); }, remove() {} }), body: { appendChild() {} } }, location: { origin: 'https://arena-verify.github.io', pathname: '/login.html', search: '?net=testnet', assign: (u) => moved.push(u) } });
-  await vm.runInContext(`${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async ({ skipped = false } = {}) => {', '\n  const signed = ')}\ngoNodeSite();`, ctx);
+  if (tune) tune(ctx);
+  await vm.runInContext(`${cut('const madeNow = ', '\n')}\n${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async ({ skipped = false } = {}) => {', '\n  const signed = ')}\n${code}`, ctx);
+  if (code !== 'goNodeSite()') for (let i = 0; i < 100 && !moved.length && !bad.length; i++) await new Promise((ok) => setTimeout(ok, 10));   // signed() does not wait for the hand-over
+  if (second) { await new Promise((ok) => setTimeout(ok, 150)); return { bad, noted, told, key: walletKeyOf(w.win.document.cookie), moved: moved.map((m) => JSON.parse(decodeURIComponent(m.split('#arena-handover=')[1]))) }; }
   if (stops) { assert.equal(moved.length, 0, 'nothing goes to a node'); return { bad, noted, told, moved }; }
   assert.deepEqual(bad, []); assert.equal(moved.length, 1, 'moved once');
   const url = decodeURIComponent(moved[0]), handover = JSON.parse(decodeURIComponent(moved[0].split('#arena-handover=')[1]));
@@ -241,7 +245,7 @@ test('#6586 the login page really run with the pocket on at a node whose rounds 
   for (const others of [{}, { [a]: 'none', [b]: 'bad' }, { [a]: 'none', [b]: 'none', [c]: 'none', [d]: 'fits' }]) { const r = await leaves({ flag: true, node: false, others }); assert.ok(r.url.startsWith('https://seat1.example/')); assert.deepEqual([r.handover.pocket, r.handover.free, !!r.handover.walletSealed, 'seed' in r.handover, secrets(r.url)], [1, 'norounds', true, false, []]); }
 });
 test('#5414 the switch: one word for the test network alone; paused is the way back, with the wallet at the login page and no seed to a node', async () => {
-  assert.deepEqual(Object.keys(POCKET_SWITCH), ['testnet4'], 'mainnet has none'); assert.equal(POCKET_SWITCH.testnet4, 'asked', 'still only when asked for');
+  assert.deepEqual(Object.keys(POCKET_SWITCH), ['testnet4'], 'mainnet has none'); assert.equal(POCKET_SWITCH.testnet4, 'new-chrome', 'new wallets in Chrome, and those that run on a pocket already');
   const flag = (word, search = '', testnet = true) => pocketFlag({ search, store: kv(), testnet, word }); for (const w of POCKET_WORDS) assert.equal(flag(w, '?pocket=1', false), false, `never on mainnet: ${w}`);
   assert.deepEqual([flag('asked'), flag('asked', '?pocket=1'), flag('on'), flag('paused'), flag('on', '?pocket=0'), flag('something')], [false, true, true, true, true, false], 'no address takes it back (#7483)');
   const r = await leaves({ flag: true, node: true, word: 'paused', runs: '1' }); assert.deepEqual([r.handover.pocket, r.handover.free, !!r.handover.walletSealed, 'seed' in r.handover, secrets(r.url)], [1, 'paused', true, false, []]);
@@ -249,7 +253,7 @@ test('#5414 the switch: one word for the test network alone; paused is the way b
 });
 
 test('#5414 new wallets in Chrome first: the switch looks at the wallet and the browser, and a wallet that runs on a pocket goes on with it', async () => {
-  const p = (o) => pocketForWallet({ word: 'new-chrome', relay: 'none', ...o }); assert.deepEqual([p({}), p({ made: true }), p({ chromium: true }), p({ made: true, chromium: true }), p({ runs: true }), p({ asked: true })], [false, false, false, true, true, true]);
+  const p = (o) => pocketForWallet({ word: 'new-chrome', relay: 'none', ...o }); assert.deepEqual([p({}), p({ made: true }), p({ chromium: true }), p({ made: true, chromium: true }), p({ runs: true }), p({ asked: true })], [false, false, false, true, true, false]);
   for (const word of ['on', 'all-paused']) assert.equal(pocketForWallet({ word, relay: 'none' }), true); assert.equal(pocketForWallet({ word: 'asked', runs: true, made: true, chromium: true }), false);
   assert.deepEqual([isChromium({ userAgentData: { brands: [{ brand: 'Not A' }, { brand: 'Chromium' }] } }), isChromium({ userAgent: 'Chrome/140 Safari' }), isChromium({ userAgentData: { brands: [] } }), isChromium(undefined)], [true, false, false, false]);
   const fresh = await leaves({ flag: true, node: true, word: 'new-chrome', made: Date.now() }); assert.deepEqual([fresh.handover.pocket, 'seed' in fresh.handover], [1, false]);
@@ -258,17 +262,20 @@ test('#5414 new wallets in Chrome first: the switch looks at the wallet and the 
 test('#5414 a browser that does not know the wallet asks the relay before the seed goes to a node: it runs on a pocket, and no seed goes; one of before the switch goes on as it was, and is known here from then on', async () => {
   const got = async (o) => { const r = await leaves({ flag: true, node: true, ...o }); return [r.handover.pocket || 0, r.handover.free || '', 'seed' in r.handover, secrets(r.url).length > 0, r.told.join(), r.noted.join()]; };
   for (const [word, free] of [['new-chrome', ''], ['paused', 'paused']]) {
-    for (const chromium of [true, false]) for (const runs of [null, 'old']) assert.deepEqual(await got({ word, relay: 'runs', chromium, runs }), [1, free, false, false, word === 'new-chrome' && chromium && !runs ? 'told' : `asked true${runs ? ' 3000' : ''},told`, '1'], `${word} ${chromium} ${runs}`);
-    assert.deepEqual(await got({ word, relay: 'none', chromium: word !== 'new-chrome' }), [0, '', true, true, 'asked true', 'old'], `${word}: a wallet of before the switch`);
+    for (const runs of [null, 'old']) assert.deepEqual(await got({ word, relay: 'runs', chromium: true, runs }), [1, free, false, false, 'asked true 3000,told', '1'], `${word} ${runs}`);
+    // another browser: under new-chrome it is stopped; under paused it takes the wallet into a pocket, with its free games (no stop, no word of playing for sats)
+    if (word === 'new-chrome') for (const runs of [null, 'old']) { const r = await leaves({ flag: true, node: true, word, relay: 'runs', chromium: false, runs, stops: true }); assert.deepEqual([r.bad.map((t) => /lives in the browser where you made it/.test(t)), r.noted, r.told], [[true], [], ['asked true 3000']], `${word} not Chromium ${runs}`); }
+    else for (const runs of [null, 'old']) assert.deepEqual(await got({ word, relay: 'runs', chromium: false, runs }), [1, free, false, false, 'asked true 3000,told', '1'], `${word} not Chromium ${runs}`);
+    for (const chromium of [true, false]) assert.deepEqual(await got({ word, relay: 'none', chromium }), [0, '', true, true, 'asked true 3000', 'old'], `${word}: a wallet of before the switch, Chromium ${chromium}`);
     assert.deepEqual(await got({ word, relay: null, runs: 'old' }), [0, '', true, true, 'asked true 3000', 'old'], 'the relay silent for once: as it was');
     assert.deepEqual(await got({ word, relay: 'none', runs: '1', tells: false }), [1, free, false, false, 'told', '1'], 'known here: nobody is asked, and nothing waits for the relay');
     assert.deepEqual(await got({ word, relay: null, made: Date.now() }), [1, free, false, false, 'told', '1']); assert.deepEqual((await got({ word, relay: null, made: Date.now(), chromium: false })).slice(0, 3), [0, '', true], 'made just now in another browser');
   }
   for (const [word, free] of [['on', ''], ['all-paused', 'paused']]) assert.deepEqual(await got({ word, relay: 'none', tells: false }), [1, free, false, false, 'told', '1'], word);
 });
-test('#5414 no answer moves nothing: a wallet not known here stays at the login page, with words and nothing noted; a new one goes only once the relay keeps that it runs on a pocket', async () => {
+test('#5414 no answer moves nothing: a wallet not known here goes on as before the pocket, with nothing noted; a new one goes only once the relay keeps that it runs on a pocket', async () => {
   for (const word of ['new-chrome', 'paused']) {
-    for (const chromium of word === 'new-chrome' ? [false] : [true, false]) { const r = await leaves({ flag: true, node: true, word, relay: null, chromium, stops: true }); assert.deepEqual([r.bad, r.noted, r.told], [['Your wallet cannot be checked right now. Your sats are safe. Try again in a moment.'], [], ['asked true']]); }
+    for (const chromium of [true, false]) { const r = await leaves({ flag: true, node: true, word, relay: null, chromium }); assert.deepEqual([r.handover.pocket, r.handover.seed, r.noted, r.told], [undefined, SEED, [], ['asked true 3000']]); }
     for (const o of [{ made: Date.now() }, { runs: 'new' }]) { const r = await leaves({ flag: true, node: true, word, tells: false, stops: true, ...o }); assert.deepEqual([r.bad, r.noted], [['We could not set up your wallet just now. Try again in a moment.'], ['new']]); }
     const again = await leaves({ flag: true, node: true, word, runs: 'new', relay: 'none' }); assert.deepEqual([again.handover.pocket, 'seed' in again.handover, again.noted], [1, false, ['1']], 'made here, stopped, tried again: never an old one');
   }
@@ -289,11 +296,174 @@ test('#6714 one node with a very long address, or very many nodes, does not keep
   await assert.rejects(sealWallet(key, { seed: SEED, nwc: 'n'.repeat(20000) }), /too long/, 'what cannot be left out is said');
 });
 
-test('#5414 one relay that says "nothing there" does not move a seed: a browser that can run a pocket takes one, another one asks and goes only on an answer', async () => {
+test('#5414 the relay decides for a wallet without a note, in Chromium too: runs takes a pocket there and stops another browser, nothing there goes on as before, and so does no answer, with nothing noted', async () => {
   const asked = [], go = (o) => walletSays({ word: 'new-chrome', says: async () => { asked.push(1); return o.relay; }, tell: async () => false, ...o });
-  for (const relay of ['none', null, 'runs']) assert.deepEqual(await go({ chromium: true, relay }), { on: true, note: '1' }, String(relay));
-  assert.deepEqual(await go({ chromium: false, relay: 'none' }), { on: false, note: 'old' }); assert.equal((await go({ chromium: false, relay: 'runs' })).on, true);
-  assert.match((await go({ chromium: false, relay: null })).stop, /cannot be checked/);
-  const { handover, url } = await leaves({ flag: true, node: true, word: 'new-chrome', relay: 'none', chromium: true }); assert.equal(handover.pocket, 1); assert.ok(!('seed' in handover) && !url.includes(SEED));
+  assert.deepEqual(await go({ chromium: true, relay: 'runs' }), { on: true, note: '1' });
+  for (const chromium of [true, false]) {
+    assert.deepEqual(await go({ chromium, relay: 'none' }), { on: false, note: 'old' }, String(chromium));
+    assert.deepEqual(await go({ chromium, relay: null }), { on: false, note: null }, String(chromium));
+  }
+  assert.match((await go({ chromium: false, relay: 'runs' })).stop, /lives in the browser where you made it/);
+  const { handover } = await leaves({ flag: true, node: true, word: 'new-chrome', relay: 'none', chromium: true }); assert.deepEqual([handover.pocket, handover.seed], [undefined, SEED]);
   asked.length = 0; assert.deepEqual(await go({ word: 'asked', chromium: true, relay: 'none' }), { on: false, note: null }); assert.equal(asked.length, 0, 'with the switch at asked nothing is different');
+});
+
+test('#5414 under new-chrome a browser that is not Chromium is told to open a wallet that runs on a pocket where it was made', async () => {
+  const stop = 'This wallet lives in the browser where you made it (Chrome, Edge or Brave on a computer or Android). Open it there to play for sats.';
+  let asked = 0, told = 0;
+  const go = (o) => walletSays({ word: 'new-chrome', chromium: false, note: null, says: async () => { asked += 1; return 'runs'; }, tell: async () => { told += 1; return true; }, ...o });
+  // not known here, or called old here before: the relay says it runs on a pocket - no pocket in this browser, no seed to a node, nothing noted and nothing told
+  for (const note of [null, 'old']) assert.deepEqual(await go({ note }), { stop }, String(note));
+  assert.deepEqual([asked, told], [2, 0]);
+  const page = await leaves({ flag: true, node: true, word: 'new-chrome', chromium: false, relay: 'runs', stops: true });
+  assert.deepEqual([page.bad, page.noted, page.told], [[stop], [], ['asked true 3000']], 'the login page as it runs: nothing goes to a node');
+  // every other answer as before
+  assert.deepEqual(await go({ says: async () => 'none' }), { on: false, note: 'old' });
+  assert.deepEqual(await go({ says: async () => { throw new Error('the relay is down'); } }), { on: false, note: null });
+  assert.deepEqual(await go({ note: '1' }), { on: true, note: '1' });
+  assert.deepEqual(await go({ asked: true }), { stop }, '?pocket=1 counts for nothing here');
+  asked = 0; assert.deepEqual(await go({ chromium: true }), { on: true, note: '1' }); assert.equal(asked, 1, 'Chromium asks too, and takes it into a pocket');
+  // the stop belongs to new-chrome alone
+  assert.deepEqual(await go({ word: 'paused' }), { on: true, note: '1' });
+});
+
+test('#5414 a wallet that runs on its node, signed in with Chrome: the relay is asked, says never, and it goes on as before - no pocket, nothing told to the relay, note old', async () => {
+  const r = await leaves({ flag: true, node: true, word: 'new-chrome', chromium: true, relay: 'none' });
+  assert.deepEqual([r.handover.pocket, r.handover.seed, r.told, r.noted], [undefined, SEED, ['asked true 3000'], ['old']]);
+});
+test('#5414 a wallet made in another browser, opened once in Chrome: nothing is told to the relay, and the other browser still opens it', async () => {
+  let relay = 'none', tells = 0;
+  const says = async () => relay, tell = async () => { tells += 1; relay = 'runs'; return true; }, go = (o) => walletSays({ word: 'new-chrome', says, tell, ...o });
+  const made = await go({ made: true, chromium: false }), again = await go({ note: made.note, chromium: false });
+  const chrome = await go({ chromium: true });
+  const back = await go({ note: again.note, chromium: false });
+  assert.deepEqual([chrome, back, tells], [{ on: false, note: 'old' }, { on: false, note: 'old' }, 0]);
+});
+test('#5414 Chrome, a wallet it has no note of, the relay says runs: a pocket', async () => {
+  const r = await leaves({ flag: true, node: true, word: 'new-chrome', chromium: true, relay: 'runs' });
+  assert.deepEqual([r.handover.pocket, 'seed' in r.handover, secrets(r.url), r.told, r.noted], [1, false, [], ['asked true 3000', 'told'], ['1']]);
+});
+test('#5414 Chrome, no note, the relay does not answer: it goes on as before, no pocket, nothing noted', async () => {
+  const r = await leaves({ flag: true, node: true, word: 'new-chrome', chromium: true, relay: null });
+  assert.deepEqual([r.handover.pocket, r.handover.seed, r.noted, r.told], [undefined, SEED, [], ['asked true 3000']]);
+});
+
+// a second sign-in while the first is still checked (the form stays open): what leaves is never the second wallet on the first one's answer
+const B = 'ef'.repeat(32), twice = (relay) => { let free; const wait = new Promise((ok) => { free = ok; }); return { seed: B, relay, wait, free: () => free(), go: true, done: false }; };
+for (const chromium of [true, false]) test(`#5414 redirect: A (old) is being checked, B (relay says runs) is signed in meanwhile, Chromium ${chromium}: B's seed goes to no node`, async () => {
+  const r = await leaves({ flag: true, node: true, word: 'new-chrome', relay: 'none', chromium, second: twice('runs') });
+  assert.deepEqual(r.moved.filter((m) => m.seed === SEED), [], 'nothing is handed over by the run of a wallet no longer signed in');
+  assert.ok(!r.moved.some((m) => m.seed === B), 'the seed of a wallet that runs on a pocket went to the node');
+});
+
+// the mirror: A runs on a pocket, B (old) is signed in while A is checked: no pocket is sealed and nothing is handed over by A's run
+test('#5414 redirect: A (runs on a pocket) is being checked, B (old) is signed in meanwhile: A\'s run seals no pocket and hands nothing over', async () => {
+  const second = twice('none'); second.go = false;
+  const r = await leaves({ flag: true, node: true, word: 'new-chrome', relay: 'runs', second });
+  assert.deepEqual(r.moved, [], 'nothing goes to a node, neither sealed nor bare');
+  assert.ok(!r.key, 'no wallet was sealed');
+});
+
+test('#5414 an old wallet opened once with ?pocket=1 in Firefox still opens in Safari', async () => {
+  let relay = 'none', tells = 0;
+  const says = async () => relay, tell = async () => { tells += 1; relay = 'runs'; return true; };
+  const first = await walletSays({ word: 'new-chrome', asked: true, chromium: false, says, tell });
+  assert.deepEqual([first, tells, relay], [{ on: false, note: 'old' }, 0, 'none'], 'no pocket, no note 1, nothing told to the relay');
+  assert.deepEqual(await walletSays({ word: 'new-chrome', note: 'old', chromium: false, says, tell }), { on: false, note: 'old' });
+});
+
+for (const word of ['new-chrome', 'paused']) test(`#5414 ?pocket=1 under ${word} gives the same answer as without it, in all cells`, async () => {
+  const cell = async (o) => { const calls = []; const says = await walletSays({ word, ...o, says: async (ms) => { calls.push(`says ${ms}`); return o.relay; }, tell: async () => { calls.push('tell'); return o.tells; } }); return [says, calls]; };
+  for (const chromium of [true, false]) for (const made of [false, true]) for (const note of [null, 'old', 'new', '1']) for (const relay of ['runs', 'none', null]) for (const tells of [true, false]) {
+    const o = { chromium, made, note, relay, tells };
+    assert.deepEqual(await cell({ ...o, asked: true }), await cell(o), JSON.stringify(o));
+    assert.equal(pocketForWallet({ word, chromium, made, relay, runs: note === '1' || note === 'new', asked: true }), pocketForWallet({ word, chromium, made, relay, runs: note === '1' || note === 'new' }), JSON.stringify(o));
+  }
+});
+
+test('#5414 the relay is silent, no note: the wallet goes on as today, nothing is noted, and it was asked with the short wait', async () => {
+  for (const word of ['new-chrome', 'paused']) for (const chromium of [true, false]) {
+    for (const says of [async () => null, async () => { throw new Error('the relay is down'); }]) {
+      const waits = []; let tells = 0;
+      const got = await walletSays({ word, chromium, says: (ms) => { waits.push(ms); return says(); }, tell: async () => { tells += 1; return true; } });
+      assert.deepEqual([got, waits, tells], [{ on: false, note: null }, [3000], 0], `${word} Chromium ${chromium}`);
+    }
+    const r = await leaves({ flag: true, node: true, word, chromium, relay: null });
+    assert.deepEqual([r.handover.pocket, r.handover.seed, r.noted, r.told], [undefined, SEED, [], ['asked true 3000']], `${word} Chromium ${chromium}: the login page as it runs`);
+  }
+});
+
+test('#5414 the relay is silent, note old: as today, and the note stays', async () => {
+  for (const word of ['new-chrome', 'paused']) for (const chromium of [true, false]) {
+    const waits = []; let tells = 0;
+    const got = await walletSays({ word, chromium, note: 'old', says: async (ms) => { waits.push(ms); return null; }, tell: async () => { tells += 1; return true; } });
+    assert.deepEqual([got, waits, tells], [{ on: false, note: 'old' }, [3000], 0], `${word} Chromium ${chromium}`);
+    const r = await leaves({ flag: true, node: true, word, chromium, relay: null, runs: 'old' });
+    assert.deepEqual([r.handover.pocket, r.handover.seed, r.noted, r.told], [undefined, SEED, ['old'], ['asked true 3000']], `${word} Chromium ${chromium}: the login page as it runs`);
+  }
+});
+
+// "MADE NOW" BELONGS TO ONE WALLET (kanban #5414): the mark of a create counts for the wallet it was set for and for no other
+const BB = Uint8Array.from(Buffer.from('ef'.repeat(32), 'hex'));
+const SIGNED = cut('  const signed = async (s, how', '\n  // EVERY STEP OF A SIGN-IN');
+const signing = (c) => { c.nostrIn = null; c.seedMade = null; c.madeAgain = false; c.rememberKv = null; c.redirectMode = true; c.setTimeout = setTimeout; c.console = console; };
+
+test('C3-1 an old wallet is not made now by another wallet\'s create', async () => {
+  // old A signs in, a create of B ends while signed() waits for the unlock
+  const r = await leaves({ flag: true, node: true, word: 'new-chrome', tune: (c) => { signing(c); c.A = c.seed; c.seed = null; c.unlock = new Promise((ok) => setTimeout(() => { c.newWalletMs = Date.now(); c.seedMade = BB; ok(); }, 20)); }, code: `${SIGNED}\nsigned(A, 'x', unlock)` });
+  assert.deepEqual([r.handover.pocket, r.noted, r.told], [undefined, ['old'], ['asked true 3000']]);
+});
+
+test('C3-2 an old wallet is not sealed with another wallet\'s mark', async () => {
+  // A runs on a pocket, a create of B ends during A's checks; the real takeNewWallet of the page
+  let got = null, page = null;
+  await leaves({ flag: true, node: true, word: 'new-chrome', relay: 'runs', tune: (c) => { page = c; signing(c); const p = c.pocket.prepare; c.pocket = { ...c.pocket, prepare: (o) => { got = o; return p(o); } };
+    c.federationForHandover = async () => { await new Promise((ok) => setTimeout(ok, 20)); c.newWalletMs = Date.now(); c.seedMade = BB; return 'fed1invite'; };
+    vm.runInContext(cut('const takeNewWallet = ', '\n').replace('const takeNewWallet', 'takeNewWallet'), c); } });
+  assert.equal(got.made, undefined);
+  assert.ok(page.newWalletMs > 0, 'the mark of B is left for B');
+  // for the wallet it was set for: taken once, and nothing after a quarter of an hour
+  const take = () => vm.runInContext('takeNewWallet(seedMade)', page);
+  assert.deepEqual([typeof take().made, page.newWalletMs, take().made], ['number', 0, undefined]);
+  page.newWalletMs = Date.now() - 900001;
+  assert.deepEqual([take().made, page.newWalletMs], [undefined, 0]);
+});
+
+test('C3-3 the wallet of an earlier press that this page made is made now', async () => {
+  // create pressed again after a failed press: the create finds the earlier press's wallet (made.seed); Chromium
+  const again = (wordsMade) => leaves({ flag: true, node: true, word: 'new-chrome', tune: (c) => { signing(c); c.made = { seed: c.seed, nwc: null }; c.madeMs = Date.now(); c.w = { seed: BB, words: [] }; c.wordsMade = wordsMade; },
+    code: `${SIGNED}\nconst showWords = (s) => signed(s, 'Account created.');\n${cut('if (!made.seed) { newWalletMs = madeMs', '\n    } catch (e) { stateBad')}` });
+  const r = await again(new Map([[SEED, ['x']]]));
+  assert.deepEqual([r.handover.pocket, 'seed' in r.handover, r.noted], [1, false, ['1']]);
+  // one this page load did not make goes on as before
+  const old = await again(new Map());
+  assert.deepEqual([old.handover.pocket, old.handover.seed, old.noted], [undefined, SEED, ['old']]);
+});
+
+// A WALLET FOUND AGAIN BY A SECOND PRESS may have been used elsewhere since the failed press (kanban #5414): the page's own lines from that press on, in Chromium
+const resumed = (o, more = () => {}) => leaves({ flag: true, node: true, word: 'new-chrome', ...o, tune: (c) => { signing(c); c.made = { seed: c.seed, nwc: null }; c.madeMs = Date.now(); c.w = { seed: BB, words: [] }; c.wordsMade = new Map([[SEED, ['x']]]); more(c); },
+  code: `${SIGNED}\nconst showWords = (s) => signed(s, 'Account created.');\n${cut('// kanban #6115: the wallet of an earlier press', '\n    } catch (e) { stateBad')}` });
+
+test('C4-1 a wallet found again that this browser notes as running elsewhere is asked for at the relay, not made now', async () => {
+  const r = await resumed({ runs: 'old' });
+  assert.deepEqual([r.handover.pocket, r.handover.seed, r.told], [undefined, SEED, ['asked true 3000']]);
+});
+
+test('C4-2 a wallet found again is never sealed as new', async () => {
+  let got = null;
+  const r = await resumed({}, (c) => { const p = c.pocket.prepare; c.pocket = { ...c.pocket, prepare: (o) => { if (o) got = o; return p(o); } }; vm.runInContext(cut('const takeNewWallet = ', '\n').replace('const takeNewWallet', 'takeNewWallet'), c); });
+  assert.ok(got, 'a pocket was sealed');
+  assert.deepEqual([got.made, r.handover.pocket], [undefined, 1]);
+});
+
+test('#5414 a second wallet signs in while the pocket of the first is sealed: the first one\'s run stops there', async () => {
+  const said = [];
+  const r = await leaves({ flag: true, node: true, stops: true, tune: (c) => { c.stateOk = (t) => said.push(t); const p = c.pocket.prepare; c.pocket = { ...c.pocket, prepare: async (o) => { const pr = await p(o); c.seed = BB; return pr; } }; } });
+  assert.deepEqual([r.moved, said.filter((t) => /All good/.test(t))], [[], []], 'nothing leaves, and no hand-over is announced over the second wallet');
+});
+
+test('#5414 a second wallet signs in while the hand-over is hashed: nothing of the first one leaves', async () => {
+  let hashed = 0;
+  const r = await leaves({ flag: true, node: true, stops: true, tune: (c) => { const h = c.sha256; c.sha256 = async (b) => { if (new TextDecoder().decode(b).startsWith('%7B')) { hashed++; c.seed = BB; } return h(b); }; } });
+  assert.deepEqual([hashed, r.moved], [1, []]);
 });

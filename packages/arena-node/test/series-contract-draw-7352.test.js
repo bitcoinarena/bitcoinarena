@@ -5,64 +5,14 @@
 // draws is kept under the copy's own bytes: the committee, the seed, the slash holds and the publication check of the held round are its own.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { Roster } from '../src/roster.js';
-import { bondSetFor } from '../src/curve.js';
-import { chainOf, FIRST_TIME, SPACING } from '../../arena-protocol/tools/chainview.js';
-import { bondTransaction } from '../../arena-protocol/tools/bond.js';
-import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
-import { encodeRoundContract, decodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { seriesId, seriesRound, seriesRoundCheck, seriesPublicationOutput } from '../../arena-protocol/src/series.js';
+import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { seriesId, seriesRound, seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { mergeServedRounds } from '../../arena-protocol/src/served-nodes.js';
-import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
-import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
-import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
-import { deriveCensus } from '../../arena-protocol/src/census.js';
-import { parseTransaction } from '../../arena-protocol/src/tx.js';
-import { keyFor, bondFor } from './curve.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { keyFor } from './curve.js';
 
-const b32 = (n) => new Uint8Array(32).fill(n);
-const GAME = b32(0x7a);
-const HEIGHT = 900000, FROM = HEIGHT - 20, TIP = HEIGHT + 10;
-const START = BigInt(FIRST_TIME + 40 * SPACING) * 1000n;
-const NODES = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11];
-const LIAR = 11;                                               // the one seat that answers GET /served with an altered copy
-const BONDS = NODES.map((n) => bondTransaction({
-  nodePubkey: keyFor(n), operatorId: `operator-${n}`, protocolVersions: [1, 2], roles: ['game', 'verify', 'settlement'], hostedGames: [GAME],
-  endpoint: `ws://node${n}`, region: 'eu-west', capacityClass: 1, softwareHash: b32(2), settlementCapabilities: 0, lightningCapabilities: 0,
-  bondTxid: new Uint8Array(32), bondVout: 0, bondScriptTemplateVersion: 1, payoutPubkey: b32(3), guardianOf: [], timestamp: 1788700000000n,
-}, { previousTxid: b32(0xa0 + n), previousVout: 0, outputKey: bondFor(keyFor(n)), value: 100000 }));
-const chainWith = (extra) => { const blocks = []; for (let h = FROM; h <= TIP; h++) blocks.push({ transactions: h === FROM ? BONDS : h === FROM + 5 ? extra : [] }); return chainOf(blocks, FROM); };
-const BASE = {
-  protocolVersion: 2, networkId: NETWORK_ID_REGTEST, bondMinSats: 50000n, configHash: b32(0x43), censusConfirmations: 6, gameVerifySlots: 7, settlementSlots: 7,
-  gameId: GAME, simCoreHash: b32(1), objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT',
-  federationId: TEST_FEDERATION_ID, stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: b32(0xd0), censusHeight: HEIGHT, censusRoot: b32(2),
-  committeeTimeMs: BigInt(FIRST_TIME + 15 * SPACING) * 1000n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 3000000n, blockTicks: 4920, exposureReference: 12451840,
-  corridorHalfWidth: 3014656, spawnFreeRadius: 1441792, timeFloor: 16384, timeCeil: 98304, minScore: 1, rankNumerator: 3, rankDenominator: 4, nodes: [],
-  startTimeMs: START, entryCloseMs: START,
-};
-const roundTrip = (c) => decodeRoundContract(encodeRoundContract(c));
-const census = (() => {
-  const byTxid = new Map(BONDS.map((raw) => [toHex(parseTransaction(raw).txid), raw]));
-  const c = deriveCensus(chainWith([]), { contract: roundTrip(BASE), bond: bondSetFor('regtest'), resolve: (e) => { const raw = byTxid.get(toHex(e.txid)); return raw ? { transaction: raw } : null; } });
-  assert.equal(c.ok, true, c.why);
-  return c;
-})();
-// THE DAY'S GRID, held by this seat and published on chain below its beacon
-const TEMPLATE = { ...BASE, censusRoot: census.root, seriesGrid: true, seriesPeriodMs: 90000n, seriesCount: 960 };
-const chain = chainWith([serializeSpend({ inputs: [{ txid: b32(0xee), vout: 0, sequence: 0xffffffff }], outputs: [seriesPublicationOutput(seriesId(TEMPLATE))], witnesses: [[new Uint8Array(64)]] })]);
-const beaconOf = (contract, view) => { const b = beaconFromChain(contract, { headers: view.blocks.map((x) => x.header), firstHeight: view.firstHeight }); return b.ok ? { hash: b.hash, height: b.height, timeMs: b.timeMs } : null; };
+import { LIAR, roundTrip, census, TEMPLATE, SHORT, chain, chainWith, REAL, RID, seat } from './series-draw-fixture.js';
 
-const REAL = roundTrip(seriesRound(TEMPLATE, 500));            // round 500: 12.5 h into the day, not opened here yet
-const RID = roundId(REAL);
-function seat(view = chain) {
-  const held = new Map(), assigned = [];
-  const round = { contractOf: (id) => held.get(toHex(id)) || null, get: (id) => { const c = held.get(toHex(id)); return c ? { contract: encodeRoundContract(c) } : null; },
-    seatDrawFree: (id, keys) => { assigned.push(keys.map(toHex)); }, recordSignerNodes: (id, keys) => { assigned.push(keys.map(toHex)); }, openCount: 1,
-    db: { prepare: () => ({ get: () => undefined, run: () => ({ changes: 0 }), all: () => [] }) } };
-  const roster = new Roster(round, { chainFor: () => view, randomnessFor: ({ contract }) => beaconOf(contract, view) });
-  return { roster, assigned, open: (c) => held.set(toHex(roundId(c)), c) };
-}
 const settle = (s) => { const p = s.roster.committeeFor(RID, 'settlement'); assert.equal(p.ok, true, p.why); return p.committee.map((e) => toHex(e.pubkey)); };
 const bonded = new Set(census.entries.map((e) => toHex(e.pubkey)));
 
@@ -107,4 +57,47 @@ test('a free copy of a paid round whose series was never published does not make
   const p = s.roster.committeeFor(RID, 'settlement');
   assert.equal(p.ok, false, 'the paid round was drawn on the answer kept for the free copy');
   assert.match(p.why, /holds no publication of series/);
+});
+
+// A RECORD OF LAYOUT 38 (kanban #7598): the draw is asked with the series' template, and a round counts only as the series derives it
+const templates = new Map([TEMPLATE, SHORT].map((t) => [toHex(seriesId(t)), t]));
+const template = (id) => templates.get(id) || null;
+// a round the series does not derive: a certain no, so nobody is drawn. null is "cannot say", which leaves the reader's own copy standing (mergeServedRounds)
+const NOBODY = { keys: new Set(), threshold: null };
+const drawOf = (s, c, opts) => s.roster.servedDraw(roundId(c), encodeRoundContract(c), opts);
+const ALTERED = roundTrip({ ...REAL, gameVerifySlots: 2, settlementSlots: 2 });
+const PAST_SHORT = roundTrip({ ...seriesRound(SHORT, 99), roundIndex: 500 });   // index 500 of a series of 100
+const PAST_END = roundTrip({ ...REAL, roundIndex: 5000 });
+
+test('with the series\' template a round is drawn only as the series derives it (kanban #7598)', () => {
+  for (const [name, c] of [['slots 7 to 2', ALTERED], ['index 500 of a series of 100', PAST_SHORT], ['index 5000', PAST_END]]) {
+    assert.ok(drawOf(seat(), c).keys.size > 0, `control: the draw itself answers: ${name}`);
+    assert.deepEqual(drawOf(seat(), c, { template }), NOBODY, name);
+  }
+  assert.equal(drawOf(seat(), REAL, { template: () => null }), null, 'a series nobody could read is not credited');
+  const five = [500, 501, 502, 503, 504].map((i) => roundTrip(seriesRound(TEMPLATE, i)));
+  const credited = five.map((c) => drawOf(seat(), c, { template })).filter(Boolean);
+  assert.equal(credited.length, 5, '5 of 5 genuine rounds');
+  assert.ok(credited.every((d) => d.threshold === drawOf(seat(), REAL).threshold && d.keys.size >= 7));
+  const free = roundTrip({ ...TEMPLATE, seriesGrid: undefined, seriesPeriodMs: undefined, seriesCount: undefined, stakeMsat: 0n });
+  assert.deepEqual(drawOf(seat(), free, { template: () => null }), drawOf(seat(), free), 'a round of no series: as before');
+});
+
+test('a seat that holds the round and one that does not credit the same, one altered copy among the answers (kanban #7598)', () => {
+  const want = drawOf(seat(), REAL, { template });
+  const held = seat(); held.open(REAL);
+  assert.deepEqual(drawOf(held, REAL, { template }), want);
+  assert.deepEqual(drawOf(held, ALTERED, { template }), NOBODY, 'held: its own copy does not stand in for the altered one');
+  const other = seat(); other.open(ALTERED);
+  assert.equal(drawOf(other, REAL, { template }), null, 'a seat holding another contract under that id credits nothing for it');
+  const key = [...want.keys][0];
+  const copy = (c) => ({ roundId: RID, committee: [fromHex(key)], finals: [], contract: encodeRoundContract(c) });
+  const merged = (s) => mergeServedRounds([[], [copy(ALTERED)], [copy(REAL)]], { bonded, strict: true, drawn: (rid, c) => s.roster.servedDraw(rid, c, { template }) }).rounds;
+  const holding = seat(); holding.open(REAL);
+  assert.deepEqual(merged(holding), merged(seat()));
+  assert.equal(merged(seat())[0].signersMin, want.threshold);
+  // the reader's own altered copy counts for nobody either: only the genuine one of the other answer is credited
+  const own = (list) => mergeServedRounds(list, { bonded, strict: true, drawn: (rid, c) => other.roster.servedDraw(rid, c, { template }) }).rounds;
+  assert.deepEqual(own([[copy(ALTERED)], []]), [], 'its own altered copy is not credited');
+  assert.equal(own([[copy(REAL)], []]).length, 1, 'control: an own copy it cannot judge still counts');
 });

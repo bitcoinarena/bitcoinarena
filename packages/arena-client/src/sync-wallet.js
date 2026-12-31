@@ -23,8 +23,10 @@
 // first and replaces the old holders only after; with a full set of n >= 2t - 1 (2 of 3, 3 of 5: the shapes this wallet makes) the new rev
 // reaches t before the old one falls below t at every step.
 //
-// THE SIGN-IN NAME IS PRIVATE (§24C.1): the servers keep only ids; a name is guessable, so a wrong PIN costs a try at each server asked -
-// the sign-in stops after threshold + 1 evaluations with nothing opened, so a mistyped PIN costs at most three tries (2 of 3), at three servers.
+// THE SIGN-IN NAME IS PRIVATE (§24C.1): the servers keep only ids; a name is guessable, so a wrong PIN costs a try at each server asked.
+// Anybody who knows a name can put records under it (first come), so no count of evaluations stops a sign-in (kanban #6131): every server
+// holding the name is asked, at most once each, until a wallet opens. A wallet alone under its name is held by its own servers only, so a
+// mistyped PIN still costs one try at each of them: three (2 of 3).
 //
 // NO ONE SERVER CAN TEST THE PIN (kanban #4588): records are version 2 (sync-crypto.js) - the share masked by the server's POPRF output, the
 // auth key from K. A server answers its record with the evaluation; the page joins K from a threshold of masked shares and opens the blob,
@@ -52,18 +54,23 @@ export function plainError(message, { code = null, detail = null } = {}) {
   return e;
 }
 export const SIGNIN_CODE = Object.freeze({ TOO_FEW: 'too-few-answered', SILENT: 'not-found-some-silent', NO_WALLET: 'no-wallet', WRONG: 'wrong-name-or-pin',
-  WAIT: 'wait', LOCKED: 'locked', OLD_FORMAT: 'old-format', TWO_WALLETS: 'two-wallets' });
+  WAIT: 'wait', LOCKED: 'locked', OLD_FORMAT: 'old-format', TWO_WALLETS: 'two-wallets',
+  UNREAD: 'records-unread' });
 export const SAVE_CODE = Object.freeze({ FEW_SERVERS: 'too-few-backup-nodes', REFUSED: 'backup-refused', NOT_WRITTEN: 'backup-not-written', TAKEN: 'name-taken',
   LIMITED: 'too-many-new-wallets' });
 // kanban #5186 (measured on the live seats: every seat answered 429 "too many new records from this address" and the page said "a backup node
 // did not answer"): when every refusal was the seats' limit of new wallets per address, that is what the player is told
 // kanban #5193: with the wait the seats named (retry-after, the soonest of them) - "again in about 40 minutes", not only "later"
+const waitSay = (s) => (!Number.isFinite(s) || s <= 0 ? 'later' : s <= 90 ? 'in about a minute' : s < 5400 ? `in about ${Math.ceil(s / 60)} minutes` : `in about ${Math.round(s / 3600)} hours`);
 export const limitedSay = (waitS = null) => {
   const s = Number(waitS);
-  const when = !Number.isFinite(s) || s <= 0 ? 'later' : s <= 90 ? 'in about a minute' : s < 5400 ? `in about ${Math.ceil(s / 60)} minutes` : `in about ${Math.round(s / 3600)} hours`;
+  const when = waitSay(s);
   return `Too many new wallets were created from your internet connection recently. Please try again ${when}.`;
 };
 export const SYNC_DOOR_MS = 10000;
+// kanban #6131: one evaluation of a sign-in. They go one server after another: 14 servers x 4 s stay inside the 60 s a server keeps the
+// first one's nonce and inside the 120 s of the page
+const SIGNIN_EVAL_MS = 4000;
 const SEATS_ASKED_MOST = 5;
 const SEATS_ASKED_EVER = 16;     // kanban #4531: the most seats one read of the list asks
 const SEATS_AGREEING_LEAST = 2;   // kanban #4861: a server one seat alone names is never taken, whatever answered
@@ -96,7 +103,7 @@ async function door(fetcher, root, path, { method = 'GET', body = null, ms = SYN
     const init = { method, headers: body ? { 'content-type': 'application/json' } : {}, ...(body ? { body: JSON.stringify(body) } : {}) };
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') init.signal = AbortSignal.timeout(ms);
     const r = await fetcher(`${root}${path}`, init);
-    let b = null; try { b = peerAnswer(await r.json()); } catch { b = null; }   // kanban #6739
+    let b = null; try { b = peerAnswer(await r.json()); } catch { b = null; }   // kanban #6209: an object readable as text, or none
     const ra = r.headers && typeof r.headers.get === 'function' ? Number(r.headers.get('retry-after')) : NaN;
     return { status: r.status, body: b, retryAfter: Number.isFinite(ra) ? ra : null };
   } catch (e) { return { status: 0, body: null, why: String((e && e.message) || e) }; }
@@ -247,9 +254,9 @@ const probe = async (fetcher, s, name, ms = SYNC_DOOR_MS) => {
 
 /** POST /sync/eval + finalize: -> { out, nonce, record } or { status, why, retryAfter }. Counts one try at that server. `record`: the
  * bytes the server answered with the evaluation (kanban #4588: where the masked share comes from), or null. */
-async function evaluateAt(fetcher, s, id, pin) {
+async function evaluateAt(fetcher, s, id, pin, ms = SYNC_DOOR_MS) {
   const b = S.blindPin(pin, id, s.oprfPub);
-  const e = await door(fetcher, s.root, '/sync/eval', { method: 'POST', body: { id: toHex(id), blinded: toHex(b.blinded) } });
+  const e = await door(fetcher, s.root, '/sync/eval', { method: 'POST', body: { id: toHex(id), blinded: toHex(b.blinded) }, ms });
   if (e.status !== 200 || !e.body) return { status: e.status, why: (e.body && e.body.why) || e.why || `eval answered ${e.status}`, retryAfter: e.retryAfter };
   let out;
   try { out = S.finalizePin(pin, id, b, { evaluated: fromHex(e.body.evaluated), proof: fromHex(e.body.proof) }); }
@@ -263,15 +270,31 @@ async function evaluateAt(fetcher, s, id, pin) {
 function evalRecordOf(e, id, rev) {
   let rec; try { rec = e.record && S.decodeSyncRecord(e.record); } catch { return null; }
   if (!rec || rec.version !== S.SYNC_RECORD_VERSION || !rec.valid || toHex(rec.id) !== toHex(id) || rec.rev !== rev) return null;
+  // kanban #6131: only a record its OWNER key signed. A record signed by the auth key it names itself can name anybody's owner key and blob
+  // and would take a place in that wallet's group (no page writes one)
+  if (rec.signer !== S.SIGNER_OWNER) return null;
   let y; try { y = S.unmaskShare(e.out, id, rec.encShare); } catch { return null; }
   return { rec, x: rec.index, y };
 }
-/** All `k`-subsets of `list` with distinct share indexes (k <= 5, list <= 6: at most 20). */
+/** All `k`-subsets of `list` with distinct share indexes (a list is one group of groupShare, at most SYNC_MAX_COUNT = 5: at most 10). */
 function subsetsOf(list, k, from = 0, pick = []) {
   if (pick.length === k) return [pick];
   const out = [];
   for (let i = from; i < list.length; i++) if (!pick.some((p) => p.x === list[i].x)) out.push(...subsetsOf(list, k, i + 1, [...pick, list[i]]));
   return out;
+}
+
+/**
+ * kanban #6131: THE SHARES THAT CAN BELONG TOGETHER - one rev, threshold, count, owner key and blob: a wallet writes the same blob into each
+ * record of its set, and at most `count` of them. A group takes no more than `count` records, whatever share numbers they claim, so the joins
+ * stay few whatever is planted. -> the group `s` was put into, or null (full: `s` is not joined).
+ */
+function groupShare(groups, s) {
+  const k = `${s.h.rev}/${s.rec.threshold}/${s.rec.count}/${toHex(s.rec.ownerPub)}/${toHex(s.rec.blob)}`;
+  const list = groups.get(k) || [];
+  if (list.length >= s.rec.count) return null;
+  list.push(s); groups.set(k, list);
+  return list;
 }
 
 /** POST /sync/open with `auth` (kanban #4588: the record's K-derived auth key): -> { record (decoded) } or { status, why }. */
@@ -346,7 +369,19 @@ async function prepareAt(fetcher, s, id, pin, owner, shape, held, random) {
     if (p.status !== 201) return { why: `${(p.body && p.body.why) || p.why || `the placeholder answered ${p.status}`}${p.retryAfter ? `, again in ${p.retryAfter} s` : ''}`, limited: p.status === 429, retryAfter: p.retryAfter };
   }
   const e = await evaluateAt(fetcher, s, id, pin);
-  return e.out ? e : { why: e.why, retryAfter: e.retryAfter };
+  if (!e.out) return { why: e.why, retryAfter: e.retryAfter };
+  // kanban #6131: a held record that names another owner takes no write of ours - said here, before anything is written
+  let rec = null; try { rec = e.record && S.decodeSyncRecord(e.record); } catch { rec = null; }
+  return held && rec && toHex(rec.ownerPub) !== toHex(owner.pub) ? { why: 'another wallet\'s record is there', foreign: true } : e;
+}
+
+/**
+ * kanban #6131: may the records of `rest` (the targets still to write, in order) be written after `done` new ones? At every step, also when
+ * the very next write fails, t servers must hold the new rev or t good records must still be untouched.
+ */
+function staysOpen(rest, done, threshold) {
+  for (let j = 0; j <= rest.length; j++) if (Math.max(done + j, rest.slice(j).filter((t) => t.good).length) < threshold) return false;
+  return true;
 }
 
 export const COMMIT_AGAIN_MS = 1000;   // kanban #6115: the wait before a write without an answer is asked once more
@@ -384,8 +419,13 @@ async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, sh
 /**
  * WRITE A SET (create and re-share): `targets` [{ server, id, held, prep? }] in write order (servers new to the set first), K split t of n,
  * the blob sealed at `rev` under K. Phase 1 (placeholders + evaluations) for every target without a prep; a target refused there is replaced
- * by a fresh draw (when `draw` is given) - before any real record is written, so the set named in the blob is the set written. Phase 2 in
- * order; a failure stops the writes there and says so. -> { set, rev, written, failed: { server, why, refused } }.
+ * by a fresh draw (when `draw` is given) - before any real record is written, so the set named in the blob is the set written. Phase 2: a
+ * failure stops the writes there and says so. -> { set, rev, written, failed: { server, why, refused } }.
+ * kanban #6131: THE ORDER OF THE WRITES is not the order of the set - servers new to it first, then kept members without a good record
+ * (`good`: a record at the rev opened, unlocked), the good ones last; inside each part in the set's order. Before the first good record is
+ * written over, staysOpen is asked; when no order can give it (the new and the good records left are fewer than 2t - 1: a kept member took
+ * no write, or a 2 of 2 wallet) the writes stop there, failed, and the old records stand. A kept member without a good record that answers
+ * the write with a clear no does not end it: the others are written while t new records can still be reached (`failed` names it).
  */
 async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc = null, notes = null }) {
   const owner = S.ownerKeyOf(seed), shape = { threshold, count };
@@ -403,12 +443,13 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
         const p = await prepareAt(fetcher, t.server, t.id, pin, owner, shape, t.held, random);
         if (p.out) t = { ...t, prep: p };
         else {
+          if (p.foreign) t = { ...t, good: false };
           refused = `${t.server.host} did not take the share (${p.why || 'no answer'}) - `; refusals++;
           if (p.limited) { limits++; if (Number.isFinite(p.retryAfter) && p.retryAfter > 0) waitS = waitS === null ? p.retryAfter : Math.min(waitS, p.retryAfter); }
         }
       }
       if (t.prep) break;
-      if (!draw || tries >= 4) {
+      if (!draw || tries >= 4 || t.good) {   // kanban #6131: a server with a good record is never dropped from the set
         if (limitedMost()) throw plainError(limitedSay(waitS), { code: SAVE_CODE.LIMITED, detail: `${refused}${limits} of ${refusals} refusals were the limit of new records per address` });
         throw plainError('A backup node did not answer while your wallet was being saved. Nothing was saved. Please try again.',
           { code: SAVE_CODE.REFUSED, detail: `the sync server ${t.server.host} did not take the share - nothing was written to the others` });
@@ -432,14 +473,28 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   const set = ready.map((t) => t.server.node);
   const blob = await S.sealBlob(K, { seed: toHex(seed), set, created: nowMs(), nwc }, rev);   // kanban #4887: the NWC URI sealed with the seed
   const written = [];
-  for (let i = 0; i < ready.length; i++) {
+  const part = (t) => (t.fresh ? 0 : t.good ? 2 : 1);
+  const order = ready.map((_, i) => i).sort((a, b) => part(ready[a]) - part(ready[b]));
+  let checked = false, skipped = null;
+  for (const [k, i] of order.entries()) {
     const t = ready[i];
-    onStep(`Saving your encrypted backup (${i + 1} of ${count})…`, `writing share ${i + 1} of ${count} to ${t.server.host}`);
+    if (t.good && !checked) {
+      if (!staysOpen(order.slice(k).map((x) => ready[x]), written.length, threshold)) {
+        return { set, rev, written, failed: skipped || { server: t.server.node, why: 'not written: writing over it could leave no wallet', refused: true } };
+      }
+      checked = true;
+    }
+    onStep(`Saving your encrypted backup (${k + 1} of ${count})…`, `writing share ${k + 1} of ${count} to ${t.server.host}`);
     const c = await commitAt(fetcher, t.server, t.prep, { id: t.id, rev, threshold, count, index: shares[i].x, share: shares[i].y, blob, owner, K, notes });
-    if (!c.ok) return { set, rev, written, failed: { server: t.server.node, why: c.why, refused: c.refused === true } };
+    if (!c.ok) {
+      const failed = { server: t.server.node, why: c.why, refused: c.refused === true };
+      if (t.fresh || t.good || !failed.refused || written.length + order.length - k - 1 < threshold) return { set, rev, written, failed: skipped || failed };
+      skipped = skipped || failed;
+      continue;
+    }
     written.push(t.server.node);
   }
-  return { set, rev, written, failed: null };
+  return { set, rev, written, failed: skipped };
 }
 
 /**
@@ -569,10 +624,10 @@ async function createOnce({ name, pin, seed, servers, threshold = S.SYNC_DEFAULT
 
 /**
  * The one check of the PIN (kanban #4588): some `threshold` of the masked shares in `list` [{ x, y, rec, h, nonce }] gives a K that opens the
- * blob at `rev`; then the opens forgive the tries, signed with each record's K-derived auth key (a server whose record names another auth key
- * gets no signature). -> { K, blob, used } or null. kanban #4748: the blob's seed must be the one whose owner key signed the records used.
+ * blob at `rev`. No request is made here (kanban #6131). -> { K, blob, used } or null. kanban #4748: the blob's seed must be the one whose
+ * owner key signed the records used.
  */
-async function joinOpen(fetcher, list, threshold, rev) {
+async function joinOpen(list, threshold, rev) {
   let K = null, blob = null, used = null;
   for (const sub of subsetsOf(list, threshold)) {
     const cand = S.shamirJoin(sub.map(({ x, y }) => ({ x, y })));
@@ -583,54 +638,107 @@ async function joinOpen(fetcher, list, threshold, rev) {
     }
     blob = null;
   }
-  if (!K) return null;
-  for (const s of list) {
-    const auth = S.recordAuthKeyOf(K, s.h.id);
-    if (toHex(s.rec.authPub) === toHex(auth.pub)) await openAt(fetcher, s.h.server, s.h.id, auth, s.nonce);
-  }
-  return { K, blob, used };
+  return K ? { K, blob, used } : null;
 }
 
 /**
- * kanban #4748 (audit wf20 d1-collusion-client 2): NO NEWER REV FROM OUTSIDE THE WALLET. The holders not named in the opened wallet's set
- * (and not yet asked) are asked too; their records grouped by rev and shape, and a group whose threshold opens a blob under this PIN must
- * open the SAME seed - else two wallets answer this name and PIN, one of them made by servers that know the PIN, and the sign-in throws
- * (the 24 words still sign in). A holder whose record opens nothing (no PIN: a squatter, a leftover share) is no evidence and changes nothing,
- * so one server, or servers that do not know the PIN, cannot block a sign-in this way. Bounded: each holder asked at most once.
+ * The opens that forgive the tries, signed with each record's K-derived auth key (a server whose record names another auth key gets no
+ * signature), each server once. kanban #6131: an open tells its server that the password was right. A sign-in that returns a wallet opens
+ * that wallet's records; one that stops opens the records of every wallet that opened; no record whose K was not opened.
  */
-async function outsideAgrees(fetcher, { holders, evaluated, set, seed, pin }) {
-  const inSet = new Set(set);
-  const ask = holders.filter((p) => !p.locked && !inSet.has(p.server.node) && !evaluated.has(p.server.node));
-  if (!ask.length) return;
-  const answers = await Promise.all(ask.map(async (h) => ({ h, e: await evaluateAt(fetcher, h.server, h.id, pin) })));
-  const groups = new Map();   // rev/threshold/count -> [{ x, y, rec, h, nonce }]
-  for (const { h, e } of answers) {
-    if (!e.out) continue;
-    evaluated.set(h.server.node, { id: h.id, out: e.out, rev: h.rev });
-    const got = evalRecordOf(e, h.id, h.rev);
-    if (!got) continue;
-    const k = `${h.rev}/${got.rec.threshold}/${got.rec.count}`;
-    if (!groups.has(k)) groups.set(k, []);
-    groups.get(k).push({ ...got, h, nonce: e.nonce });
-  }
-  for (const list of groups.values()) {
-    const t = list[0].rec.threshold;
-    if (new Set(list.map((s) => s.x)).size < t) continue;
-    const j = await joinOpen(fetcher, list, t, list[0].h.rev);
-    if (j && String(j.blob.seed).toLowerCase() !== String(seed).toLowerCase()) {
-      throw plainError('Two different wallets answer to this username and password, so some nodes may not be honest. Please restore with your 12 or 24 words.',
-        { code: SIGNIN_CODE.TWO_WALLETS, detail: 'two different wallets open under this sign-in name and PIN - some sync servers are lying' });
+async function forgiveTries(fetcher, joins) {
+  const done = new Set();
+  for (const { K, list } of joins) {
+    for (const s of list) {
+      const auth = S.recordAuthKeyOf(K, s.h.id);
+      if (done.has(s.h.server.node) || toHex(s.rec.authPub) !== toHex(auth.pub)) continue;
+      done.add(s.h.server.node);
+      await openAt(fetcher, s.h.server, s.h.id, auth, s.nonce);
     }
   }
 }
 
 /**
- * SIGN IN: every sync server asked for its lookup id; the newest rev whose holders open a threshold of shares under this PIN gives K,
- * the blob gives the seed and the set. Stops after threshold + 1 evaluations with nothing opened (wrong name or PIN: at most three tries
- * spent for 2 of 3 - one more than the threshold, so one holder answering a bad share does not stop a right PIN).
- * -> { seed (32), set, rev, threshold, count, created, opened: Map(node -> { id, out }), holders, missing, needsReshare, locked: [node] }.
+ * kanban #6131: NO TRY AT A RECORD THAT CANNOT MAKE A WALLET - the holders whose group (rev, threshold and count as their probes say) has
+ * at least `threshold` of them, locked ones counted. An old record alone at its rev is never asked, so it cannot use up its ten tries; a
+ * probe that lies only leaves its own record out.
  */
-export async function signInPortableWallet({ name, pin, servers, fetcher = fetch, onStep = () => {}, ms = SYNC_DOOR_MS } = {}) {
+function couldBeWhole(holders) {
+  const keyOf = (p) => `${p.rev}/${p.threshold}/${p.count}`, size = new Map();
+  for (const p of holders) size.set(keyOf(p), (size.get(keyOf(p)) || 0) + 1);
+  return holders.filter((p) => size.get(keyOf(p)) >= p.threshold);
+}
+
+/**
+ * kanban #4748 (audit wf20 d1-collusion-client 2): NO NEWER REV FROM OUTSIDE THE WALLET. Every holder that could make a wallet
+ * (couldBeWhole), is not locked and not yet asked is asked too - in the opened wallet's set or not (kanban #6131: its maker chose that set, and can name anybody's servers in it); their records and the ones read so far (`read`, kanban #6131) are grouped by rev, shape and owner key,
+ * and a group whose threshold opens a blob under this PIN must
+ * open the SAME seed - else two wallets answer this name and PIN, one of them made by servers that know the PIN, and the sign-in stops
+ * (the 24 words still sign in). A holder whose record opens nothing (no PIN: a squatter, a leftover share) is no evidence and changes nothing,
+ * so one server, or servers that do not know the PIN, cannot block a sign-in this way. Bounded: each holder asked at most once.
+ * -> { same, other }: [{ K, list }] of the groups that opened the same seed, and of those that opened another one (the caller stops, or
+ * with a device's mark leaves them out).
+ */
+async function outsideAgrees(fetcher, { holders, evaluated, asked, read, seed, pin }) {
+  const ask = holders.filter((p) => !p.locked && !asked.has(p.server.node));
+  if (!ask.length) return { same: [], other: [] };   // what was read alone was tried as it came in
+  const answers = await Promise.all(ask.map(async (h) => ({ h, e: await evaluateAt(fetcher, h.server, h.id, pin, SIGNIN_EVAL_MS) })));
+  const groups = new Map();   // groupShare: [{ x, y, rec, h, nonce }]
+  const add = (s) => groupShare(groups, s);
+  read.forEach(add);
+  for (const { h, e } of answers) {
+    if (!e.out) continue;
+    evaluated.set(h.server.node, { id: h.id, out: e.out, rev: h.rev });
+    const got = evalRecordOf(e, h.id, h.rev);
+    if (got) add({ ...got, h, nonce: e.nonce });
+  }
+  const same = [], other = [];
+  for (const list of groups.values()) {
+    const t = list[0].rec.threshold;
+    if (new Set(list.map((s) => s.x)).size < t) continue;
+    const j = await joinOpen(list, t, list[0].h.rev);
+    if (!j) continue;
+    (String(j.blob.seed).toLowerCase() === String(seed).toLowerCase() ? same : other).push({ K: j.K, list });
+  }
+  return { same, other };
+}
+
+/**
+ * kanban #6131: the locked records that could be another whole wallet - grouped by threshold and count as their probes say, a group of at
+ * least `threshold` servers. -> { locked, threshold, count } or null.
+ */
+function wholeLocked(holders) {
+  const groups = new Map();
+  for (const p of holders.filter((h) => h.locked)) {
+    const k = `${p.threshold}/${p.count}`;
+    const g = groups.get(k) || { locked: 0, threshold: p.threshold, count: p.count };
+    g.locked++; groups.set(k, g);
+  }
+  return [...groups.values()].find((g) => g.locked >= g.threshold) || null;
+}
+
+const UNREAD_SAY = "This name's records could not be read. Please sign in with your 12 or 24 words.";
+
+/** kanban #6131: records-unread - the wallet of the device's mark did not open and no other one is taken; the 24 words sign in. */
+function unreadRefusal(holders) {
+  const whole = wholeLocked(holders);
+  return plainError(UNREAD_SAY, { code: SIGNIN_CODE.UNREAD,
+    detail: whole ? `${whole.locked} locked record(s) of a ${whole.threshold} of ${whole.count} wallet under this name` : 'another wallet than the one this device knows under this name opened' });
+}
+
+/**
+ * SIGN IN: every sync server asked for its lookup id; the newest rev whose holders open a threshold of shares under this PIN gives K,
+ * the blob gives the seed and the set. No overall stop (kanban #6131): records other people put under the name - strangers, or a second
+ * player who created it at the same moment (kanban #6132) - must not use up the tries of the owner's sign-in. Each holder is asked at most
+ * once, and only one that could make a wallet (couldBeWhole): a wrong name or PIN spends one try at each of them (a wallet alone: its
+ * `count` servers; a name others wrote to: all of them).
+ * kanban #6131 (ruled): locked records stop nothing - anybody who knows the name can lock records. Without a `mark` (walletMarkOf, kept
+ * after a sign-in by words) the wallet that opens is returned, with `unread: true` when locked records could be another whole wallet; with
+ * a `mark`, no other wallet is returned - another one that opens is passed over, and the marked one is taken beside it (none: records-unread).
+ * -> { seed (32), set, rev, threshold, count, created, opened: Map(node -> { id, out }), holders, missing, needsReshare, locked: [node],
+ *      unread? }.
+ */
+export async function signInPortableWallet({ name, pin, servers, fetcher = fetch, onStep = () => {}, ms = SYNC_DOOR_MS, mark = null } = {}) {
   const why = signInNameRefusal(name) || (String(pin ?? '').length ? null : 'Please type your password.');
   if (why) throw new Error(why);
   onStep('Looking for your wallet…', `asking ${(servers || []).length} sync servers for this name`);
@@ -644,58 +752,113 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
       : plainError('There is no wallet with this username. Check the username, or create a new wallet.', { code: SIGNIN_CODE.NO_WALLET, detail: 'no wallet under this sign-in name' });
   }
   const revs = [...new Set(holders.map((p) => p.rev))].sort((a, b) => (a < b ? 1 : a > b ? -1 : 0));
-  // kanban #4588: no server refuses a wrong PIN any more (it cannot tell) - the page stops after threshold + 1 evaluations that opened nothing
+  // kanban #4588: no server refuses a wrong PIN any more (it cannot tell) - a wrong PIN is told by nothing opening. kanban #6131: `most`
+  // (threshold + 1) stops nothing; it only says how many proven records make the final words "wrong" when no join was tried
   const most = Math.min(S.SYNC_MAX_COUNT, Math.max(2, ...holders.map((p) => (Number.isInteger(p.threshold) ? p.threshold : 2)))) + 1;
+  const whole = couldBeWhole(holders);   // kanban #6131: only these are asked
   const evaluated = new Map();   // node -> { id, out, rev }: every proven evaluation of this sign-in
-  // kanban #4768: only evaluations that answered a valid record of the rev asked (proven holders) count toward the wrong-PIN stop - two
-  // seats outside the set that claim a newer rev and answer no record could otherwise spend the budget before an honest holder is asked
-  // and tell the player "wrong PIN"; each server is still asked at most once, so the evaluations stay bounded by the servers
+  // kanban #4768: only evaluations that answered a valid record of the rev asked (proven holders) count toward "wrong PIN" - seats that
+  // claim a rev and answer no record are no evidence about the PIN; each server is asked at most once, so the evaluations stay bounded by
+  // the servers
   let joinFailed = false, oldFormat = 0, proven = 0;
+  const unmarked = [];   // [{ K, list }] of the wallets that opened and are not the one of `mark`
   const waits = [];
+  // kanban #6131: what cannot be judged - locked records (here; at an evaluation below), servers that ask to wait, silent servers
+  let shut = locked.length, silent = probes.filter((p) => p.exists === null).length;
+  const shares = new Map();   // groupShare: [{ x, y, rec, h, nonce }] (kanban #6131: the shares of one wallet together; the rev is in its key)
+  const read = [];   // every record that answered, of every rev and owner: [{ x, y, rec, h, nonce }] (kanban #6131)
+  const asked = new Set();   // kanban #6131: every node sent an evaluation, answered or not - none is asked twice
   for (const rev of revs) {
-    const group = holders.filter((p) => p.rev === rev && !p.locked);
-    const shares = new Map();   // threshold/count key -> [{ x, y, rec, h, nonce }]
+    const group = whole.filter((p) => p.rev === rev && !p.locked);
     for (const [at, h] of group.entries()) {
-      if (proven >= most) break;
       onStep(`Loading your wallet (backup ${at + 1} of ${group.length})…`, `opening the share at ${h.server.host}`);
-      const e = await evaluateAt(fetcher, h.server, h.id, pin);
-      if (!e.out) { if (e.status === 429) waits.push(e.retryAfter); continue; }
+      asked.add(h.server.node);
+      const e = await evaluateAt(fetcher, h.server, h.id, pin, SIGNIN_EVAL_MS);
+      if (!e.out) {
+        if (e.status === 429) waits.push(e.retryAfter); else if (e.status === 423) shut++; else if (e.status === 0 || e.status >= 500) silent++;
+        continue;
+      }
       evaluated.set(h.server.node, { id: h.id, out: e.out, rev });
       const got = evalRecordOf(e, h.id, rev);
       if (!got) { try { if (e.record && S.decodeSyncRecord(e.record).version === 1) oldFormat++; } catch { /* not a record */ } continue; }
       proven++;
-      const k = `${got.rec.threshold}/${got.rec.count}`;
-      const list = shares.get(k) || []; list.push({ ...got, h, nonce: e.nonce }); shares.set(k, list);
-      if (new Set(list.map((s) => s.x)).size < got.rec.threshold) continue;
+      const share = { ...got, h, nonce: e.nonce };
+      read.push(share);
+      const list = groupShare(shares, share);
+      if (!list || new Set(list.map((s) => s.x)).size < got.rec.threshold) continue;
       // the one check of the PIN: some threshold of the masked shares gives a K that opens the blob
-      const j = await joinOpen(fetcher, list, got.rec.threshold, rev);
+      const j = await joinOpen(list, got.rec.threshold, rev);
       if (!j) { joinFailed = true; continue; }
       const { blob, used } = j;
+      // kanban #6131: with a mark, another wallet is passed over before anybody else is asked - the loop goes on to the marked one
+      if (mark != null && mark !== walletMarkOf(fromHex(blob.seed))) { unmarked.push({ K: j.K, list }); continue; }
       const set = blob.set.map((n) => String(n).toLowerCase());
       // kanban #4748: the wallet just opened is checked against the holders OUTSIDE its set - two seats that know the PIN could otherwise
       // serve a rev of their own (a seed they chose, its blob naming only them) and be taken first: a threshold of other holders opening
       // another wallet under this name and PIN fails the sign-in closed
-      await outsideAgrees(fetcher, { holders, evaluated, set, seed: blob.seed, pin });
+      const { same, other } = await outsideAgrees(fetcher, { holders: whole, evaluated, asked, read, seed: blob.seed, pin });
+      if (mark == null && other.length) {
+        // kanban #6131: the password was right for each of them - their tries are given back before the stop
+        await forgiveTries(fetcher, [{ K: j.K, list }, ...same, ...other]);
+        throw plainError('Two different wallets answer to this username and password, so some nodes may not be honest. Please restore with your 12 or 24 words.',
+          { code: SIGNIN_CODE.TWO_WALLETS, detail: 'two different wallets open under this sign-in name and PIN - some sync servers are lying' });
+      }
+      await forgiveTries(fetcher, [{ K: j.K, list }, ...same]);
+      // kanban #6131: which servers answered a record of this wallet at this rev - the re-share's good records
+      const ours = toHex(S.ownerKeyOf(fromHex(blob.seed)).pub);
+      for (const x of [...read, ...same.flatMap((g) => g.list)]) if (x.h.rev === rev && toHex(x.rec.ownerPub) === ours) evaluated.get(x.h.server.node).own = true;
       const byNode = new Map((servers || []).map((s) => [s.node, s]));
       const holdsRev = new Set(holders.filter((p) => p.rev === rev && !p.locked).map((p) => p.server.node));
       const missing = set.filter((n) => !byNode.has(n) || !holdsRev.has(n));
       const rec = used[0].rec;
       return { seed: fromHex(blob.seed), set, rev, threshold: rec.threshold, count: rec.count, created: blob.created, nwc: typeof blob.nwc === 'string' ? blob.nwc : null, opened: evaluated, holders, missing,
-        needsReshare: missing.length > 0 || set.length < rec.count, locked };
+        needsReshare: missing.length > 0 || set.length < rec.count, locked, ...(mark == null && wholeLocked(holders) ? { unread: true } : {}) };
     }
+  }
+  if (unmarked.length) {
+    await forgiveTries(fetcher, unmarked);
+    throw unreadRefusal(holders);
   }
   if (oldFormat && !joinFailed) {
     throw plainError('This wallet was saved by an older version of this page and can no longer be opened with a password. Please restore with your 12 or 24 words.',
       { code: SIGNIN_CODE.OLD_FORMAT, detail: 'a record of the old format (kanban #4588)' });
   }
-  if (joinFailed || proven >= most) throw plainError('Wrong username or password.', { code: SIGNIN_CODE.WRONG });
+  // kanban #6131: "wrong" only when sure. What was not judged can be the player's own wallet: alone (as many as the smallest threshold named),
+  // or with the shares of a group below its threshold (read here, or never asked: a record alone by its probe) - then what stands in the way
+  // is said, not "wrong", which records somebody else planted under the name may have caused
+  const sayNo = joinFailed || proven >= most;
+  const unjudged = shut + waits.length + silent;
+  const unasked = new Map();
+  for (const p of holders.filter((h) => !h.locked && !asked.has(h.server.node))) {
+    const k = `${p.rev}/${p.threshold}/${p.count}`;
+    unasked.set(k, { n: (unasked.get(k)?.n || 0) + 1, t: p.threshold });
+  }
+  const partial = [...[...shares.values()].map((l) => ({ n: new Set(l.map((x) => x.x)).size, t: l[0].rec.threshold })), ...unasked.values()];
+  const mayBeOwn = unjudged > 0 && (unjudged >= Math.min(...holders.map((p) => p.threshold)) || partial.some((g) => g.n < g.t && g.n + unjudged >= g.t));
+  if (sayNo && !mayBeOwn) throw plainError('Wrong username or password.', { code: SIGNIN_CODE.WRONG });
+  // kanban #6131: the readable records say no, and a locked one could be the player's own - anybody who knows the name can lock a record, so
+  // both are named
+  if (sayNo && shut && !waits.length) {
+    throw plainError(`Either the password is wrong, or this wallet is locked after too many tries. Check the password, or open the wallet with your 12 or 24 words.`,
+      { code: SIGNIN_CODE.LOCKED, detail: `locked at ${shut} sync server(s), and the records read do not open` });
+  }
   if (waits.length) {
     const s = Math.min(...waits.filter(Number.isFinite));
+    // kanban #6131: with a locked record among them waiting may open nothing, and anybody can make a record ask to wait
+    if (shut) {
+      throw plainError(`Too many tries. Some nodes ask to wait, others have locked this wallet. Try again ${waitSay(s)}, or open it with your 12 or 24 words.`,
+        { code: SIGNIN_CODE.WAIT, detail: `${waits.length} sync server(s) ask to wait before the next try (${s} s), ${shut} locked` });
+    }
     throw plainError(`Too many tries. Please wait${Number.isFinite(s) ? ` ${s} seconds` : ' a moment'} and try again.`, { code: SIGNIN_CODE.WAIT, detail: `the sync servers ask to wait before the next try (${s} s)` });
   }
   if (locked.length) {
     throw plainError('This wallet is locked after too many wrong passwords. Restore with your 12 or 24 words (or use a device that is still signed in) to unlock it.',
       { code: SIGNIN_CODE.LOCKED, detail: `locked at ${locked.length} sync server(s)` });
+  }
+  // kanban #6131: `unheard` - the page does not ask again by itself here, every round costs a try
+  if (sayNo && silent) {
+    throw Object.assign(plainError("Either the password is wrong, or nodes with this name's records do not answer. Try again in a minute, or sign in with your 12 or 24 words.",
+      { code: SIGNIN_CODE.UNREAD, detail: `${silent} sync server(s) did not answer: the password cannot be told wrong` }), { unheard: true });
   }
   throw plainError('Not enough of your wallet backups answered. Please try again in a minute, or restore with your 12 or 24 words.',
     { code: SIGNIN_CODE.TOO_FEW, detail: 'fewer sync servers than the threshold opened a share' });
@@ -723,7 +886,9 @@ export async function resharePortableWallet({ name, pin, newPin = null, signedIn
   const top = [...probes.filter((p) => p.exists && mine.has(p.server.node)).map((p) => p.rev), BigInt(signedIn.rev)].reduce((a, b) => (a > b ? a : b), 1n);
   const rev = top + 1n;
   if (rev >= (1n << 64n) - 1n) throw plainError('Your wallet backups could not be refreshed.', { detail: `a server of this wallet's set names rev ${top}: no higher rev fits - re-share refused` });
-  const keep = set.filter((n) => byNode.has(n) && (opened.has(n) || probes.some((p) => p.server.node === n && p.exists && p.rev === BigInt(signedIn.rev))))
+  // kanban #6131: a member of the set with an unlocked record at another rev is kept and written over too - the sign-in asks no record that
+  // stands alone at its rev (a re-share cut off half way), so it is not in `opened`
+  const keep = set.filter((n) => byNode.has(n) && (opened.has(n) || probes.some((p) => p.server.node === n && p.exists && (p.rev === BigInt(signedIn.rev) || (p.rev >= 2n && !p.locked)))))
     .map((n) => byNode.get(n)).slice(0, count);
   const free = probes.filter((p) => p.exists === false && !mine.has(p.server.node)).map((p) => p.server);
   let fresh;
@@ -731,23 +896,39 @@ export async function resharePortableWallet({ name, pin, newPin = null, signedIn
   catch (e) { throw plainError('Not enough backup nodes are online right now to refresh your wallet backups.', { code: SAVE_CODE.FEW_SERVERS, detail: String((e && e.message) || e) }); }
   const draw = (o) => drawSyncServers(free, { count: 1, random, ...o });
   const idAt = (s) => probes.find((p) => p.server === s).id;
-  const prepOf = (s) => (newPin == null && opened.has(s.node) ? { out: opened.get(s.node).out, nonce: null } : null);
+  // kanban #6131: a good record is one of the rev the sign-in opened, unlocked, of the wallet's shape - and, where the sign-in read it, this
+  // wallet's. A server silent now keeps what the sign-in read there. It is written over after every other one (writeSet).
+  const good = (s) => {
+    const p = probes.find((x) => x.server === s), o = opened.get(s.node), at = BigInt(signedIn.rev);
+    const read = o && o.rev === at;   // the sign-in had its record of this rev
+    if (p.exists === null) return !!(read && o.own);
+    return p.exists && !p.locked && p.rev === at && p.threshold === threshold && p.count === count && (!read || !!o.own);
+  };
+  // a server without a good record is asked again (prepareAt), so a lock or another owner's record shows before anything is written
+  const prepOf = (s) => (newPin == null && opened.has(s.node) && good(s) ? { out: opened.get(s.node).out, nonce: null } : null);
   const targets = [...fresh.map((s) => ({ server: s, id: idAt(s), held: false, fresh: true })),
-    ...keep.map((s) => ({ server: s, id: idAt(s), held: true, prep: prepOf(s) }))];
+    ...keep.map((s) => ({ server: s, id: idAt(s), held: true, prep: prepOf(s), good: good(s) }))];
   return writeSet({ fetcher, name, pin: usePin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc: nwc === undefined ? (signedIn.nwc || null) : nwc });
 }
 
-/** UNLOCK by the owner key (the seed: the 24 words, or a device signed in): a SYNC_UNLOCK to every server holding a locked record. */
-export async function unlockPortableWallet({ name, seed, servers, fetcher = fetch, nowMs = () => Date.now() } = {}) {
+/**
+ * UNLOCK by the owner key (the seed: the 24 words, or a device signed in): a SYNC_UNLOCK to every server holding a locked record - with
+ * `every`, to every server holding a record (kanban #6131: a server takes it only from the record's owner key, so one ok shows that this
+ * wallet has a record under the name). Each server is asked on its own; `onOwner` is called at the first ok, not after the slowest server.
+ * -> [{ node, ok, status }] of the servers asked.
+ */
+export async function unlockPortableWallet({ name, seed, servers, fetcher = fetch, nowMs = () => Date.now(), every = false, onOwner = () => {} } = {}) {
   const owner = S.ownerKeyOf(seed);
-  const probes = await Promise.all((servers || []).map((s) => probe(fetcher, s, name)));
-  const out = [];
-  for (const p of probes.filter((x) => x.exists && x.locked)) {
+  let told = false;
+  const out = await Promise.all((servers || []).map(async (s) => {
+    const p = await probe(fetcher, s, name, 3000);   // kanban #6131: a dead server must not use up the page's wait
+    if (!p.exists || !(every || p.locked)) return null;
     const u = S.encodeSyncUnlock({ id: p.id, atMs: nowMs() }, owner.secret);
-    const r = await door(fetcher, p.server.root, '/sync/unlock', { method: 'POST', body: { unlock: toHex(u) } });
-    out.push({ node: p.server.node, ok: r.status === 200, status: r.status });
-  }
-  return out;
+    const r = await door(fetcher, s.root, '/sync/unlock', { method: 'POST', body: { unlock: toHex(u) } });
+    if (r.status === 200 && !told) { told = true; onOwner(); }
+    return { node: s.node, ok: r.status === 200, status: r.status };
+  }));
+  return out.filter(Boolean);
 }
 
 /**
@@ -823,6 +1004,34 @@ export function keptAccountServers({ name, store, census = null, localOk = false
     return out.length >= 2 ? out : null;
   } catch { return null; }
 }
+// ---- the wallet this device knows under a name (kanban #6131)
+
+export const WALLET_MARK_PREFIX = 'arena.sync.wallet.';
+/** A one-way mark of the wallet of `seed`: a tagged hash of its owner public key - never the seed, a password or a key. */
+export function walletMarkOf(seed) {
+  return toHex(sha256(new Uint8Array([...new TextEncoder().encode('arena.sync.wallet-mark\n'), ...S.ownerKeyOf(seed).pub])));
+}
+const markKey = (name, store, opts) => { const k = accountKey(name, store, opts); return k && WALLET_MARK_PREFIX + k.slice(ACCOUNT_SERVERS_PREFIX.length); };
+/** Keep, for `name` on this device, the mark of `seed` (a sign-in by words). -> true when kept. */
+export function keepWalletMark({ name, store, seed, random = randomBytes } = {}) {
+  try {
+    const k = markKey(name, store, { make: true, random });
+    return !!k && store.set(k, walletMarkOf(seed)) !== false;
+  } catch { return false; }
+}
+/** This device's mark for `name`, or null. */
+export function keptWalletMark({ name, store } = {}) {
+  try {
+    const k = markKey(name, store);
+    const m = k ? store.get(k) : null;
+    return typeof m === 'string' && HEX64_RE.test(m) ? m : null;
+  } catch { return null; }
+}
+/** Forget this device's mark for `name` (a new wallet was made under it). */
+export function forgetWalletMark({ name, store } = {}) {
+  try { const k = markKey(name, store); if (k) { if (typeof store.del === 'function') store.del(k); else store.set(k, ''); } } catch { /* nothing kept */ }
+}
+
 /** Forget this device's kept servers for `name`. */
 export function forgetAccountServers({ name, store } = {}) {
   try { const k = accountKey(name, store); if (k) { if (typeof store.del === 'function') store.del(k); else store.set(k, ''); } } catch { /* nothing kept */ }

@@ -4,6 +4,7 @@
 // is not settled by this arbiter") and no claim was ever paid. Now liquidationFromSeats settles on a halt proof a strict majority of the seats list - re-checked
 // on the arbiter's own census (haltProofFromSeats: halt-proof.js over every seat's signed observations), voided by a signed observation of a later session, its
 // clocks from the proof's halt height; a signed HALTED record is settled as before, and with both the earlier halt height counts.
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -16,7 +17,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
 const { liquidationFromSeats, verifyHaltRecord } = arbiter;
 const FED = new Uint8Array(32).fill(0x39), FID = toHex(FED);
-const NET = new Uint8Array(32).fill(0x10);
+const NET = NETWORK_ID_REGTEST;
 const INVITE = inviteForGuardians(FED, Array.from({ length: 7 }, (_, i) => ({ peer: i, url: `wss://g${i}.example` })));
 const inviteFederationId = (inv) => fromHex(readInvite(inv).federationId);
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };

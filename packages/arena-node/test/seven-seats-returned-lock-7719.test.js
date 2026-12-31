@@ -16,12 +16,14 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound, openLockRound } from './lock-round-fixture.js';
 import { entryFeeBpsForRound } from '../../arena-protocol/src/reserves.js';
 import { b32, rand, secretScalar, STAKE } from './window-fixture.js';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { feldmanGroup } from '../src/curve.js';
 import { Forfeit } from '../src/forfeit.js';
 import { serve, STAKE_LOCK_HEADER } from '../src/server.js';
+import { commitAsk, shareAsk } from './seat-ask.js';
 import { decodeCommitments, encodeCommitments } from '../src/pool-wire.js';
 import { dealHandout, encodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { FIELD, scalarFrom32 } from '../../arena-protocol/src/shares.js';
@@ -100,7 +102,7 @@ async function stand(old) {
   try {
     assert.equal(first.needed, NEEDED, 'setup: five of seven');
     skipTo(Number(first.c.committeeTimeMs) + 20);
-    const key = b32(0x41), preimage = secretScalar(), outpoint = { txid: rand(32), outIdx: 0n };
+    const { key, secret } = keyPair(), preimage = secretScalar(), outpoint = { txid: rand(32), outIdx: 0n };
     const gone = await entryOf(first, key, preimage, outpoint);
     await first.port.put(outpoint, gone.fields);
     const shown = { [STAKE_LOCK_HEADER]: JSON.stringify({ outpoint: `${toHex(outpoint.txid)}:0`, fields: lockFieldsToJson(gone.fields) }) };
@@ -123,7 +125,7 @@ async function stand(old) {
       assert.ok(d.round.stakeLock(gone.eid) && !d.round.stakeSeen(gone.eid), 'setup: the old entry still holds the lock, uncounted');
       assert.ok(!d.round.stakeLock(mine.eid), 'setup: the new entry holds no stake yet');
     }
-    return { first, gone, mine, outpoint };
+    return { first, gone, mine, outpoint, sig: returnSig(first, gone.eid, { outpoint, fields: gone.fields }, secret) };
   } catch (e) { await first.close(); throw e; }
 }
 
@@ -143,15 +145,15 @@ function holdShares(port) {
 }
 
 /** Every seat is asked for its share of the return over one list of all seven; `inside` runs while all seven wait for the federation. */
-async function askEverySeat(first, gone, inside) {
-  const q = `round=${toHex(first.rid)}&entry=${toHex(gone.eid)}`, list = [];
-  for (const d of first.nodes) list.push(...decodeCommitments((await taken(post(d, `/forfeit-commit?${q}`), 'the lock falls due back: commit')).bytes));
+async function askEverySeat(first, gone, sig, inside) {
+  const q = `round=${toHex(first.rid)}&entry=${toHex(gone.eid)}&sig=${sig}`, list = [];
+  for (const d of first.nodes) { const a = commitAsk(first.nodes[0], first.rid, gone.eid); list.push(...decodeCommitments((await taken(post(d, `/forfeit-commit?${q}${a.more}`, undefined, a.headers), 'the lock falls due back: commit')).bytes)); }
   assert.equal(list.length, SEATS, 'setup: seven commitments');
   list.sort((a, b) => Number(a.id) - Number(b.id));
   const body = encodeCommitments(list), hold = holdShares(first.port);
   let asks;
   try {
-    asks = first.nodes.map((d) => post(d, `/forfeit-share?${q}`, body));
+    asks = first.nodes.map((d) => post(d, `/forfeit-share?${q}`, body, shareAsk(first.nodes[0], first.rid, gone.eid, body)));
     const early = await Promise.race([hold.all, ...asks]);
     assert.equal(early, 'held', `a seat answered before all seven waited for the federation: ${early === 'held' ? '' : said(early)}`);
     await inside();
@@ -160,10 +162,10 @@ async function askEverySeat(first, gone, inside) {
 }
 
 async function run({ old = 0, takeOver }) {
-  const { first, gone, mine, outpoint } = await stand(old);
+  const { first, gone, mine, outpoint, sig } = await stand(old);
   try {
     const locked = [];
-    const { q, answers } = await askEverySeat(first, gone, async () => {
+    const { q, answers } = await askEverySeat(first, gone, sig, async () => {
       if (takeOver) for (const d of first.nodes) locked.push(await post(d, `/lock?entry=${toHex(mine.eid)}`, lockBody(mine.fields)));
     });
     const gave = answers.filter((r) => r.status === 200).length;

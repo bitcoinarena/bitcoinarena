@@ -82,6 +82,6 @@ test('the lobby asks before a second entry: nothing is paid on the first tap, th
 });
 test('the page takes the order and the words from there', () => {
   const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  assert.ok(html.includes('ARENACLIENT.pocketOrder(window.sessionStorage, named.roundIdHex, player.order || 0)') && html.includes('r.funded ? ARENACLIENT.pocketPaidBefore('));
+  assert.ok(html.includes('ARENACLIENT.pocketOrder(window.sessionStorage, named.roundIdHex, i)') && html.includes('r.funded ? ARENACLIENT.pocketPaidBefore('));
   assert.match(readFileSync(new URL('../tools/bundle.js', import.meta.url), 'utf8'), /pocketOrder: pocketOrder, pocketPaidBefore: pocketPaidBefore/);
 });

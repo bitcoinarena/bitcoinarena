@@ -30,7 +30,7 @@ function seat({ stake = 100000n } = {}) {
     const tablesSeated = new Set(), committeeDrawn = new Map(), listingKept = new Map(), makeClaimKey = () => {}, seatTable = () => {};
     const hooks = { ${cut('    onSeated: (rid, role, seated, contract = null,', '    } }) : null;')} } };
     const text = (res, status, why) => ({ status, why });
-    const refusedLock = async (req, url, res = null) => { ${cut("      if (req.method === 'POST' && url.pathname === '/refused-lock') {", "        // A STRANGER'S UNCLAIMED COPY IN ANOTHER ROUND")} round.stakeLockHolding(); return text(res, 201, 'went on'); } };
+    const refusedLock = async (req, url, res = null) => { ${cut("      if (req.method === 'POST' && url.pathname === '/refused-lock') {", '        // A LOCK A PEER TOOK IN TIME')} round.stakeLockHolding(); return text(res, 201, 'went on'); } };
     const entry = (contract, res = null) => { ${line('        { const why = offerRefusalOfRound(contract.roundId); if (why) return text(res, 409, `entry refused:')} return text(res, 201, 'taken'); };
     const handout = async (rid, { accepted = false, lockMade = null } = {}) => { const handout = { roundId: rid }, roundContract = round.contractOf(rid), lockShown = async () => null; ${cut(SRC.includes('    const played = accepted ? null : playedHere(') ? '    const played = accepted ? null : playedHere(' : '    { const why = accepted ? null : (offerRefusal(', '    // NO HANDOUT FOR A HEAD-TO-HEAD ROUND WHOSE')} return { ok: true }; };
     return { refusedLock, entry, handout, listed: (rid) => playedListed(rid, round.contractOf(rid)).played, onSeated: hooks.onSeated };`;

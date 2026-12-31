@@ -95,6 +95,48 @@ export function knowledgeIsProven({ id, commitment, proof, curve } = {}) {
   return toHex(rhs) === toHex(R) ? { ok: true } : refuse;
 }
 
+/**
+ * THE DEALER KNOWS THE SECRET OF THE KEY ITS SHARES ARE SEALED WITH (#6273, ruling 22072).
+ *
+ * A Schnorr proof of knowledge under its own tag, bound to the scope (a claim key's epoch id, a census key's run id), the dealer, the
+ * ephemeral key and the deal's id. It is no field of the deal: it travels beside it, so no signed byte changes. Keys are x-only, so
+ * the proof is for the even-y point of the ephemeral key: the prover negates its secret when its own point is odd, the verifier lifts to even.
+ * Written as R's x (32) || s (32), R even; s*G = R + c*E.
+ */
+const dealerChallenge = (rx, { scopeId, from, ephemeralPubkey, dealId }) =>
+  mod(bytesToBigInt(taggedHash(TAG.dealerProof, cat(rx, scopeId, from, ephemeralPubkey, dealId))));
+const four32 = (o) => [o.scopeId, o.from, o.ephemeralPubkey, o.dealId].every((b) => b instanceof Uint8Array && b.length === 32);
+/** Point and scalar of `v` with even y. */
+const evenY = (v, curve) => { const P = curve.pointFromScalar(v); return P[0] === 0x02 ? { P, v } : { P: cat(Uint8Array.of(0x02), P.subarray(1)), v: FIELD - v }; };
+
+export function proveDealer({ scopeId, from, ephemeralPubkey, dealId, ephemeralSecret, curve }) {
+  const about = { scopeId, from, ephemeralPubkey, dealId };
+  if (!four32(about)) throw new Error('a dealer\'s proof names its scope, dealer, ephemeral key and deal by 32 bytes each');
+  const secret = mod(scalarFrom32(ephemeralSecret));
+  if (secret === 0n) throw new Error('an ephemeral secret of zero has no point');
+  const E = evenY(secret, curve);
+  if (!same(E.P.subarray(1), ephemeralPubkey)) throw new Error('that ephemeral key is not the point of that secret');
+  // the nonce is made of the secret and of everything the challenge binds: two proofs never share one
+  const nonce = mod(bytesToBigInt(taggedHash(TAG.dealerProofNonce, cat(ephemeralSecret, scopeId, from, ephemeralPubkey, dealId))));
+  if (nonce === 0n) throw new Error('a proof nonce of zero proves nothing');
+  const R = evenY(nonce, curve), rx = R.P.subarray(1);
+  return cat(rx, scalarTo32(mod(R.v + mod(dealerChallenge(rx, about) * E.v))));
+}
+
+/** Whether `proof` shows that the dealer `from` knows the secret of `ephemeralPubkey` in exactly this deal. Never throws. */
+export function dealerIsProven({ scopeId, from, ephemeralPubkey, dealId, proof, curve } = {}) {
+  const about = { scopeId, from, ephemeralPubkey, dealId };
+  if (!(proof instanceof Uint8Array) || proof.length !== PROOF_BYTES || !four32(about) || !curve) return false;
+  try {
+    const s = scalarFrom32(proof.subarray(32));
+    if (s === 0n || s >= FIELD) return false;
+    const rx = proof.subarray(0, 32), c = dealerChallenge(rx, about);
+    const R = curve.combinePoints([{ point: curve.pointFromScalar(s), coefficient: 1n },
+      { point: cat(Uint8Array.of(0x02), ephemeralPubkey), coefficient: mod(FIELD - c) }]);
+    return same(R, cat(Uint8Array.of(0x02), rx));
+  } catch { return false; }
+}
+
 /** The dealer's own signer node number in its deal: the x its proof names. */
 const dealerSignerNode = (c) => {
   const s = c && Array.isArray(c.shares) ? c.shares.find((x) => same(x.signerNodePubkey, c.from)) : null;
@@ -257,10 +299,10 @@ export async function dealContribution({ secret, signerNodes, epochId: id, from,
   try {
     proof = proveKnowledge({ id: signerNodeNo, secret: scalarFrom32(secret), commitment: split.commitments[0], nonce, curve });
   } catch (e) { return { ok: false, why: e.message }; }
-  return {
-    ok: true,
-    contribution: { epochId: id, from, ephemeralPubkey, needed, commitments: split.commitments, proof, shares },
-  };
+  const contribution = { epochId: id, from, ephemeralPubkey, needed, commitments: split.commitments, proof, shares };
+  // beside the deal, not in it (#6273, ruling 22072): made here, the one place that knows the ephemeral secret
+  const dealProof = proveDealer({ scopeId: id, from, ephemeralPubkey, dealId: contributionId(contribution), ephemeralSecret, curve });
+  return { ok: true, contribution, dealProof };
 }
 
 /**

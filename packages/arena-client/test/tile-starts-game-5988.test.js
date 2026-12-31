@@ -28,18 +28,19 @@ function el(tag = 'div') {
   return e;
 }
 /** The games screen with two tiles and the page's own lobby behind the first. */
-function screen({ rows = () => [], ready = () => ({ go: true, why: '' }), entersInGame = false, price = '100', resultType = 1, older = null, store = {}, games: listed = null, C: more = {}, gone = false, pageTap = false } = {}) {
+function screen({ rows = () => [], ready = () => ({ go: true, why: '' }), entersInGame = false, price = '100', resultType = 1, older = null, store = {}, games: listed = null, C: more = {}, wallet = null, gone = false, pageTap = false } = {}) {
   const games = el(), list = el(); games.append(el('h2'), list); list.className = 'list'; const why = el(); why.className = 'why'; games.append(why);
   const tile = (id) => { const t = el('button'); t.className = 'tile game'; t.dataset.game = id; list.append(t); return t; }; const mine = tile(G), other = tile(RPS); if (price) mine.dataset.stake = price;
   const w = { now: 1800000000000, joined: [], ticks: [], drawn: 0, reloads: 0, store: { ...store } };
   const document = { getElementById: (id) => (id === 'arena-games' ? games : null), createElement: el, querySelectorAll: () => [mine, other].filter((t) => list.children.includes(t)), body: el() };
   const C = { ...H, toHex: (u) => Buffer.from(u).toString('hex'), handoffEntersInGame: () => entersInGame, loadsFirst: null, roundTakesStake: null, hostedEntryLead: null, hostedPick: (rs) => rs[0] || null, handoffReturned: () => false, ...more };
   // the list of rounds has been read (kanban #6259: only then does a tile say that no round is open)
-  const window = { ARENA_HOSTED_QUIET: G, ARENA_GAME_FAMILY: older ? [older] : [], ARENA_LOBBY_ANSWERED_AT: 1, ARENA_LOBBY_ROWS: [], ARENA_JOIN: null, ARENA_HOSTED_READY: (f, r) => ready(f, r), ARENA_PAID_PICK: (id) => ({ id, why: '' }),
+  const window = { ARENA_STAKE_WORDS: (_, said) => said, ARENA_HOSTED_QUIET: G, ARENA_GAME_FAMILY: older ? [older] : [], ARENA_LOBBY_ANSWERED_AT: 1, ARENA_LOBBY_ROWS: [], ARENA_JOIN: null, ARENA_HOSTED_READY: (f, r) => ready(f, r), ARENA_PAID_PICK: (id) => ({ id, why: '' }),
     ARENA_LOBBY_ACT: { join: (id) => { w.joined.push(id); window.ARENA_JOIN = { round: id, state: 'joining', stage: '' }; } }, ArenaText: { say: (e, t) => { if (e) e.textContent = t; } }, addEventListener() {} };
   const box = { window, document, ARENACLIENT: C, rowHosted: () => true, console: { log() {}, warn() {}, error() {} }, Date: { now: () => w.now }, setInterval: (f) => { w.ticks.push(f); return 1; }, clearInterval() {}, setTimeout: (f) => f(), URLSearchParams, Promise, Uint8Array, Set, Map, JSON, Math, Number, String, Object, Array, BigInt, AbortController, Event: class {},
     location: { search: '?game=x', pathname: '/site/', origin: 'https://s', hash: '', reload: () => { w.reloads += 1; } }, history: { replaceState() {}, state: null }, sessionStorage: { getItem: (k) => w.store[k] ?? null, setItem: (k, v) => { w.store[k] = v; }, removeItem: (k) => { delete w.store[k]; } } };
   if (listed) window.ARENA_GAMES_FULL = listed;
+  if (wallet) window.ARENA_WALLET_BALANCE = wallet;   // read before the page takes a table
   box.globalThis = box; vm.createContext(box);
   vm.runInContext(cut('    function tileOf(game) {', '    function hostedGameLobby(game) {') + cut('    function hostedGameLobby(game) {', '    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;') + '\nthis.go = hostedGameLobby; this.tilePrices = tilePrices; this.tileQuotes = tileQuotes; this.tileRounds = tileRounds; this.askPrices = typeof askPrices === \'function\' ? askPrices : null; this.whenDrawn = typeof whenDrawn === \'function\' ? whenDrawn : null;', box);
   const game = { id: G, name: 'nextblock', title: 'Tick Tock, Next Block', versions: older ? [G, older] : [G], manifest: { requiredProtocolVersion: 40, resultType } };
@@ -171,7 +172,7 @@ test('the rounds are read while the games are looked at, checked, and drawn from
 // ---- the critic's second round, on the fixes above: each red on 854a648d0c
 /** The page's own ARENA_LOBBY_ACT.join up to where a round is entered in the page itself: 'look' = the game is opened, 'STAKED' = it goes on to stake here. */
 function realJoin(s, P = PAGE) {
-  const from = P.indexOf('        join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), to = P.indexOf('          const back = location.search;\n', from), did = [];
+  const from = P.indexOf('        join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), to = P.indexOf('          const back = from ?? location.search;', from), did = [];
   assert.ok(from > 0 && to > from);
   // the page's market part (legacy/games/btc-updown/market-page.js:12), as built
   const pf = 'function pickFor(roundIdHex) { const c = window.ARENA_PICK_CHOSEN; return c && c.round === roundIdHex ? c : null; }';
@@ -183,14 +184,14 @@ function realJoin(s, P = PAGE) {
 }
 /** The page's own confirmation act for an order. */
 function acts(s, P = PAGE) {
-  const w = s.window, a = P.indexOf('    const confirmJoin = '), b = P.indexOf('    window.ARENA_ORDER_ACTS = ', a);
+  const w = s.window, a = P.indexOf('    const pressesOpen = '), b = P.indexOf('    window.ARENA_ORDER_ACTS = ', a);
   const o = P.indexOf('      order: (req, rec) => {'), oe = P.indexOf('      // kanban #5121b, #5126: a cancel or a sell', o);
   return new Function('window', 'ARENACLIENT', 'confirmLobbyFor', 'console', 'CONFIRM_NO_ROW_MS', 'CONFIRM_NO_ROW_STEP_MS', P.slice(a, b) + '\nreturn { ' + P.slice(o, oe) + ' };')(w, { confirmOrderMost: () => 100 }, async () => {}, { log() {}, warn() {} }, 20000, 1000);
 }
 test('D1 Up or Down: an order that was refused is not placed by the next tap on the tile', async () => {
   const s = screen({ rows: row(R, 600000), entersInGame: true, resultType: 2 }); s.tick(1); const w = s.window; w.ARENA_LOBBY_ROWS = row()(s.w); w.ARENA_LOBBY_ROWS[0].entryCloseMs = Date.now() + 600000; w.sessionStorage = { getItem: () => null, setItem() {} };
   // the framed game asks for an order, the player confirms it, the join refuses it
-  const stub = w.ARENA_LOBBY_ACT; w.ARENA_LOBBY_ACT = { join: () => { w.ARENA_JOIN_REFUSED = 'your wallet does not hold enough'; w.ARENA_JOIN = { round: R, state: 'refused', why: w.ARENA_JOIN_REFUSED }; return true; } };
+  const stub = w.ARENA_LOBBY_ACT; w.ARENA_LOBBY_ACT = { join: (id, { press }) => { press.refused = 'your wallet does not hold enough'; w.ARENA_JOIN = { round: R, state: 'refused', why: press.refused }; return true; } };
   const out = await acts(s).order({ round: R, side: 1, price: 50, size: 2, expiry: Date.now() + 60000, costSats: 100 }, { game: G }); assert.equal(out.ok, false);
   w.ARENA_LOBBY_ACT = stub; frame(s).onMsg({}); s.tick(2);
   const { act, did } = realJoin(s); w.ARENA_LOBBY_ACT = act; s.tap(s.mine); await new Promise((r) => setImmediate(r));
@@ -396,4 +397,30 @@ test('#7557 on the page\'s own tap no price on the tile is a yes, only a carried
   const s = screen({ rows: row(), pageTap: true }); s.tick(3); assert.deepEqual(s.w.joined, []); assert.match(s.mine.textContent, /A round costs 100 sat\. Tap to play\./); s.tap(s.mine); s.tick(2); assert.deepEqual(s.w.joined, [R], 'his tap is the yes');
   const c = screen({ rows: row(), pageTap: true, store: { 'arena.tile.agreed': `${G}:100`, 'arena.tile.at': '1800000000000' } }); c.tick(2); assert.deepEqual(c.w.joined, [R]); assert.equal(c.window.ARENA_PAGE_TAP, false, 'used once');
   assert.match(PAGE, /whenDrawn\(tapFirst, \(g\) => \{ if \(!byHand\) window\.ARENA_PAGE_TAP = true; chosen\(g\); \}\)/);
+});
+
+// ---- kanban #7552: the tile gets ready the table the tap takes. Tables as [id, seconds left, how many sit]
+const TABLE = 'ff'.repeat(32);
+/** The page over head-to-head tables, with a wallet whose stake is ready: what the tile gets ready, or (`tap`) what the tap joins. */
+function tables(at, { resultType = 3, tap = false } = {}) {
+  const rows = (w) => at.map(([x, left, sits]) => { const r = row(x.repeat(32), left * 1000)(w)[0]; return { ...r, sits, contract: { ...r.contract, federationId: U8(TABLE), stakeMsat: '100000' } }; });
+  let clock = null, go = false; const now = () => (clock ? clock.now : 1800000000000), warmed = [];
+  const wallet = { arriving: 0, pending: 0, parts: [{ federation: TABLE, sats: 10000 }] };
+  const s = screen({ rows, wallet, entersInGame: true, resultType, ready: () => ({ go, why: 'Loading' }), C: { rowSits: (r) => r.sits, hostedPick: (r, o) => H.hostedPick(r, { ...o, nowMs: now() }), hostedKinds: (r) => H.hostedKinds(r, { nowMs: now() }) } }); clock = s.w;
+  s.window.ARENA_LOBBY_ROWS = rows(s.w);
+  if (tap) { go = true; s.tick(2); return s.w.joined.map((id) => id.slice(0, 2)); }
+  s.window.ARENA_JOIN = null; s.window.ARENA_WARM_ROUND = (id) => warmed.push(id.slice(0, 2)); s.box.tilePrices([s.game]); s.box.tilePrices([s.game]);
+  return warmed;
+}
+test('#7552 one player waits at the second table: the tile gets ready the table the tap takes', () => {
+  const at = [['a1', 53, 0], ['b2', 113, 1], ['c3', 173, 0]];
+  assert.deepEqual(tables(at, { tap: true }), ['b2']);
+  assert.equal(tables(at)[0], 'b2');
+});
+test('#7552 a full table is never got ready, not even by the pick ahead', () => {
+  assert.deepEqual(tables([['a1', 133, 2], ['b2', 193, 2], ['c3', 253, 0]]), ['c3']);
+  assert.deepEqual(tables([['a1', 133, 0], ['b2', 173, 2], ['c3', 263, 0]]), ['a1', 'c3']);
+});
+test('#7552 a market\'s pick asks for no table: the soonest rounds as before', () => {
+  assert.deepEqual(tables([['a1', 53, 0], ['b2', 113, 1], ['c3', 173, 2]], { resultType: 2 }), ['a1', 'b2']);
 });

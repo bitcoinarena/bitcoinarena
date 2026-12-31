@@ -13,19 +13,17 @@ import { Round, POCKET_ROUNDS_PER_SEAT } from '../src/round.js';
 import { pruneUnusedRounds } from '../src/transcript-prune.js';
 import { seriesTemplate, seriesRound, seriesIndexAt } from '../../arena-protocol/src/series.js';
 import { HOSTED } from './plugins/hosted.js';
-import { serve } from '../src/server.js';
 import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
 import { createSlashClaimBook } from '../src/served-file-claims.js';
-import { createSlashRelease, ROUNDLESS_FALLBACK_VB } from '../src/slash-release-run.js';
+import { gathersOf, handedOver } from './census-sign-gathered.js';
 import { holdOutputKey, slashStartLeaf } from '../../arena-protocol/src/bond-script.js';
 import { arbitrationCommitment } from '../../arena-protocol/src/arbitration-tx.js';
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { vsizeOfSpend } from '../../arena-protocol/src/slash-release.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { encodeRoundContract, encodeEntryContract, decodeEntryContract, decodeRoundContract, roundId, entryId } from '../../arena-protocol/src/contracts.js';
-import { contractFor } from './window-fixture.js';
 import { ownCpu } from './own-cpu.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { slashClaimDigest, slashClaimTimeDigest, slashClaimWordDigest, slashPayoutDigest } from '../../arena-protocol/src/served-file.js';
@@ -34,6 +32,10 @@ import { arenaLockFor, arenaLockContractId, arenaLockFieldsToJson, fallbackAfter
 import { encodeSeatingCertificate, seatingId, signSeatingBound, signSeen } from '../../arena-protocol/src/seating.js';
 import { pocketEntryDigest } from '../../arena-protocol/src/entry-proof.js';
 import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
+// after the spy above: the node loads the callers too, and the window fixture loads the node
+const { contractFor } = await import('./window-fixture.js');
+const { serve } = await import('../src/server.js');
+const { createSlashRelease, ROUNDLESS_FALLBACK_VB } = await import('../src/slash-release-run.js');
 
 const key = (n) => { const sk = taggedHash('ARENA/test/Claims6149', new TextEncoder().encode(String(n))); return { sk, hex: toHex(schnorr.getPublicKey(sk)), pub: schnorr.getPublicKey(sk) }; };
 const SLASHED = key('slashed');
@@ -126,7 +128,7 @@ const censusOf = (threshold) => {
  * The slashed hoster's bond started on chain, and every seat of `s` a holder of the census key with the real release run over its own claims. A
  * holder asked for its share runs `check`, as on a seat. `asked[i]` what seat i answered each ask.
  */
-function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 3, second = false, startFee = 700n } = {}) {
+function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 3, second = false, startFee = 700n, generationAt = () => ({ epoch: 3, height: 1 }) } = {}) {   // a live seat hands its holders a generation
   const clocks = { holdBlocks: 1, returnBlocks: 36, fallbackBlocks: 24 };
   const census = censusOf(threshold), censusHex = toHex(census.key);
   const BOND = 1_000_000n, MATURITY = 600, START_HEIGHT = 400;
@@ -184,7 +186,7 @@ function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 
       tipHeight: async () => chain.tip, entriesAtTip: async () => entries, rawTx, spenderOf,
       unspent: async () => true, txOut, send, fetchProof: async (id) => (toHex(id) === PROOF2 ? PROOF2_BYTES : PROOF_BYTES), judge: Object.assign(async () => ({ verdict: true, held: { offence: 'SERVED_FOREIGN_FILE' } }), { read: () => ({ ok: true, kind: 'served-file' }) }),
       panelsOf: () => ({ ok: false }), seatsOf: async () => [], federations: async () => [], urlOf, fetchFn, stepMs: 0,
-      heldKey: (k) => (toHex(k) === censusHex ? shares : null), thresholdOf: (k) => (k === censusHex ? threshold : null), holdersOf: async () => s.all.map((y) => ({ key: y.hex, shares: 1 })),
+      heldKey: (k) => (toHex(k) === censusHex ? shares : null), thresholdOf: (k) => (k === censusHex ? threshold : null), holdersOf: async () => s.all.map((y, j) => ({ key: y.hex, shares: 1, ...(generationAt && { ids: [j + 1] }) })), generationAt,
       signer: () => signers[i], now: nowOf(i), chainTimeAt: async (height) => (chain.timeOf ? chain.timeOf(i, height) : chain.timeAt(height)), servedFilePayoutOf: hooks.payoutOf, servedFileClaims: hooks.claims, relayFloor: async () => chain.floors?.[i] ?? null, log: process.env.DBG6149 ? (...a) => console.log('DBG', i, chain.tip, ...a) : undefined }));
     signers.push(createCensusSigner({ key: x.d.round.pubkey, work: censusKeyWork, held: (k) => (toHex(k) === censusHex ? shares : null), rosterOf: () => ({ total: s.all.length, threshold }),
       check: (request) => runs[i].checkOther(request) }));
@@ -196,7 +198,7 @@ function holders(s, { nowOf = () => Date.now, sends = (ask) => ask, threshold = 
   const clear = () => { for (const a of asked) a.length = 0; };
   /** Every holder reads the start before its fallback opens. */
   const read = async () => { const open = chain.tip; chain.tip = START_HEIGHT; for (const r of runs) await r.pass(); chain.tip = open; };
-  return Object.assign(out, { starts, runs, chain, asked, down, read, fallback, payout, clear, entries, dbs });
+  return Object.assign(out, { starts, runs, chain, asked, down, read, fallback, payout, clear, entries, dbs, signers });
 }
 const paid = (tx, ...payTos) => { assert.ok(tx, 'nothing was signed and sent'); for (const p of payTos) assert.ok(tx.outputs.includes(p), `the spend pays ${p.slice(4, 10)}`); };
 /** Seat `down` misses what `during` does: nothing reaches it. */
@@ -658,6 +660,22 @@ describe('a hoster slashed on two bonds (kanban #7706)', { concurrency: true }, 
   });
   /** The first slash's payouts are signed by nobody while `on`: every ask for one names other outputs. */
   const firstStuck = (x, on = true) => { const { hex } = x.w.starts[0]; x.w.sends = (ask) => (on && JSON.stringify(ask).includes(hex) && JSON.stringify(ask).includes('served-file-payout') ? JSON.parse(JSON.stringify(ask).replace(/"outputsId":"[0-9a-f]{64}"/, `"outputsId":"${'00'.repeat(32)}"`)) : ask); };
+  test('an own ask that nobody else signed leaves no signed row (kanban #6184)', async () => {
+    const x = await twoBonds();
+    try {
+      await x.run(6);
+      firstStuck(x);
+      for (const slash of [PROOF, PROOF2]) await x.s.post(0, x.s.tickets.open('a')(payToOf('a'), { ...x.stamp, slash }));
+      await x.s.post(0, x.s.tickets.open('b')(payToOf('b'), { ...x.stamp, slash: PROOF }));
+      await x.s.quiet();
+      const at = x.w.chain.tip, rows = () => x.w.dbs[0].prepare('SELECT signed_at FROM sf_payouts WHERE start = ? AND sent IS NULL').all(x.w.starts[0].hex).length;
+      const before = rows(), done = [];
+      for (let i = 0; i < 9; i++) { x.w.chain.tip++; for (const d of await x.w.runs[0].servedFile.pass()) done.push(`${x.w.chain.tip - at}:${d.start.slice(0, 4)}:${d.ok ? 'sent' : 'unsigned'}`); }
+      assert.ok(done.some((d) => d.endsWith('unsigned')), 'the first ask was made and not signed');
+      assert.equal(rows(), before, 'an unsigned own ask is a signed row');
+    } finally { await x.s.close(); }
+  });
+
   const sumOf = (x, name) => x.got(name).reduce((m, v) => m + v, 0);
   test('spec 21339: a ticket claimed long after both fallbacks opened, at two escrows that both go on paying, is paid once', async () => {
     const x = await twoBonds();
@@ -2148,5 +2166,23 @@ test('a claim judged while the marker moves is judged by the new census, without
     const r = await s.post(0, a(payToOf(1), { by: D, atMs: T0 + 5 }));
     assert.deepEqual([moved, r.status, r.why], [true, 409, 'that stamp is not by a seat of the census of this slash']);
     assert.deepEqual(s.bookOf(0), []);
+  } finally { await s.close(); }
+});
+
+test('the served-file payout is asked with the generation its holders sign with (kanban #6184)', async () => {
+  const s = await seats(4);
+  try {
+    const w = holders(s, { generationAt: () => ({ epoch: 3, height: 1 }) }), a = s.tickets.open('a'), b = s.tickets.open('b');
+    await w.read();
+    await s.post(0, a(payToOf(1)));
+    await s.quiet();
+    paid(await w.fallback(0), payToOf(1));
+    await s.post(0, b(payToOf(2)));
+    await s.quiet();
+    paid(await w.payout(0), payToOf(2));
+    // other cases ask for payouts too: these runs' gathers are known by their signers
+    const mine = gathersOf('served-file-payout').filter((g) => w.signers.includes(g.own));
+    assert.ok(mine.length, 'the payout was asked for');
+    for (const g of mine) handedOver(g, { epoch: 3, layout: s.all.map((y, j) => [y.hex, [j + 1]]), urlOf: (k) => `http://holder-${k}` });
   } finally { await s.close(); }
 });

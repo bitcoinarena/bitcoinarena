@@ -44,7 +44,7 @@ function node(tag) {
   return n;
 }
 
-function page({ storage = memStorage(), status = null, checked = null } = {}) {
+function page({ storage = memStorage(), status = null, checked = null, known = { ok: true } } = {}) {
   const els = {};
   const document = { getElementById: (id) => (els[id] = els[id] || node(id)), createElement: node };
   // the browser's store through the page's one door, window.ARENA_BROWSER_STORE: the same fake as `localStorage`
@@ -53,13 +53,14 @@ function page({ storage = memStorage(), status = null, checked = null } = {}) {
     ArenaSettings: { federations: (host, props) => { host.drawn = props; } } };   // Settings' list drawn by React (kanban #564): what it is handed   // the page's bundle (React) as a record of what it was asked to show
   const dialogs = [];
   const asked = [];
-  const ARENACLIENT = { ...fed, federationStatus: async () => (asked.push('status'), { status: 'OPEN', signers: 6, nominal: 7 }), checkedCensusFor: () => checked, clientCommittee: async () => { asked.push('committee'); }, federationSays: fed.federationSays,
+  const ARENACLIENT = { ...fed, roundKnown: async ({ roundId, own }) => { asked.push(`known ${roundId} ${own}`); return known; },   // kanban #8013
+    federationStatus: async () => (asked.push('status'), { status: 'OPEN', signers: 6, nominal: 7 }), checkedCensusFor: () => checked, clientCommittee: async () => { asked.push('committee'); }, federationSays: fed.federationSays,
     depositDonationMsat: () => 0n, marketForRound: () => null, settingsDepositOffer: async () => ({}) };
   const did = [];
-  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'localStorage', 'moneyContext', 'openWithdraw', 'showDepositOffer', 'depositWait', 'donationBps', 'vault'],
+  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'localStorage', 'moneyContext', 'openWithdraw', 'showDepositOffer', 'depositWait', 'donationBps', 'vault', 'location'],
     [GATE, ASK, CONFIRMED, OPEN], 'return { gate: window.ARENA_FEDERATION_GATE, paintConfirmed: window.ARENA_PAINT_CONFIRMED, openMoney };');
   let ctx = null;
-  const api = fn(document, window, ARENACLIENT, storage, () => ctx, () => did.push('withdraw'), () => did.push('modal'), () => null, () => 0, () => ({}));
+  const api = fn(document, window, ARENACLIENT, storage, () => ctx, () => did.push('withdraw'), () => did.push('modal'), () => null, () => 0, () => ({}), { origin: 'https://page.example' });
   const shown = () => !!els['arena-fed-confirm'] && els['arena-fed-confirm'].style.display === 'flex';
   const answer = async (trust) => { for (let i = 0; i < 50 && !shown(); i++) await new Promise((r) => setImmediate(r)); assert.ok(shown(), 'the modal is open'); dialogs.at(-1).onAnswer(trust); };
   const dialog = () => dialogs.at(-1);
@@ -84,6 +85,16 @@ test('an unknown federation is refused until trusted, and the modal lists every 
   assert.equal(rows[6].bondSats, '50006');
   assert.equal(p.shown(), false, 'closed after Cancel');
   assert.equal(fed.federationConfirmed(p.storage, fid), false, 'Cancel keeps nothing');
+});
+
+test('#8013 nobody is asked to trust a federation for a round no built-in node confirms, and nothing is kept', async () => {
+  const why = 'No node this page knows confirms this round. Nothing was staked. Try again in a moment.';
+  const p = page({ checked: census(UNKNOWN), known: { ok: false, why } });
+  const no = await p.gate({ round: round(UNKNOWN), invite: invite(UNKNOWN), roundIdHex: 'ab', nodes: ['https://seat.example'] });
+  assert.deepEqual(no, { ok: false, notKnown: true, why });
+  assert.deepEqual([p.asked, p.shown(), fed.federationConfirmed(p.storage, hex(UNKNOWN))], [['known ab https://page.example'], false, false]);
+  fed.confirmFederation(p.storage, hex(UNKNOWN));
+  assert.equal((await p.gate({ round: round(UNKNOWN), invite: invite(UNKNOWN), roundIdHex: 'ab', nodes: [] })).ok, true, 'one trusted before is not asked about: a stake kept in it is resumed');
 });
 
 test('a deposit into an unknown federation opens the modal first and is refused on Cancel', async () => {
@@ -155,7 +166,7 @@ test('the census is read by the client itself when it has none yet, and the paid
   const asking = p.gate({ round: round(UNKNOWN), invite: invite(UNKNOWN), roundIdHex: 'ab', nodes: ['https://seat.example'] });
   await p.answer(false);
   await asking;
-  assert.deepEqual(p.asked, ['committee']);
+  assert.deepEqual(p.asked, ['known ab https://page.example', 'committee']);   // kanban #8013: the round first
 });
 
 test('with no status read by a join yet, the modal asks the seats for the signed one itself', async () => {
@@ -163,9 +174,9 @@ test('with no status read by a join yet, the modal asks the seats for the signed
   const asking = p.gate({ round: round(UNKNOWN), invite: invite(UNKNOWN), roundIdHex: 'ab', nodes: ['https://seat.example'] });
   await p.answer(false);
   await asking;
-  assert.deepEqual(p.asked, ['status']);
+  assert.deepEqual(p.asked, ['known ab https://page.example', 'status']);
   assert.deepEqual(p.dialog().rows[1], ['Status', 'OPEN \u00b7 6 of 7 guardians signed']);
-  const join = HTML.indexOf("          await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
+  const join = HTML.indexOf("          if (!back) await federationTrusted();\n          // AND WHAT ITS RULES WARN OF, CONFIRMED");
   const lock = HTML.indexOf("signerNodes = await joinStep('clientSettlementSignerNodes'");
   assert.ok(join > 0 && join < lock, 'the join asks before the signer nodes and the lock');
 });

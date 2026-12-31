@@ -17,6 +17,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Dkg, STALL_ATTEMPTS_MOST } from '../src/dkg.js';
+import { keyEpochSlotStart } from '../src/key-epochs.js';
 import { createEarlyReseat } from '../src/early-reseat-seat.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
@@ -149,7 +150,7 @@ test('the trigger (rules 3-4): f+1 = 3 of 7 words, H from the canonical lowest-k
   console.log(`  FACTS: f+1 = 3 of 7; H = ${t.H} (top tip ${top}); excluded ${t.excluded.length}; partly-named: ${t2.excluded.length} excluded`);
 });
 
-test('#4449 live case: epoch 1 of the 7-seat table FAILS at the four members after 30 min (attempts stop), STALLED words trigger at every seat alike, the draw at H leaves the three outside members out, the new seating forms its own key, threshold attests it, it signs, and the page takes the reseat', async () => {
+test('#4449 live case: the slot\'s key epoch of the 7-seat table FAILS at the four members after 30 min (attempts stop), STALLED words trigger at every seat alike, the draw at H leaves the three outside members out, the new seating forms its own key, threshold attests it, it signs, and the page takes the reseat', async () => {
   const tips = [101, 103, 99, 104];
   let entries = null;
   const chain = chainOf({ tips, fromMs: 0, census: () => entries });
@@ -158,9 +159,11 @@ test('#4449 live case: epoch 1 of the 7-seat table FAILS at the four members aft
   const old = [0, 1, 2, 3, 4, 5, 6];
   const S = old.map((i) => net.keys[i]);
   const members = [0, 1, 2, 3];
-  // KEY EPOCH 1 OPENED AT THE FOUR (#4450 trigger); the three outside members never deal or sign
-  const clockMs = Math.ceil(net.clock.now / 60000) * 60000;
-  for (const i of members) assert.equal(net.seats[i].dkg.openKeyEpoch(S, 1, clockMs).ok, true);
+  // THE SLOT'S KEY EPOCH OPENED AT THE FOUR (#4450 trigger); the three outside members never deal or sign. kanban #6202 (ruling 22024): its
+  // number and start are the running slot's, so the clock is inside one
+  const keyEpoch = 100, clockMs = keyEpochSlotStart(keyEpoch);
+  net.clock.now = clockMs + 1000;
+  for (const i of members) assert.equal(net.seats[i].dkg.openKeyEpoch(S, keyEpoch, clockMs).ok, true);
   for (let s = 0; s < 3; s++) { await net.runAll(old, S, members); net.clock.now += 1000; }
   net.clock.now = clockMs + DEADLINE;
   for (let s = 0; s < 6; s++) { await net.runAll(old, S, members); net.clock.now += WINDOW; }
@@ -172,7 +175,9 @@ test('#4449 live case: epoch 1 of the 7-seat table FAILS at the four members aft
   const e1 = net.seats[0].dkg.epochFor(S).epochId;
   const rows = () => net.seats[0].round.dkgAttempts(e1).length;
   const before = rows();
-  for (let s = 0; s < 4; s++) { net.clock.now += WINDOW; await net.runAll(old, S, members); }
+  // one attempt window more, all of it inside the slot (a slot is the 30 minutes an epoch has for its attempts, ruling 22024)
+  for (let s = 0; s < 4; s++) { net.clock.now += WINDOW / 4; await net.runAll(old, S, members); }
+  assert.equal(net.seats[0].dkg.keyEpochOf(S), keyEpoch, 'still the running slot');
   assert.equal(rows(), before, 'no attempt row after FAILED (no proposal, SIGN or ABANDON)');
   const said = await net.seats[0].dkg.run(S, [], K5);
   assert.equal(said.failed, true);
@@ -180,7 +185,7 @@ test('#4449 live case: epoch 1 of the 7-seat table FAILS at the four members aft
   for (const i of members) {
     const st = net.seats[i].dkg.stalledOf(S);
     assert.equal(st.ok, true, st.why);
-    assert.equal(st.keyEpoch, 1);
+    assert.equal(st.keyEpoch, keyEpoch);
     assert.deepEqual(st.absent, outside, `seat ${i}: the three outside members did not take part`);
   }
   // THE WORDS: each member signs once, at its tip

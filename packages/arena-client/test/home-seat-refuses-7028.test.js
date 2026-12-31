@@ -55,7 +55,7 @@ function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such ro
   const n = ++lobbies, stamp = Date.now() + n;
   const contract = contractOf(stamp), rid = roundId(contract);
   const urls = SECRETS.map((_, i) => `https://seat${i}.lobby${n}.example`);
-  const w = { n, contract, rid, rhex: toHex(rid), how: [...how], urls, socketMs, laterSocketMs, posts: [], identity: [], held: urls.map(() => new Map()),
+  const w = { n, contract, rid, rhex: toHex(rid), how: [...how], urls, socketMs, laterSocketMs, posts: [], identity: [], claims: [], held: urls.map(() => new Map()),
     stoodAt: urls.map(() => null), taken: new Set(), t0: 0 };
   w.nodes = [urls[0], ...twice.map((i) => `${urls[i]}/b`), ...Array.from({ length: mirrors }, (_, i) => `https://mirror${i}.lobby${n}.example`), ...urls.slice(1)];
   w.fetch = async (url, opts = {}) => {
@@ -75,6 +75,7 @@ function world(how = [], { mirrors = 0, mirrorsSay = 'this node holds no such ro
         at: u.host, atSig: toHex(schnorr.sign(identityBoundDigest(nonce, u.host), SECRETS[i])) }));
     }
     if (door === '/round') return answer(201, rid);
+    if (door === '/lock-claim') { w.claims.push({ seat: i, entry: u.searchParams.get('entry'), held: w.held[i].has(u.searchParams.get('entry')), ms: Date.now() - w.t0 }); return answer(201, 'taken'); }
     if (door === '/entry' && opts.method === 'POST') {
       w.posts.push(u.origin + u.pathname.slice(0, -'/entry'.length));
       const bytes = new Uint8Array(opts.body), id = toHex(entryId(decodeEntryContract(bytes)));
@@ -143,7 +144,7 @@ const FIELDS = { paymentImage: { kind: 'point', bytes: new Uint8Array(33).fill(2
 /** One tab: its storage outlives a reload; the lock is made once and kept. */
 function tab(w) {
   worlds.set(String(w.n), w);
-  const t = { w, session: storageOf(), vault: storageOf(), keys: new Map(), handedOff: [], taken: new Set() };
+  const t = { w, session: storageOf(), vault: storageOf(), keys: new Map(), handedOff: [], known: [], taken: new Set() };
   t.who = { roundId: w.rid, playerPubkey: PLAYER };
   t.vault.setItem(`arena.lock.saved.${w.rhex}.${toHex(PLAYER).slice(0, 16)}`, JSON.stringify({ v: 2, state: 'accepted', committedTo: null, entry: null }));
   t.entry0 = { roundId: w.rid, playerPubkey: PLAYER, sessionPubkey: new Uint8Array(32), stakeCommitment: b32(0x34), stakeMsat: 1000000n, feeMsat: 0n,
@@ -172,7 +173,7 @@ const libOf = (t, window) => ({
   Client: { at: async (discovery, opts) => {
     const client = new Client({ base: discovery.nodes[0], core: opts.core, sign: opts.sign, verify: pageCurve.verify });
     client.deliverTo(discovery.nodes);
-    client.stakeLock = { fields: FIELDS, needed: 5, onNamed: (eid) => bindLockEntry(t.vault, { ...t.who, entryId: eid }) };
+    client.stakeLock = { fields: FIELDS, needed: 5, claimFor: () => new Uint8Array(64), onNamed: (eid) => bindLockEntry(t.vault, { ...t.who, entryId: eid }) };
     t.client = client;
     clients.push(client);
     // as the in-page bridge does: the play socket is opened before the join
@@ -186,9 +187,9 @@ async function play(t, { fresh = true } = {}) {
   const w = t.w;
   const window = { sessionStorage: t.session, ARENA_ROUND: w.contract, ARENA_CHAIN: { headers: [], bonds: [] }, ARENA_ENTRY: t.entry0,
     ARENA_ROW_NODES: () => w.nodes, ARENA_HOSTED_COMMITTEE: async () => [], ARENA_GAMES_FULL: [{ id: toHex(GAME), manifest: { clients: ['ab'.repeat(32)] } }],
-    ARENA_HOSTED_SESSION_KEY: (_r, _i, draw) => keyOf(t, draw), ARENA_HANDOFF: async (o) => { t.handedOff.push(o); return { ok: true }; } };
+    ARENA_HOSTED_SESSION_KEY: (_r, _i, draw) => keyOf(t, draw), ARENA_LOCK_ENTRY: (_r, state) => { t.known.push(state); }, ARENA_HANDOFF: async (o) => { t.handedOff.push(o); return { ok: true }; } };
   const lib = libOf(t, window);
-  const useOf = new Function('ARENACLIENT', 'window', 'named', `${KEPT_USE}; return keptUseOf;`)(lib, window, { round: w.contract, roundIdHex: w.rhex });
+  const useOf = new Function('ARENACLIENT', 'window', 'named', `const back = null; ${KEPT_USE}; return keptUseOf;`)(lib, window, { round: w.contract, roundIdHex: w.rhex });
   const named = lockRecordOf(t.vault, t.who).record;
   if (!fresh) assert.equal(useOf({ state: named.state, committedTo: named.committedTo, entry: named.entry }).use, 'reuse', 'the tab takes its own lock and entry again');
   new Function('window', 'ARENACLIENT', 'location', 'sessionStorage', 'console', HOSTED_GO)(window, lib, { hostname: 'arena.example' }, t.session, { log: () => {} });
@@ -307,11 +308,11 @@ test('#7028 no proof of any seat: the refusals of the other nodes end nothing, t
   assert.equal(t.client.base, t.w.urls[0], 'an address that proved no seat never becomes the home seat');
 });
 
-test('#7028 an address of no proven seat is posted to once, whatever it answers', async () => {
+test('#7028 an address of no proven seat is posted to once with all the others and once at its turn, whatever it answers', async () => {
   const t = tab(world(['silent'], { mirrors: 3, mirrorsSay: 'that round is not seated yet' }));
   await play(t);
   await sleep(1500);   // three of a seat's tries again
-  assert.deepEqual(t.w.posts.filter((u) => u.includes('//mirror')).sort(), t.w.nodes.filter((u) => u.includes('//mirror')));
+  assert.deepEqual(t.w.posts.filter((u) => u.includes('//mirror')).sort(), t.w.nodes.filter((u) => u.includes('//mirror')).flatMap((u) => [u, u]));
 });
 
 test('#7028 proofs that never come hold back nothing the home seat says', async () => {
@@ -422,7 +423,7 @@ test('#7028 a home seat that answers in time: each seat is posted to once, nobod
 describe('the long waits', { concurrency: true }, () => {
   // a client offers its lock for 120 s to a listed node that never takes it: with the tests over, it waits for no next turn
   after(() => { for (const c of clients) c.sleep = () => new Promise(() => {}); });
-test('#7028 a slow honest home seat: the same entry goes to the others, and each is posted to once', { concurrency: true }, async (s) => {
+test('#7028 a slow honest home seat: the same entry goes to the others, and none is posted to more than twice', { concurrency: true }, async (s) => {
   // 20 s is past the page's own bound for one answer (15 s): that post ends unanswered
   for (const slow of [5000, 20000]) {
     s.test(`${slow / 1000} s`, async () => {
@@ -438,13 +439,13 @@ test('#7028 a slow honest home seat: the same entry goes to the others, and each
   }
 });
 
-test('#7028 a refusal the honest seats give too ends at once with their reason, after three seats', async () => {
-  const t = tab(world(Array(7).fill('refuses'), { mirrors: 2 }));
-  const t0 = Date.now();
-  await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
-  assert.ok(Date.now() - t0 < 1500);
-  assert.equal(t.w.posts.filter((u) => t.w.urls.includes(u)).length, 3);
-  assert.equal(t.handedOff.length, 0);
+test('#7028 a refusal the honest seats give too ends with their reason, after three seats: one that stays silent is not waited for', async () => {
+  for (const [how, within] of [[Array(7).fill('refuses'), 1500], [[...Array(6).fill('refuses'), 'silent'], HEAD_MS + 1000]]) {
+    const t = tab(world(how, { mirrors: 2 }));
+    await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+    assert.ok(Date.now() - t.w.t0 < within, `the refusal came after ${Date.now() - t.w.t0} ms`);
+    assert.equal(t.handedOff.length, 0);
+  }
 });
 
 // the home seat's silence or slowness is not its refusal: what it did with the entry is waited for, whatever the others say
@@ -481,11 +482,12 @@ test('#7028 the home seat took it while others refuse: the join stands', { concu
     assert.equal(t.handedOff.length, 1);
     assert.equal(t.handedOff[0].entryIdHex, [...t.w.held[0].keys()][0]);
   });
-  s.test('no seat\'s answer arrives and all hold it: none is posted to twice', async () => {
+  s.test('no seat\'s answer arrives and all hold it: none is posted to a third time', async () => {
     const t = tab(world(Array(7).fill('deaf')));
     await play(t);
     assert.equal(t.handedOff.length, 1);
-    assert.deepEqual([...t.w.posts].sort(), [...t.w.urls].sort());
+    assert.deepEqual([...t.w.posts].sort(), [...t.w.urls, ...t.w.urls.slice(1)].sort());
+    assert.deepEqual(t.w.claims.map((c) => c.seat).sort(), [0, 1, 2, 3, 4, 5, 6], 'and each gets the claim on its lock');
   });
 });
 
@@ -519,4 +521,90 @@ test('#7028 no seat takes it: the page says so, and after a reload the same lock
     });
   }
 });
+});
+
+describe('an entry with a stake goes to all seats at once', { concurrency: true }, () => {
+  test('a slow home seat holds back neither the other seats\' copy nor the claim on its lock', async () => {
+    const t = tab(world([{ slow: 2000 }]));
+    await play(t);
+    assert.equal(t.client.base, t.w.urls[0], 'who the home seat is stays as it was');
+    const others = [1, 2, 3, 4, 5, 6];
+    assert.deepEqual(others.filter((i) => !(t.w.stoodAt[i] < 1000)), [], `the seats held it after ${t.w.stoodAt.join(', ')} ms`);
+    assert.deepEqual(t.w.claims.filter((c) => c.ms < 1000).map((c) => c.seat).sort(), others);
+    for (let i = 0; i < 100 && t.w.claims.length < 7; i++) await sleep(10);
+    assert.deepEqual(t.w.claims.map((c) => c.seat).sort(), [0, ...others], 'one claim for each seat');
+    assert.ok(t.w.claims.every((c) => c.held && c.entry === [...idsAt(t.w)][0]), 'a claim never comes before its entry');
+    assert.deepEqual([...t.w.posts].sort(), [...t.w.urls].sort());
+    assert.deepEqual(t.known, ['maybe', 'in']);
+  });
+  test('a seat that is not ready at first is asked at its turn as before, with two posts in all', async () => {
+    const t = tab(world([{ slow: 1000 }, { refuses: 'that round is not seated yet' }]));
+    setTimeout(() => { t.w.how[1] = undefined; }, 500);
+    await play(t);
+    await stands(t, 1500);
+    assert.equal(t.w.posts.filter((u) => u === t.w.urls[1]).length, 2);
+    for (let i = 0; i < 100 && t.w.claims.length < 7; i++) await sleep(10);
+    assert.deepEqual(t.w.claims.map((c) => c.seat).sort(), [0, 1, 2, 3, 4, 5, 6]);
+  });
+  for (const [name, one] of [['its answer lost', 'deaf'], ['its address answers 503', { refuses: 'busy', status: 503, holds: true }]]) {
+    test(`seats refuse it and one took it, ${name}: that no seat has it is not said`, async () => {
+      const t = tab(world(['refuses', one, ...Array(5).fill('refuses')]));
+      await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+      assert.equal(t.w.held[1].size, 1);
+      assert.deepEqual(t.known, ['maybe']);
+    });
+  }
+  test('two seats that refused the first post for a passing reason are asked at their turn: the join stands', async () => {
+    const passing = { refuses: 'the gateways of that federation could not be checked just now' };
+    const t = tab(world([{ late: 1000, then: 'refuses' }, passing, passing]));
+    setTimeout(() => { t.w.how[1] = t.w.how[2] = undefined; }, 500);
+    await play(t);
+    assert.equal(t.handedOff.length, 1);
+    await stands(t, HEAD_MS, [1, 2, 3, 4, 5, 6]);
+  });
+  test('three seats refuse it and the four others have it by then: the join stands', async () => {
+    const t = tab(world([{ late: 500, then: 'refuses' }, 'refuses', 'refuses']));
+    await play(t);
+    assert.equal(t.handedOff.length, 1);
+    await stands(t, 1500, [3, 4, 5, 6]);
+    assert.ok([3, 4, 5, 6].map((i) => t.w.urls[i]).includes(t.client.base));
+  });
+  test('a seat whose first post got no word from it may have it, though it refuses the next one: that no seat has it is not said', async () => {
+    const t = tab(world([{ late: 1000, then: 'refuses' }, { refuses: 'busy', status: 503, holds: true }, ...Array(5).fill('refuses')]));
+    const { fetch } = t.w, answers = [];
+    t.w.fetch = async (url, opts) => { const r = await fetch(url, opts); if (opts?.method === 'POST' && String(url) === `${t.w.urls[1]}/entry`) answers.push(r.status); return r; };
+    setTimeout(() => { t.w.how[1] = 'refuses'; }, 500);
+    await assert.rejects(play(t), /the node refused the entry/);
+    assert.deepEqual(answers, [503, 400]);
+    assert.deepEqual(t.known, ['maybe']);
+  });
+  test('an address that gave no word is posted to again once the entry is found at a seat', async () => {
+    for (const words of ['the node did not take the entry: its address answered 503', 'no answer to the entry within 15000 ms']) {
+      const w = world(), posts = [], [home, other] = w.urls, to = () => posts.filter((u) => u === other).length;
+      let found = false;
+      const votes = new elsewhere.EntryVotes(async (url) => { posts.push(url); if (url === home || !found) throw new Error(words); });
+      worlds.set(String(w.n), w);
+      await assert.rejects(votes.take({ home, others: [other], keys: KEYS, verify: pageCurve.verify, bound: true, fetcher: globalThis.fetch, atOnce: true }));
+      assert.equal(to(), 2, words);
+      found = votes.heldBy(false)([home]);
+      await votes.ask(other, 1);
+      assert.equal(to(), 3, words);
+    }
+  });
+  test('every seat refuses it: no seat has it, and that is said at once', async () => {
+    const t = tab(world(Array(7).fill('refuses')));
+    await assert.rejects(play(t), /the node refused the entry: that round's entry closed/);
+    assert.ok(Date.now() - t.w.t0 < 1500);
+    assert.deepEqual([...new Set(t.w.posts)].sort(), [...t.w.urls].sort());
+    assert.deepEqual(t.known, ['maybe', 'no']);
+  });
+  test('a free entry goes to its home seat first, as before', async () => {
+    const w = world([{ slow: 1000 }]);
+    worlds.set(String(w.n), w);
+    w.t0 = Date.now();
+    const client = new Client({ base: w.urls[0], core: {}, sign: async () => new Uint8Array(64), verify: pageCurve.verify });
+    client.deliverTo(w.nodes);
+    await client.join({ ...tab(w).entry0, stakeLockOutpoint: { txid: new Uint8Array(32), outIdx: 0n } });
+    assert.ok(Math.min(...w.stoodAt.slice(1)) >= 900, `the others held it after ${w.stoodAt.slice(1).join(', ')} ms`);
+  });
 });

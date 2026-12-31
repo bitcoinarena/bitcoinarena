@@ -47,7 +47,7 @@ const RESOLVE = C.entryCloseMs + TERMS.resolveAfterCloseMs;
 const BACKUP_OPENS = Number(RESOLVE + TERMS.deadlineAfterResolveMs / 2n);
 
 async function seat(clock) {
-  const d = await serve(openStore(':memory:'), { plugins: [REG], port: 0, roundClock: () => clock.ms, funded: () => true });
+  const d = await serve(openStore(':memory:'), { plugins: [REG], port: 0, roundClock: () => { const t = clock.ms; if (clock.tick) { clock.tick = false; clock.ms += 1; clock.ticked = true; } return t; }, funded: () => true });
   d.round.db.prepare('INSERT OR IGNORE INTO rounds (round_id, contract, state, opened_ms) VALUES (?, ?, 0, ?)').run(RID, encodeRoundContract(C), 1);
   return d;
 }
@@ -91,4 +91,25 @@ test('audit-4801: a first-set attestation taken before resolve + deadline/2 stil
     clock.ms = BACKUP_OPENS + 1000;
     assert.match(await post(backupDown), /^409 .*backup attestors/, 'the backup set is not consulted: its first set was not silent');
   } finally { await a.close(); }
+});
+
+const LATE_7977 = Number(RESOLVE + TERMS.deadlineAfterResolveMs) + 3600000;
+const post7977 = async (d, bytes) => { const r = await fetch(`http://127.0.0.1:${d.port}/outcome?round=${toHex(RID)}`, { method: 'POST', body: bytes }); return `${r.status} ${(await r.text()).slice(0, 160)}`; };
+const said7977 = (outcome, ks) => { const body = { roundId: RID, outcome, observedAtMs: RESOLVE }; return encodeAttestation({ ...body, signatures: [...ks].sort((x, y) => Buffer.compare(Buffer.from(x.pubkey), Buffer.from(y.pubkey))).map((k) => attestorSign(k, body)) }); };
+const state7977 = async (d) => { const o = await (await fetch(`http://127.0.0.1:${d.port}/outcome?round=${toHex(RID)}`)).json(); return o.market || o.state; };
+test('#7977: the backup set opens while a seat takes its outcome - judged and filed at one moment, both seats end alike', { timeout: 60000 }, async () => {
+  const ca = { ms: BACKUP_OPENS - 1 }, cb = { ms: BACKUP_OPENS + 5 };
+  const a = await seat(ca), b = await seat(cb);
+  try {
+    const get = a.round.get.bind(a.round); let armed = false;
+    a.round.get = (r) => { if (!armed && ca.sent) { armed = true; ca.tick = true; } return get(r); };
+    ca.sent = true;
+    await post7977(a, said7977(0, [BACKUP[0], BACKUP[1]])); await post7977(b, said7977(0, [BACKUP[0], BACKUP[1]]));
+    ca.ms = cb.ms = BACKUP_OPENS + 1000;
+    await post7977(a, said7977(0, [BACKUP[0], BACKUP[1]]));   // seat b's hand-on, posted again after a 409
+    await post7977(a, said7977(1, [BACKUP[0], BACKUP[2]])); await post7977(b, said7977(1, [BACKUP[0], BACKUP[2]]));
+    ca.ms = cb.ms = LATE_7977;
+    const states = [await state7977(a), await state7977(b)];
+    assert.ok(ca.ticked); assert.equal(states[0], states[1]);
+  } finally { await a.close(); await b.close(); }
 });

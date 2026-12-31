@@ -138,7 +138,7 @@ test('#5118 the page uses them: the hosted Join, the stake confirmation, the mov
     const { w } = block({ ARENA_LOBBY_ROWS: rows, ARENA_WALLET_BALANCE: { parts: [{ federation: A, sats: 3000 }] }, ARENA_LOBBY_ACT: { join: (id) => joined.push(id) },
       ARENA_FED_LOADS: new Map([[B, { status: 'OPEN', invite: 'inv:' + B }]]),
       entersInGame, quiet: false, loading: null, wait: null, notes,
-      openRows: () => rows, pickOf: () => rows[0], tooSlow: () => false, leadFor: () => (entersInGame ? 30000 : 0), stakeLead: () => 0,
+      openRows: () => rows, pickOf: () => rows[0], tooSlow: () => false, leadFor: () => (entersInGame ? 30000 : 0), stakeLead: () => 0, startLead: () => 0,
       expects: () => {}, askSeated: () => {} });
     vm.runInContext(PAGE.slice(from, to) + 'join(100);', w);
     assert.deepEqual(joined, [rows.find((x) => x.id.startsWith(fits)).id], 'the round the paid move reaches is joined, not the one tapped');

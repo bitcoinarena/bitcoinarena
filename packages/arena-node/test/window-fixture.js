@@ -70,6 +70,7 @@ import { buildObjectionBundle } from '../tools/objection-bundle.mjs';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
+import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { HOSTED } from './plugins/hosted.js';
 import { roundSplit } from '../../arena-protocol/src/reserves.js';
 import { RESERVES_VERSION } from '../../arena-protocol/src/constants.js';
@@ -272,6 +273,12 @@ export const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 // any last byte, and no number was invented to keep it. For the loser, 129 of 255 wreck before 1000; c0 is taken
 // (wrecks at 865, score 24), which keeps the old shape of a run that earns something and then dies, with margin
 // before the batch's 1000 ticks.
+/** The player's claim on his entry's locks, as the page posts it to each seat with the entry: signed with the stake's secret. */
+export async function claimLocks(base, eid, preimage) {
+  const r = await fetch(`${base}/lock-claim?entry=${toHex(eid)}`, { method: 'POST', body: schnorr.sign(lockClaimDigest(eid), preimage) });
+  assert.equal(r.status, 201, await r.text());
+}
+
 export const WINNER = { name: 'winner', key: b32(0x0a), worldSecret: fromHex(`01${'00'.repeat(30)}6d`), ticks: 1320 };
 export const LOSER = { name: 'loser', key: b32(5), worldSecret: b32(0xc0), ticks: 1000 };
 

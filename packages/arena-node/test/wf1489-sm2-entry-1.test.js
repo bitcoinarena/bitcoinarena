@@ -11,6 +11,7 @@
 // Safe behaviour: a lock this seat holds a forfeit of (or kept as refused / fated RETURNING) never stakes an entry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { keyPair, returnSig } from './refused-lock-fixture.js';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { lockRound } from './lock-round-fixture.js';
 import { b32 } from './window-fixture.js';
@@ -27,7 +28,7 @@ test('#1489 sm2-entry-1 a stake lock whose forfeit the seats signed (refused rou
   const refusing = { why: null };
   const w = await lockRound({ serveOpts: { refusedFor: () => refusing.why, unenteredGraceMs: 1e12 } });
   try {
-    const who = { name: 'returned', key: b32(0x71), worldSecret: b32(0), ticks: 1000 };
+    const who = { name: 'returned', ...keyPair(), worldSecret: b32(0), ticks: 1000 };
     const a = await attempt(w, who);
     // 1. THE ROUND OFFERED: the page is dealt its handout and locks
     for (const d of w.nodes) assert.deepEqual((await post(`${base(d)}/handout`, encodeHandout(a.handout)))[0], 201);
@@ -38,7 +39,7 @@ test('#1489 sm2-entry-1 a stake lock whose forfeit the seats signed (refused rou
     const kept = [];
     for (const d of w.nodes) kept.push(await post(`${base(d)}/refused-lock?round=${toHex(w.rid)}`,
       JSON.stringify({ outpoint: `${toHex(a.outpoint.txid)}:0`, fields: lockFieldsToJson(a.fields) })));
-    const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${toHex(a.hid)}`);
+    const f = await fetch(`${base(w.a)}/forfeit?round=${toHex(w.rid)}&entry=${toHex(a.hid)}&sig=${returnSig(w, a.hid, a, who.secret)}`);
     const fj = f.status === 200 ? await f.json() : { why: await f.text() };
     const verifies = !!fj.signature && schnorr.verify(fromHex(fj.signature), fromHex(fj.contractId), w.claimPk.subarray(1));
     // 3. THE PAUSE LIFTS (the reserve key stands): the page's lock record is accepted, so the same entry and the same locks go out again

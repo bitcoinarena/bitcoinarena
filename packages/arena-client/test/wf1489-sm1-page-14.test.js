@@ -61,10 +61,14 @@ function closingWallet(count) {
 }
 const tick = () => new Promise((r) => setTimeout(r, 20));
 
+// each press a tab of its own, its locks its own: one process would share them, and a tab that closed - here a promise that never ends - would
+// hold the item's lock for good, so the next press never reached what this case drives (kanban #7968)
+const OWN_LOCKS = { request: (name, options, run) => run({}) };
+
 test('sm1 page-14: an item paid by a tab that closed before paySubmit answered is not paid again by the next page', async () => {
   const s = seats(); s.up = true; const L = shared();
   const count = { payments: 0, paid: 0 };
-  const base = { manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player,
+  const base = { locks: OWN_LOCKS, manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player,
     seats: ['https://s1', 'https://s2'], fetch: s.fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), storage: L, drawnOf: DRAWN };
   void buyItem({ ...base, wallet: closingWallet(count) });
   await tick();
@@ -111,7 +115,7 @@ function taggedWallet(log) {
   w.paySubmittedFor = async (tag) => JSON.stringify(log.has(tag) ? { state: 'submitted', submitted: log.get(tag), outcome: 'accepted' } : { state: 'not submitted' });
   return w;
 }
-const itemBase = (s, L) => ({ manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player,
+const itemBase = (s, L) => ({ locks: OWN_LOCKS, manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player,
   seats: ['https://s1', 'https://s2'], fetch: s.fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), storage: L, drawnOf: DRAWN });
 const giftBase = (s, L) => ({ recipients: NET, sat: 1000, federationId: 'fe'.repeat(32), donor: player, seats: ['https://s1'], fetch: s.fetch, storage: L, nowMs: () => NOW });
 
@@ -150,7 +154,7 @@ test('#4110 cannot say: refused by name, paid again only after the explicit seco
     const w = wallet();
     const second = await run({ ...base(s, L), wallet: w });
     assert.equal(second.ok, false); assert.equal(second.unsure, true);
-    assert.match(second.why, new RegExp(`An earlier payment for this ${what} may have gone through - your wallet cannot tell yet\\. Check your wallet history\\. Pay again only if it is not there\\.`));
+    assert.match(second.why, new RegExp(`^An earlier payment of \\d+ sat for this ${what} may have gone out\\. Your wallet cannot tell any more, and your wallet history does not show it\\. Pay again only if you accept that you may pay twice\\.`));
     assert.equal(w.payments, 0);
     const again = await run({ ...base(s, L), wallet: w, payAgain: true });
     assert.equal(again.ok, true, again.why);

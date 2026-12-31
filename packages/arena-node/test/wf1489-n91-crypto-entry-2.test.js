@@ -119,7 +119,7 @@ test('n91-crypto-entry-2: the forfeit handed for one round\'s returned lock is n
     if (!counted) {
       // nothing counted is safe only if every seat refused the lock for this reason: a lock that failed for another one proves nothing
       assert.equal(answers.length, w2.nodes.length);
-      for (const a of answers) assert.match(a, /^409 a lock with that contract id already stakes another entry/);
+      for (const a of answers) assert.match(a, /^409 this signer node signed a forfeit of that lock back to its player/);
       return;
     }
     const id2 = w2.nodes.find((d) => d.round.stakeLock(e2.eid)).round.stakeLock(e2.eid).contractId;

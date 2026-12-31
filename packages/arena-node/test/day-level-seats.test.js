@@ -12,7 +12,7 @@ import { readFileSync } from 'node:fs';
 import { decodeRoundContract, encodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { CANDLE_S, dayLevelHash, dayLevelReadingId, dayLevelReadingsStand, dayLevelCertificateId } from '../../arena-protocol/src/day-level.js';
-import { DayLevel, SERVE_AFTER_MS, LEAD_SLOT_MS, ENTRY_OPEN_AFTER_MS, VOID_AFTER_MS } from '../src/day-level.js';
+import { DayLevel, SERVE_AFTER_MS, LEAD_SLOT_MS, ENTRY_OPEN_AFTER_MS, VOID_AFTER_MS, LATE_ASK_EVERY_MS, LEAD_SKEW_MS } from '../src/day-level.js';
 
 const CONTRACT_HEX = readFileSync(new URL('../../arena-client/test/page-collect-other-seeds.test.js', import.meta.url), 'utf8').match(/CONTRACT_HEX = '([0-9a-f]+)'/)[1];
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -26,7 +26,7 @@ const dayOf = (d = 0) => Array.from({ length: 48 }, (_, i) => {
 // what each seat's sources answer: a few cents apart, seat 6 lies by $9,000
 const READS = [0, 3, -2, 1, 2, 4, 900000];
 
-function network({ reads = READS, down = new Set(), dbs = null, failing = new Set() } = {}) {
+function network({ reads = READS, down = new Set(), dbs = null, failing = new Set(), skew = {}, onUrl = null } = {}) {
   const keys = [1, 2, 3, 4, 5, 6, 7].map((n) => { const secret = b32(n + 40); return { secret, pubkey: schnorr.getPublicKey(secret) }; });
   const base = decodeRoundContract(Buffer.from(CONTRACT_HEX, 'hex'));
   const bytes = encodeRoundContract({ ...base, nodes: keys.map((k) => k.pubkey), gameVerifySlots: 7, startTimeMs: BigInt(START) });
@@ -38,6 +38,8 @@ function network({ reads = READS, down = new Set(), dbs = null, failing = new Se
   const seats = [], posts = [];
   const fetcher = async (url, o) => {
     const i = Number(/^seat(\d)\//.exec(url)[1]);
+    // a hanging seat: it gives up after every other seat of the same ask has answered, and the clock has moved on
+    if (down.has(i) && onUrl) { await new Promise((r) => setImmediate(r)); onUrl(url, i, clock); }
     if (down.has(i)) throw new Error('that seat is down');
     let got;
     const q = /^seat\d\/day-level\?round=([0-9a-f]{64})$/.exec(url);
@@ -52,7 +54,7 @@ function network({ reads = READS, down = new Set(), dbs = null, failing = new Se
   };
   const roundOf = (i) => ({ identity: keys[i], get pubkey() { return keys[i].pubkey; }, get: (id) => (toHex(id) === toHex(rid) ? { contract: bytes } : null),
     openRounds: () => [{ roundId: rid, contract: bytes }], ...(dbs ? { db: dbs[i] } : {}) });
-  const make = (i) => new DayLevel(roundOf(i), { dayRound: () => true, now: () => clock.now, fetcher, log: () => {},
+  const make = (i) => new DayLevel(roundOf(i), { dayRound: () => true, now: () => clock.now + (skew[i] || 0), fetcher, log: () => {},
     readDay: async (d) => { assert.equal(d, DAY); if (failing.has(i)) throw new Error('every source failed'); return { source: 'test', candles: dayOf(reads[i]) }; },
     peersFor: () => keys.map((_, j) => `seat${j}`).filter((u) => u !== `seat${i}`) });
   keys.forEach((_, i) => seats.push(make(i)));
@@ -151,7 +153,9 @@ test('a seat does not countersign a set that leaves out a reading it holds, nor 
   const five = handCert(net, [0, 1, 3, 4, 5], []);
   assert.match(seat2.sign(ask(five)).why, /leaves out the reading of|signed another day level/);
   const other = handCert(net, [0, 1, 2, 3, 4, 5], []);
-  assert.match(seat2.sign(ask(other)).why, /signed another day level/);
+  // kanban #6229: it holds the set it signed again, so it answers as it did before the restart
+  assert.match(seat2.sign(ask(other)).why, /leaves out the reading of/);
+  assert.equal(seat2.sign(ask(all)).signature, first.signature);
   assert.equal((await seat2.ownReading(net.rid)).signature, (await net.seats[2].ownReading(net.rid)).signature);
 });
 
@@ -200,6 +204,138 @@ test('no attested level by start + 3,600 s: the round is VOID and takes no entry
   assert.match(net.seats[4].entryOpen(net.rid, START + ENTRY_OPEN_AFTER_MS).why, /does not hold the day's attested level/);
   assert.equal(net.seats[4].voided(net.rid, START + VOID_AFTER_MS), true);
   assert.match(net.seats[4].entryOpen(net.rid, START + VOID_AFTER_MS).why, /VOID/);
+});
+
+test('kanban #6107: a committee seat that was away over the whole first hour takes the certificate the others hold - its day is not VOID', async () => {
+  const net = network(), away = net.order[3];
+  net.down.add(away);
+  for (const t of [START + 1000, START + SERVE_AFTER_MS + 1000]) { net.clock.now = t; await beatAll(net); }
+  const level = net.seats[net.order[0]].levelHeld(net.rid)?.levelHash;
+  assert.ok(level, 'the six others certified the level in time');
+  net.down.clear();
+  net.clock.now = START + VOID_AFTER_MS + 1800000;
+  const posts = net.posts.length;
+  await net.restart(away).beat();
+  assert.equal(net.seats[away].levelHeld(net.rid)?.levelHash, level);
+  assert.equal(net.seats[away].voided(net.rid), false);
+  assert.ok(net.seats[away].entryOpen(net.rid).ok);
+  assert.equal(net.posts.length, posts, 'it only asks: no reading, no lead after the hour');
+});
+
+test('kanban #6107: after the hour nobody makes a level - a round without one stays VOID, and its seats ask the others only now and then', async () => {
+  const net = network({ failing: new Set([0, 1, 2]) });
+  for (const t of [START + 1000, START + VOID_AFTER_MS - 1000]) { net.clock.now = t; await beatAll(net); }
+  net.seats.forEach((_, i) => net.restart(i));
+  const posts = net.posts.length, seat = net.seats[net.order[0]];
+  let asks = 0; const catchUp = seat.catchUp.bind(seat); seat.catchUp = (...a) => { asks += 1; return catchUp(...a); };
+  const from = START + VOID_AFTER_MS + HOLD_MS;
+  for (let t = from; t < from + 2 * LATE_ASK_EVERY_MS; t += 10000) { net.clock.now = t; await seat.beat(); }
+  assert.equal(asks, 2);
+  assert.equal(net.posts.length, posts, 'no reading posted, no certificate led');
+  assert.equal(seat.levelHeld(net.rid), null);
+  assert.match(seat.entryOpen(net.rid).why, /VOID/);
+});
+
+// kanban #6107, the condition: a crooked member K signs two readings, collects certificate A with the first and keeps it, posts the
+// second; the others certify again without K (#4837) and hold B. A is a certificate that stands - and only K (and whom it gave it to) has it.
+function split({ aHolders = [] } = {}) {
+  const net = network(), K = 0, away = 6, others = [1, 2, 3, 4, 5];
+  net.clock.now = START + 1000;
+  const reads = READS.slice(); reads[K] = 900001;
+  const A = handCert(net, [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4], reads);
+  const B = handCert(net, [1, 2, 3, 4, 5, 6], others);
+  assert.notEqual(A.levelHash, B.levelHash);
+  for (const i of [K, ...others]) assert.ok(net.seats[i].hold({ round: net.rh, certificate: aHolders.includes(i) || i === K ? A : B }).ok);
+  net.clock.now = START + VOID_AFTER_MS + 1800000;
+  return { net, K, away, others, A, B };
+}
+
+test('kanban #6107: the late seat takes the level most seats name, not the one a crooked member hands it first', async () => {
+  const { net, away, B } = split();
+  await net.seats[away].beat();
+  assert.equal(net.seats[away].levelHeld(net.rid)?.levelHash, B.levelHash);
+});
+
+test('kanban #6107: past the hour a POSTed certificate is not taken - the body cannot say otherwise; the seats\' word is', async () => {
+  const { net, away, A, B } = split();
+  for (const body of [{ round: net.rh, certificate: A }, { round: net.rh, certificate: A, counted: true }]) {
+    assert.match(net.seats[away].hold(body).why, /past the first hour a level is taken from several seats' word/);
+  }
+  assert.equal(net.seats[away].levelHeld(net.rid), null);
+  await net.seats[away].beat();
+  assert.equal(net.seats[away].levelHeld(net.rid)?.levelHash, B.levelHash);
+  // a seat that holds a level answers as before
+  assert.deepEqual(net.seats[away].hold({ round: net.rh, certificate: B }), { ok: true, kept: false, levelHash: B.levelHash });
+  assert.match(net.seats[away].hold({ round: net.rh, certificate: A }).why, /a different level .* is refused/);
+});
+
+test('kanban #6107: two seats\' word is not enough - the late seat holds nothing, asks again after 60 s and takes B once the others are up', async () => {
+  const { net, away, B } = split({ aHolders: [1] });
+  for (const i of [2, 3, 4, 5]) net.down.add(i);
+  const seat = net.seats[away], t = net.clock.now;
+  await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null);
+  net.down.clear();
+  net.clock.now = t + 59000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null, 'not asked again yet');
+  net.clock.now = t + 60000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid)?.levelHash, B.levelHash);
+});
+
+test('kanban #6107: nobody answers the late ask - nothing held, asked again after 60 s', async () => {
+  const { net, away, others, K, B } = split();
+  for (const i of [K, ...others]) net.down.add(i);
+  const seat = net.seats[away], t = net.clock.now;
+  await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null);
+  net.down.clear();
+  net.clock.now = t + 59000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null, 'not asked again yet');
+  net.clock.now = t + 60000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid)?.levelHash, B.levelHash);
+});
+
+test('kanban #6107: as many seats name A as B - nothing held, said once, asked again only after LATE_ASK_EVERY_MS', async () => {
+  const { net, away, B } = split({ aHolders: [1, 2] });
+  const seat = net.seats[away], lines = [], t = net.clock.now;
+  seat.log = (line) => lines.push(line);
+  await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null, 'three hand A, three hand B');
+  net.clock.now = t + LATE_ASK_EVERY_MS; await seat.beat();
+  assert.equal(lines.length, 1, 'said once');
+  assert.equal(seat.levelHeld(net.rid), null);
+  net.seats[0].list = () => ({ ok: true, round: net.rh, readings: [], certificate: null });   // one of A's names none now: B has more
+  net.clock.now = t + 2 * LATE_ASK_EVERY_MS - 1000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null, 'not asked again yet');
+  net.clock.now = t + 2 * LATE_ASK_EVERY_MS; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid)?.levelHash, B.levelHash);
+});
+
+test('kanban #7953: no seat signs a level after the first hour - nothing is signed or kept; at start + 59 min it signs as before', async () => {
+  const dbs = Array.from({ length: 7 }, () => new DatabaseSync(':memory:'));
+  const net = network({ dbs });
+  net.clock.now = START + 1000;
+  await beatAll(net);                       // readings posted, nobody led yet
+  // the ask of the leader of `t` over the six readings that count, with the seventh seat's second reading beside it (`doubles` are kept)
+  const ask = (t, twice = true) => {
+    const L = net.order[t < START + SERVE_AFTER_MS ? 0 : Math.floor((t - START - SERVE_AFTER_MS) / LEAD_SLOT_MS) % 7];
+    const D = [0, 1].find((i) => i !== L);
+    const cert = handCert(net, [0, 1, 2, 3, 4, 5, 6].filter((i) => !twice || i !== D), []);
+    return { L, body: { round: net.rh, certificate: { levelHash: cert.levelHash, readings: cert.readings }, leader: leaderOf(net, L, cert), ...(twice ? { doubles: [readingOf(net, D, dayOf(-900000))] } : {}) } };
+  };
+  const signedRows = (i) => dbs[i].prepare("SELECT COUNT(*) AS n FROM day_level WHERE slot = 'signed'").get().n;
+  for (const t of [START + 10800000, START + VOID_AFTER_MS + LEAD_SKEW_MS + 1]) {
+    net.clock.now = t;
+    const { L, body } = ask(t), s = [2, 3].find((i) => i !== L), before = net.seats[s].list(net.rh).readings.length;
+    assert.match(net.seats[s].sign(body).why, /the day level's hour is over/);
+    assert.equal(signedRows(s), 0, 'nothing signed');
+    assert.equal(net.seats[s].list(net.rh).readings.length, before, 'nothing kept');
+  }
+  net.clock.now = START + 3540000;
+  const { L, body } = ask(net.clock.now, false), s = [2, 3].find((i) => i !== L);
+  const got = net.seats[s].sign(body);
+  assert.ok(got.ok, got.why);
+  assert.equal(signedRows(s), 1);
 });
 
 test('a round that is not a day round has no day level; a reading of another day is refused', async () => {
@@ -264,4 +400,274 @@ test('kanban #6229: a leader that asks two seats over its own unposted reading d
   for (const i of honest.slice(-2)) assert.equal(net.seats[i].sign(JSON.parse(JSON.stringify({ round: net.rh, certificate: cert, leader }))).ok, true);
   for (let t = START + SERVE_AFTER_MS + 1000; t < START + VOID_AFTER_MS; t += 60000) { net.clock.now = t; await beatAll(net); }
   for (const i of honest) assert.equal(net.seats[i].list(net.rh).certificate?.readings.length, 7, 'every honest seat holds the certificate of the seven');
+});
+
+// kanban #6107, the cures after the second critic. A POSTed level is taken a minute longer than a signature is given.
+const HOLD_MS = 60000;   // day-level.js HOLD_AFTER_MS
+
+test('kanban #6107: a level signed in the last seconds of the hour is held by every seat that answers, not by its leader alone', async () => {
+  const probe = network(), L = probe.order[Math.floor((VOID_AFTER_MS - 1000 - SERVE_AFTER_MS) / LEAD_SLOT_MS) % 7], H = [0, 1, 2, 3, 4, 5, 6].find((i) => i !== L);
+  const seen = new Set();
+  // seat H hangs (GET 10 s, POST 5 s); every clock but the leader's is 2 s ahead
+  const net = network({ down: new Set([H]), skew: Object.fromEntries([0, 1, 2, 3, 4, 5, 6].filter((i) => i !== L).map((i) => [i, 2000])),
+    onUrl: (url, i, clock) => { const d = url.split('/')[1].split('?')[0]; if (i === H && !seen.has(d)) { seen.add(d); clock.now += d === 'day-level' ? 10000 : d === 'day-level-reading' ? 0 : 5000; } } });
+  net.clock.now = START + 1000;
+  for (const i of net.order) if (i !== H) { const { ok, source, ...b } = await net.seats[i].ownReading(net.rid); for (const j of net.order) if (j !== H) net.seats[j].reading(b); }
+  net.clock.now = START + VOID_AFTER_MS - 1000; seen.clear();
+  await net.seats[L].beat();
+  assert.ok(net.clock.now > START + VOID_AFTER_MS + LEAD_SKEW_MS - 2000, 'the certificate is handed out past the signing window of the others');
+  for (const [i, s] of net.seats.entries()) if (i !== H) assert.ok(s.levelHeld(net.rid), `seat ${i} holds the level`);
+});
+
+test('kanban #6107: a POSTed level is taken until a minute past the hour, and the first late ask of all seats is not made before that', async () => {
+  const net = network(), cert = handCert(net, [0, 1, 2, 3, 4], [0, 1, 2, 3, 4]);
+  net.clock.now = START + VOID_AFTER_MS + HOLD_MS;
+  assert.ok(net.seats[5].hold({ round: net.rh, certificate: cert }).ok);
+  net.clock.now += 1;
+  assert.match(net.seats[6].hold({ round: net.rh, certificate: cert }).why, /past the first hour/);
+  const quiet = network({ failing: new Set([0, 1, 2]) }), seat = quiet.seats[0], asks = [];
+  const catchUp = seat.catchUp.bind(seat); seat.catchUp = (rid, o) => { asks.push(!!o?.late); return catchUp(rid, o); };
+  for (const t of [VOID_AFTER_MS, VOID_AFTER_MS + HOLD_MS - 1000]) { quiet.clock.now = START + t; await seat.beat(); }
+  assert.deepEqual(asks, [false, false], 'the ordinary catch-up, as in the hour');
+  assert.equal(quiet.posts.length, 0, 'no reading, no lead after the hour');
+  quiet.clock.now = START + VOID_AFTER_MS + HOLD_MS; await seat.beat();
+  assert.deepEqual(asks, [false, false, true]);
+});
+
+// two crooked seats K (0) and K2 (1): certificate A counts K's first reading; B is made without K, over its two readings. Every
+// signature is given through sign(), every certificate handed over through hold(). `honest` sign; the first of them gets A, the rest B.
+async function twoCertificates({ honest }) {
+  const net = network(), K = 0, K2 = 1, away = [6];
+  net.clock.now = START + 1000;
+  const reads = READS.slice(); reads[K] = -900000;
+  const all = [0, 1, 2, 3, 4, 5, 6].filter((i) => !away.includes(i));
+  const own = new Map(all.map((i) => [i, readingOf(net, i, dayOf(reads[i]))]));
+  for (const h of honest) { const { ok, source, ...b } = await net.seats[h].ownReading(net.rid); own.set(h, b); }
+  const plain = (i) => ({ key: own.get(i).key, candles: own.get(i).candles, signature: own.get(i).signature });
+  for (const i of all) for (const j of honest) net.seats[j].reading({ round: net.rh, ...plain(i) });
+  const certOf = (idx) => {
+    const readings = idx.map(plain).sort((a, b) => (a.key < b.key ? -1 : 1));
+    const s = dayLevelReadingsStand({ roundId: net.rid, dayStartS: DAY, readings, committee: net.keys.map((k) => k.pubkey), threshold: 5, verify });
+    assert.ok(s.ok, s.why); return { levelHash: toHex(s.levelHash), readings };
+  };
+  const ask = (leader, cert, doubles) => {
+    const l = leaderOf(net, leader, cert), sigs = [K, K2].map((i) => leaderOf(net, i, cert));
+    for (const h of honest) { const r = net.seats[h].sign({ round: net.rh, certificate: cert, leader: l, ...(doubles ? { doubles } : {}) }); if (r.ok) sigs.push({ key: r.key, signature: r.signature }); }
+    return { ...cert, sigs };
+  };
+  const leadTime = (i, from) => { for (let t = from; ; t += LEAD_SLOT_MS) if (net.order[Math.floor((t - START - SERVE_AFTER_MS) / LEAD_SLOT_MS) % 7] === i) return t; };
+  net.clock.now = leadTime(K, START + SERVE_AFTER_MS + 1000);
+  const A = ask(K, certOf(all));
+  net.clock.now = leadTime(K2, net.clock.now);
+  const B = ask(K2, certOf(all.filter((i) => i !== K)), [plain(K), readingOf(net, K, dayOf(900001))]);
+  assert.notEqual(A.levelHash, B.levelHash);
+  assert.ok(net.seats[honest[0]].hold({ round: net.rh, certificate: A }).ok);
+  for (const h of honest.slice(1)) assert.ok(net.seats[h].hold({ round: net.rh, certificate: B }).ok);
+  // the crooked seats name A for ever and keep the second reading to themselves
+  for (const k of [K, K2]) net.seats[k].list = () => ({ ok: true, round: net.rh, readings: A.readings, certificate: A });
+  net.clock.now = START + VOID_AFTER_MS + 1800000;
+  return { net, A, B };
+}
+
+test('kanban #6107: two crooked seats and two certificates - a late seat takes not the one the most honest seats refuse', async () => {
+  const { net, A } = await twoCertificates({ honest: [2, 3, 4, 5] });
+  await net.seats[6].beat();
+  assert.notEqual(net.seats[6].levelHeld(net.rid)?.levelHash, A.levelHash);
+});
+
+test('kanban #6107: two certificates, one honest holder of the second restarting while the late seat asks', async () => {
+  const { net, A } = await twoCertificates({ honest: [2, 3, 4, 5] });
+  net.down.add(5); await net.seats[6].beat(); net.down.delete(5);
+  assert.notEqual(net.seats[6].levelHeld(net.rid)?.levelHash, A.levelHash);
+});
+
+test('kanban #6107: two certificates, two late seats, every seat up - neither takes the first', async () => {
+  const { net, A } = await twoCertificates({ honest: [2, 3, 4] });   // seat 5 read nothing here, 6 was away
+  for (const i of [5, 6]) await net.seats[i].beat();
+  for (const i of [5, 6]) assert.notEqual(net.seats[i].levelHeld(net.rid)?.levelHash, A.levelHash, `seat ${i}`);
+});
+
+// every seat but the late one (6) and `without` holds the one certificate of all readings
+function oneLevel({ without = [] } = {}) {
+  const net = network(), cert = handCert(net, [0, 1, 2, 3, 4, 5, 6], [0, 1, 2, 3, 4]);
+  net.clock.now = START + 1000;
+  for (const i of [0, 1, 2, 3, 4, 5]) if (!without.includes(i)) assert.ok(net.seats[i].hold({ round: net.rh, certificate: cert }).ok);
+  net.clock.now = START + VOID_AFTER_MS + 1800000;
+  return { net, cert, seat: net.seats[6] };
+}
+
+test('kanban #6107: three seats name one level and three do not answer - nothing held, asked again after 60 s, held once a fourth answers', async () => {
+  const { net, cert, seat } = oneLevel(), t = net.clock.now, lines = [];
+  seat.log = (line) => lines.push(line);
+  for (const i of [3, 4, 5]) net.down.add(i);
+  await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null);
+  assert.match(lines.join('\n'), /3 name .* 0 name another and 3 did not answer/);
+  net.down.delete(3);
+  net.clock.now = t + 59000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid), null, 'not asked again yet');
+  net.clock.now = t + 60000; await seat.beat();
+  assert.equal(seat.levelHeld(net.rid)?.levelHash, cert.levelHash);
+});
+
+test('kanban #6107: two seats down for good and four name one level - held', async () => {
+  const { net, cert, seat } = oneLevel();
+  for (const i of [4, 5]) net.down.add(i);
+  await seat.beat();
+  assert.equal(seat.levelHeld(net.rid)?.levelHash, cert.levelHash);
+});
+
+test('kanban #6107: two levels stand and none counts a key that read twice - three against two and one silent: nothing held', async () => {
+  const { net, away } = split({ aHolders: [1, 2] });
+  net.down.add(4);
+  await net.seats[away].beat();
+  assert.equal(net.seats[away].levelHeld(net.rid), null);
+});
+
+test('kanban #6107: five honest seats hold a level that counts a key which shows a second reading afterwards - the late seat takes it', async () => {
+  const { net, cert, seat } = oneLevel();
+  for (const [i, s] of net.seats.entries()) if (i !== 6) assert.ok(s.reading({ round: net.rh, ...readingOf(net, 0, dayOf(900001)) }).kept);
+  for (const i of [1, 2, 3, 4, 5]) assert.equal(net.seats[i].levelHeld(net.rid)?.levelHash, cert.levelHash);
+  await seat.beat();
+  assert.equal(seat.levelHeld(net.rid)?.levelHash, cert.levelHash);
+});
+
+async function splitThenRestart(restarted, { signers = 3, gone = 0 } = {}) {
+  const dbs = READS.map(() => new DatabaseSync(':memory:'));
+  const net = network({ dbs });
+  const M = net.order[0], honest = net.order.slice(1), first = honest.slice(0, signers), rest = honest.slice(signers);
+  net.clock.now = START + 1000;
+  net.down.add(M);
+  await beatAll(net);                                   // the six read, sign and post their readings
+  const A = readingOf(net, M, dayOf(READS[M])), B = readingOf(net, M, dayOf(777));
+  // the first leader asks the first `signers` seats over the six readings and its own A, and hands out nothing
+  const cert = handCert(net, net.order, []);
+  cert.readings = cert.readings.map((x) => (x.key === A.key ? A : x));
+  for (const i of first) { const r = net.seats[i].sign({ round: net.rh, certificate: { levelHash: cert.levelHash, readings: cert.readings }, leader: leaderOf(net, M, cert) }); assert.equal(r.ok, true, r.why); }
+  for (const i of rest) assert.equal(net.seats[i].reading({ round: net.rh, ...B }).kept, true);   // and posts B to the others
+  for (const i of rest.slice(rest.length - gone)) net.down.add(i);
+  for (const i of restarted === 'first' ? first : restarted === 'all' ? honest : []) net.restart(i);
+  for (net.clock.now = START + SERVE_AFTER_MS + 1000; net.clock.now < START + VOID_AFTER_MS; net.clock.now += 30000) await beatAll(net);
+  return honest.filter((i) => !net.down.has(i) && net.seats[i].levelHeld(net.rid)).length;
+}
+for (const who of ['none', 'first', 'all'])
+  test(`kanban #6229: a key read twice, three seats signed over one reading, restarted: ${who} - the six honest seats still certify`, async () => {
+    assert.equal(await splitThenRestart(who), 6);
+  });
+
+// with one signer only, no second signer's answer brings the reading back: the signer's own disk is the one place left that has it
+for (const restarted of ['none', 'first'])
+  test(`kanban #6229: a key read twice, one seat signed over one reading, another is down, restarted: ${restarted} - the five still certify`, async () => {
+    assert.equal(await splitThenRestart(restarted, { signers: 1, gone: 1 }), 5);
+  });
+
+test('kanban #6229: a kept signature of an older seat, without its readings, is read as before - the seat holds its own reading only', async () => {
+  const dbs = READS.map(() => new DatabaseSync(':memory:'));
+  const net = network({ dbs });
+  const M = net.order[0], honest = net.order.slice(1), i = honest[0];
+  net.down.add(M);
+  net.clock.now = START + 1000;
+  await beatAll(net);
+  const cert = handCert(net, honest, []), ask = JSON.parse(JSON.stringify({ round: net.rh, certificate: cert, leader: leaderOf(net, M, cert) }));
+  const got = net.seats[i].sign(ask);
+  assert.equal(got.ok, true, got.why);
+  assert.equal(dbs[i].prepare("UPDATE day_level SET value = json_remove(value, '$.readings') WHERE slot = 'signed'").run().changes, 1);
+  net.restart(i);
+  assert.deepEqual(net.seats[i].list(net.rh).readings.map((x) => x.key), [toHex(net.keys[i].pubkey)]);
+  assert.equal(net.seats[i].sign(ask).signature, got.signature);
+  // and the lock is the disk's: restarted again, another certificate gets no signature
+  net.restart(i);
+  const other = handCert(net, honest.slice(0, 5), []);
+  assert.match(net.seats[i].sign(JSON.parse(JSON.stringify({ round: net.rh, certificate: other, leader: leaderOf(net, M, other) }))).why, /signed another day level/);
+});
+
+// kanban #6107: a key's two readings stay known after a restart. Honest seats' sources a few cents apart, none lying.
+const NEAR = [0, 3, -2, 1, 2, 4, 5];
+const DBS = () => READS.map(() => new DatabaseSync(':memory:'));
+const heldLevels = (net, idx) => idx.map((i) => net.seats[i].levelHeld(net.rid)?.levelHash?.slice(0, 8) || 'none');
+// seat M asks `idx` through sign() for `cert`, which then carries M's and every given signature
+function signedBy(net, M, cert, idx) {
+  const leader = leaderOf(net, M, cert);
+  const got = idx.map((i) => net.seats[i].sign({ round: net.rh, certificate: { levelHash: cert.levelHash, readings: cert.readings }, leader }));
+  cert.sigs = [{ ...leader }, ...got.filter((x) => x.ok !== false && x.signature).map((x) => ({ key: x.key, signature: x.signature }))];
+  return cert;
+}
+// the level of the readings seat `from` holds, with `extra` in place of those of the same key
+function setOf(net, from, extra) {
+  const readings = [...net.seats[from].list(net.rh).readings.filter((x) => !extra.some((e) => e.key === x.key)), ...extra].sort((a, b) => (a.key < b.key ? -1 : 1));
+  const s = dayLevelReadingsStand({ roundId: net.rid, dayStartS: DAY, readings, committee: net.keys.map((k) => k.pubkey), threshold: 5, verify });
+  assert.ok(s.ok, s.why);
+  return { levelHash: toHex(s.levelHash), readings, sigs: [] };
+}
+
+// two crooked seats K1 and K2 and a late seat L: X is signed over K1's first reading, then K1 shows a second one and the honest seats
+// hold A without it; past the first hour K2, counted by A, shows a second reading too, and both crooked seats hand L the certificate X
+for (const both of [false, true]) for (const restarted of [false, true]) test(`kanban #6107: K1 and K2 read twice, K2 shows ${both ? 'both' : 'its second'}, the holders ${restarted ? 'restarted' : 'not restarted'} - the late seat takes the level the four honest hold`, async () => {
+  const net = network({ dbs: DBS(), reads: NEAR });
+  const [K1, h1, h2, h3, h4, K2, L] = net.order, honest = [h1, h2, h3, h4], up = [...honest, K2];
+  const v1 = readingOf(net, K1, dayOf(900000)), v2 = readingOf(net, K1, dayOf(777));
+  net.clock.now = START + 1000; net.down.add(K1); net.down.add(L); net.down.add(K2);
+  await beatAll(net);
+  net.clock.now = START + 20000;
+  const X = signedBy(net, K1, setOf(net, h1, [v1]), up);
+  assert.equal(X.sigs.length, 6);
+  net.down.delete(K2); net.clock.now += 5000; await net.seats[K2].beat();   // K2 reads and posts only now
+  for (const i of up) for (const x of [v1, v2]) net.seats[i].reading({ round: net.rh, ...x });
+  net.clock.now = START + SERVE_AFTER_MS + LEAD_SLOT_MS + 1000;
+  await beatAll(net);
+  const a = heldLevels(net, honest);
+  assert.equal(new Set(a).size, 1); assert.notEqual(a[0], 'none'); assert.notEqual(a[0], X.levelHash.slice(0, 8), 'two levels');
+  net.clock.now = START + VOID_AFTER_MS + 120000; net.down.clear();
+  if (restarted) for (const i of honest) net.restart(i);
+  const w2 = readingOf(net, K2, dayOf(4242)), w1 = heldOf(net, K2, dayOf(NEAR[K2]));
+  net.seats[K1].list = () => ({ ok: true, round: net.rh, readings: [], certificate: X });
+  net.seats[K2].list = () => ({ ok: true, round: net.rh, readings: both ? [w1, w2] : [w2], certificate: X });
+  for (let n = 0; n < 6; n++) { await net.seats[L].beat(); net.clock.now += LATE_ASK_EVERY_MS + 1000; }
+  assert.equal(heldLevels(net, [L])[0], a[0]);
+});
+
+test('kanban #6107: a restarted seat that signed six readings gives no second signature over all seven', async () => {
+  const net = network({ dbs: DBS(), reads: NEAR });
+  const M = net.order[0], i = net.order[1], late = net.order[6];
+  net.clock.now = START + 1000; net.down.add(late); await beatAll(net);
+  const six = handCert(net, net.order.slice(0, 6), [], NEAR), seven = handCert(net, net.order, [], NEAR);
+  const ask = (cert) => net.seats[i].sign({ round: net.rh, certificate: { levelHash: cert.levelHash, readings: cert.readings }, leader: leaderOf(net, M, cert) });
+  assert.equal(ask(six).ok, true);
+  net.restart(i);
+  assert.match(ask(seven).why || 'SIGNED', /signed another day level/);
+});
+
+test('kanban #6107: a key read twice is one row on the disk - a third reading and the same again write nothing; a bad row is skipped', async () => {
+  const dbs = DBS(), net = network({ dbs, reads: NEAR });
+  const [K, i] = net.order, key = toHex(net.keys[K].pubkey);
+  net.clock.now = START + 1000;
+  const [v1, v2, v3] = [900000, 777, 4242].map((d) => readingOf(net, K, dayOf(d)));
+  const post = (v) => net.seats[i].reading({ round: net.rh, ...v });
+  const rows = () => dbs[i].prepare("SELECT rowid, slot, value FROM day_level WHERE slot LIKE 'twice:%' ORDER BY slot").all().map((r) => ({ ...r }));
+  const heard = () => net.seats[i].list(net.rh).readings.filter((x) => x.key === key).map((x) => x.signature);
+  assert.equal(post(v1).kept, true);
+  assert.deepEqual(rows(), [], 'one reading writes no row');
+  assert.equal(post(v2).kept, true);
+  const one = rows();
+  assert.deepEqual(one.map((r) => r.slot), [`twice:${key}`]);
+  for (const v of [v3, v2, v1]) assert.equal(post(v).kept, false);
+  assert.deepEqual(rows(), one);
+  for (const [k, value] of [['bad', '{'], ['empty', 'null'], ['short', JSON.stringify({ key, readings: [] })]])
+    dbs[i].prepare('INSERT INTO day_level (round, slot, value) VALUES (?, ?, ?)').run(net.rh, `twice:${k}`, value);
+  net.restart(i);
+  assert.deepEqual(heard(), [v1.signature, v2.signature], 'both readings after a restart');
+  for (const v of [v3, v1]) assert.equal(post(v).kept, false);
+  assert.equal(rows().length, 4);
+});
+
+test('kanban #6107: a second reading the disk does not take is held in memory, said once', async () => {
+  const dbs = DBS(), net = network({ dbs, reads: NEAR });
+  const [K, i] = net.order, said = [];
+  net.seats[i].log = (line) => said.push(line);
+  net.clock.now = START + 1000;
+  dbs[i].exec("CREATE TRIGGER full BEFORE INSERT ON day_level WHEN NEW.slot LIKE 'twice:%' BEGIN SELECT RAISE(ABORT, 'disk full'); END");
+  for (const d of [900000, 777, 4242]) net.seats[i].reading({ round: net.rh, ...readingOf(net, K, dayOf(d)) });
+  assert.equal(net.seats[i].list(net.rh).readings.length, 2);
+  assert.equal(said.length, 1);
+  assert.match(said[0], /disk full/);
 });

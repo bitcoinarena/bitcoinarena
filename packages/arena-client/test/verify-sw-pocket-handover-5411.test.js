@@ -13,8 +13,8 @@ import { LOGIN, searchOf, FROM_LOGIN, BROWSER } from './from-login-page.js';
 const HTML = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import.meta.url), 'utf8');
 const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1];
 
-function registrar(hash) {
-  const session = new Map(), local = new Map(), moves = [], replaced = [], posted = [];
+function registrar(hash, before = []) {
+  const session = new Map(), local = new Map(before), moves = [], replaced = [], posted = [];
   const el = { textContent: '', className: '', style: {}, appendChild: () => {} };
   const reg = { update: async () => {}, active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash }), 0); } } };
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
@@ -134,5 +134,19 @@ test('#6586 the word for a pocket that stakes nothing is kept for this tab, one 
   const base = JSON.parse(decodeURIComponent(pocketHandover.slice('#arena-handover='.length)));
   for (const [free, kept] of [['norounds', 'norounds'], ['paused', 'paused'], ['<b>x</b>', undefined], [undefined, undefined]]) {
     const r = registrar('#arena-handover=' + encodeURIComponent(JSON.stringify({ ...base, free }))); await new Promise((res) => setTimeout(res, 50)); assert.equal(r.session.get('arena.pocket.free'), kept); assert.deepEqual(r.replaced, ['./']);
+  }
+});
+
+test('#8249 a sign-in forgets who was signed in before', async () => {
+  const base = JSON.parse(decodeURIComponent(pocketHandover.slice('#arena-handover='.length)));
+  const marks = new Set();
+  for (const more of [{}, { pocket: 0, seed: '22'.repeat(32) }]) {
+    const r = registrar('#arena-handover=' + encodeURIComponent(JSON.stringify({ ...base, ...more })), [['arena.pocket.player', 'aa'.repeat(32)]]);
+    await new Promise((res) => setTimeout(res, 50));
+    assert.deepEqual(r.replaced, ['./'], 'signed in');
+    assert.equal(r.local.has('arena.pocket.player'), false, JSON.stringify(more));
+    // and the sign-in has a mark of its own, the same in the browser and in this tab, another one each time
+    const mark = r.local.get('arena.pocket.signin'); assert.match(String(mark), /^[0-9a-f]{16}$/, 'no mark of this sign-in'); assert.equal(r.session.get('arena.pocket.signin'), mark);
+    assert.equal(marks.has(mark), false, 'two sign-ins with one mark'); marks.add(mark);
   }
 });

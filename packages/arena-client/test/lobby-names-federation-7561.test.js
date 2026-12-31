@@ -26,7 +26,7 @@ function lobby(answers, { nodes = NODES, federation = null, device = false } = {
   const env = { window, ARENACLIENT: C, location: { hostname: device ? 'localhost' : 'a.example' }, document: { hidden: false }, testnet: null, named: lob, console: { log() {}, warn() {} }, Date: { now: () => w.now }, setTimeout: (f, ms) => { if (ms === 60000 && String(f).includes('no committee')) return 0; w.timers.push({ f, ms }); return w.timers.length; },
     fetch: async () => ({ json: async () => ({ rounds: [{ id: 'r1', free: false, phase: 'open', signerNodes: 7, startTimeMs: w.now + 1000 }] }) }) };
   const from = PAGE.includes('      // THE LOBBY NAMES THE WALLET') ? '      // THE LOBBY NAMES THE WALLET' : '      const checkFederationsEarly = async (nodes) => {';
-  const src = (PAGE.includes('      window.ARENA_FED_REVIEWED = ') ? cut('      window.ARENA_FED_REVIEWED = ', '      // THE WALLET\'S FEDERATION FROM THIS BROWSER') : '') + cut(from, '      // EVERY FEDERATION\'S FUNDS, SUMMED') + cut('      window.ARENA_CHECK_FEDERATIONS = () => {', '      window.ARENA_OPEN_WALLET_EARLY = ') + ';return checkFederationsEarly;';
+  const src = (PAGE.includes('      window.ARENA_FED_REVIEWED = ') ? cut('      window.ARENA_FED_REVIEWED = ', '      // THE WALLET\'S FEDERATION FROM THIS BROWSER') : '') + cut(from, '      // EVERY FEDERATION\'S FUNDS, SUMMED') + cut('      window.ARENA_CHECK_FEDERATIONS = ', '      window.ARENA_OPEN_WALLET_EARLY = ') + ';return checkFederationsEarly;';
   const check = new Function(...Object.keys(env), src)(...Object.values(env));
   return Object.assign(w, { lob, window, document: env.document, check: () => check(nodes), later: async () => { const t = w.timers.shift(); t.f(); await flush(); return t.ms; } });
 }

@@ -14,7 +14,10 @@ import { readFileSync, copyFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { redeemStake, lookOwed, collectOwed } from '../src/page-lock.js';
-import { lockFieldsFromJson, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
+import { playerFor } from '../src/join.js';
+import { keepLock, tabStorage } from './kept-lock-fixture.js';
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { lockFieldsFromJson, lockFieldsToJson, refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { pageCurve } from '../src/page-curve.js';
 
@@ -60,22 +63,28 @@ test('redeemStake over a refused round\'s two rows redeems the stake and the nod
   };
   const fetcher = async (url) => {
     if (url.includes('/stake-lock')) return new Response(JSON.stringify(rowsFor(new URL(url).searchParams.get('refund'))), { status: 200 });
+    if (url.includes('lock=fee')) return new Response('no fee lock is kept under that id', { status: 409 });
     if (url.includes('/forfeit')) return new Response(JSON.stringify({ signature: 'ab'.repeat(64), contractId: url.includes('59'.repeat(32)) ? rows[1].contractId : rows[0].contractId, claimPk: STAKE.fields.claimPk }), { status: 200 });
     return new Response('no', { status: 404 });
   };
   // THE PLAYER WALLET: each redeem builds its contract with the real lock client's builder, as the wasm redeem does
   const redeemed = [];
   // the federation holds both locks at their outpoints (kanban #1238: only a held lock is redeemed; no id read here, so the placeholder forfeit is not checked)
-  const client = { async lockStatus(txid, idx) { const r = (rows || []).find((x) => x.outpoint.split(':')[1] === String(idx)); return JSON.stringify({ stored: r ? { blocks_left: 100 } : null }); },
+  const client = { async lockStatus(txid, idx) { const r = (rows || []).find((x) => x.outpoint.split(':')[1] === String(idx)); return JSON.stringify({ block_count: 364, stored: r ? { blocks_left: 100 } : null }); },
     async redeem(txid, idx, fieldsJson) {
     const id = w.LockClient.outgoingContractId(fieldsJson);
     redeemed.push({ at: `${txid.slice(0, 8)}:${idx}`, id, msat: JSON.parse(fieldsJson).amountMsat });
     return JSON.stringify({ forfeit_verifies: true, accepted: true, amount_msat: Number(JSON.parse(fieldsJson).amountMsat) });
   } };
   // a round whose player key the fixture does not derive: the seats' rows are what redeemStake redeems (findLock by refund key)
-  const round = { federationId: new Uint8Array(32).fill(7), stakeMsat: 100000n, custody: 'FEDERATION' };
+  const round = { networkId: NETWORK_ID_REGTEST, federationId: new Uint8Array(32).fill(7), stakeMsat: 100000n, custody: 'FEDERATION' }, seed = new Uint8Array(32).fill(1);
+  // both locks are in the page's record: it signs for no other (kanban #7819)
+  const player = playerFor({ ...round, id: roundId }, { seed, curve: pageCurve });
+  const lockOf = ({ outpoint, fields }) => ({ outpoint: { txid: fromHex(outpoint.split(':')[0]), outIdx: BigInt(outpoint.split(':')[1]) }, fields: lockFieldsFromJson(fields) });
+  const [lock, fee] = rowsFor(toHex(refundKeyOf(player.pubkey))).map(lockOf);
+  const storage = await keepLock(tabStorage(), { roundId, playerPubkey: player.pubkey, lock, fee });
   let got = null, why = null;
-  try { got = await redeemStake({ round, roundId, seed: new Uint8Array(32).fill(1), curve: pageCurve, nodes: ['http://a.test'], fetcher, client }); }
+  try { got = await redeemStake({ round, roundId, seed, curve: pageCurve, nodes: ['http://a.test'], fetcher, client, storage }); }
   catch (e) { why = e.message; }
   console.log(`  FACTS: redeemed ${JSON.stringify(redeemed)}${why ? `; threw: ${why}` : ''}`);
   assert.equal(why, null, why);

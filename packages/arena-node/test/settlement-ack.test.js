@@ -16,6 +16,7 @@ import { evenGroupSecret } from '../../arena-protocol/src/frost-bip340.js';
 import { encodeCommitments, decodeCommitments, encodeShare } from '../src/pool-wire.js';
 import { DELIVERED, FAILED, computePayoutTable } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
+import { ackAskStands } from './seat-ask.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -87,6 +88,7 @@ function world({ protocolVersion, rows = () => null, door = null }) {
     const ok = (bytes, word = null) => ({ ok: true, headers: new Map(word ? [['x-settlement-commit', toHex(word)]] : []), arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.length), text: async () => '' });
     const no = (why) => ({ ok: false, text: async () => why });
     if (door) { const got = door(u, o); if (got) return got; }
+    if (u.pathname === '/settle-ack' && !ackAskStands(u, o.headers, [stores[0].pubkey])) return no('the ack ask\'s signature does not match what it asks');
     if (u.pathname === '/settle-ack') { const g = await two.ack(RID, { txid: u.searchParams.get('txid'), federation: fed }); return g.ok ? ok(g.bytes) : no(g.why); }
     if (u.pathname === '/settle-commit') { const g = await two.commit(RID, { txid: u.searchParams.get('txid'), federation: fed, acks: o.body ? new Uint8Array(o.body) : new Uint8Array(0) }); return g.ok ? ok(encodeCommitments([g.commitment]), g.word) : no(g.why); }
     if (u.pathname === '/settle-share') { const g = await two.share(RID, decodeCommitments(new Uint8Array(o.body)), { federation: fed }); return g.ok ? ok(encodeShare(g.share)) : no(g.why); }
@@ -198,6 +200,7 @@ test('a late loser\'s second settlement goes through the same acks, under its ow
     const no = (why) => ({ ok: false, text: async () => why });
     if (!u.searchParams.get('entry')) return realFetch(url, o);
     const entry = new Uint8Array(Buffer.from(u.searchParams.get('entry'), 'hex'));
+    if (u.pathname === '/settle-ack' && !ackAskStands(u, o.headers, [w.stores[0].pubkey])) return no('the ack ask\'s signature does not match what it asks');
     if (u.pathname === '/settle-ack') { const g = await two.ack(RID, { txid: u.searchParams.get('txid'), entry }); return g.ok ? ok(g.bytes) : no(g.why); }
     if (u.pathname === '/settle-commit') { const g = await two.commit(RID, { txid: u.searchParams.get('txid'), entry, acks: o.body }); return g.ok ? ok(encodeCommitments([g.commitment])) : no(g.why); }
     if (u.pathname === '/settle-share') { const g = await two.share(RID, decodeCommitments(new Uint8Array(o.body)), { entry }); return g.ok ? ok(encodeShare(g.share)) : no(g.why); }

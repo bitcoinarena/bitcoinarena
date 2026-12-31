@@ -3,7 +3,7 @@
 // WHAT A POCKET ROUND PAYS IS COLLECTED BY THE WALLET FRAME ITSELF: the stake made, the lobby's tab closed, the lobby opened again after ten minutes or three days - with
 // nobody asking, the money of a won, a lost and a VOID round arrives once and the frame's row goes. The frame's own page (wallet-page.js) against stand-in seats and a
 // stand-in federation that pays every contract out once.
-import { test } from 'node:test';
+import { afterEach, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -17,11 +17,12 @@ import { dealHandout, encodeHandout } from '../../arena-protocol/src/handout.js'
 import { WALLET_FRAME_PROTO, sealWallet, walletFrameClient } from '../src/wallet-frame.js';
 import { pocketLobby, startPocketLobby, keepPocketSeed } from '../src/pocket-lobby.js';
 import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
-import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { identityBoundDigest } from '../../arena-protocol/src/identity-proof.js';
 import { settledListDigest } from '../../arena-protocol/src/settled-list.js';
-import { refundKeyOf, lockFieldsToJson } from '../../arena-protocol/src/stake-lock.js';
+import { refundKeyOf, lockFieldsToJson, lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
+import { returnAskDigest } from '../../arena-protocol/src/return-ask.js';
 import { inviteForGuardians } from '../../arena-node/src/invite.js';
 import { pocketTicketAsk } from '../../arena-node/src/pocket-door.js';
 import { openStore } from '../../arena-node/src/store.js';
@@ -32,14 +33,22 @@ const MIN = 60_000, DAY = 86_400_000, SEATS = [1, 2, 3, 4, 5, 6, 7].map((n) => {
 const NODES = SEATS.map((s, i) => ({ node: s.hex, endpoint: `https://seat${i + 1}.example` })), SEAT1 = NODES[0].endpoint, LOGIN = 'https://arena-verify.github.io';
 const LOCK_TX = 'cd'.repeat(32), OTHER = '08'.repeat(32), PAY_TX = 'ef'.repeat(32), SEED = '09'.repeat(32), START = 3_000_000n, STAKE = 100_000n, PAYOUT = 190_000n;
 const wait = (ms) => new Promise((ok) => setTimeout(ok, ms));
+// a wallet just opened first asks the relay and reads itself back; until that is through it pays nothing and names no federation. Waited for by its own word, not by a time
+const whenRead = async (tab) => { for (let i = 0; i < 1000; i++) { if (!(await tab.ask('hello')).restoring) return tab; await wait(20); } return assert.fail('the wallet was never read back'); };
 const storageOf = () => { const m = new Map(); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => { m.set(k, String(v)); }, removeItem: (k) => { m.delete(k); }, key: (i) => [...m.keys()][i] ?? null, get length() { return m.size; }, keys: () => [...m.keys()] }; };
-const realNow = Date.now.bind(Date), realEvery = globalThis.setInterval; let shift = 0; Date.now = () => realNow() + shift;
+const realNow = Date.now.bind(Date); let shift = 0; Date.now = () => realNow() + shift;
+// A FRAME LOOKS EVERY MINUTE FOR AS LONG AS ITS TAB IS OPEN. A frame that starts again after a move does so outside open() and pass(), on a real timer: closed with its test, as the tab
+// would be. It keeps one such timer however often it starts again
+const minutes = new Set(), plainEvery = globalThis.setInterval, plainClear = globalThis.clearInterval;
+const realEvery = globalThis.setInterval = (f, ms, ...a) => { const t = plainEvery(f, ms, ...a); if (ms === MIN) minutes.add(t); return t; };
+globalThis.clearInterval = (t) => { minutes.delete(t); plainClear(t); };
+afterEach(() => { const open = minutes.size; for (const t of [...minutes]) clearInterval(t); assert.ok(open <= tabs - tabsBefore, `${open} minute timers of ${tabs - tabsBefore} tabs`); tabsBefore = tabs; });
 // the relay the frame asks for a wallet's restore point (kanban #6019): it keeps none, and no test asks the real one
 globalThis.WebSocket = class extends EventTarget { constructor() { super(); setTimeout(() => this.onopen && this.onopen(), 0); } close() {} send(t) { const m = JSON.parse(t); setTimeout(() => this.onmessage && this.onmessage({ data: JSON.stringify(m[0] === 'REQ' ? ['EOSE', m[1]] : ['OK', m[1].id, true, '']) }), 0); } };
 const dir = mkdtempSync(join(tmpdir(), 'arena-frame-dues-'));
 writeFileSync(join(dir, 'blwp_lock_client.js'), 'export const LockClient = { join: async (i, f, k, st) => { globalThis.FED_ID = f; globalThis.FED_JOINED = (globalThis.FED_JOINED || 0) + 1; if (globalThis.FED_STORE) st.put("aa", "01"); await globalThis.FED_JOINING; return globalThis.FED_CLIENT(); }, recover: async (i, f, k, st) => { globalThis.FED_ID = f; st.put("2f", "c0"); st.put("31", "00"); globalThis.FED_RECOVERED = (globalThis.FED_RECOVERED || 0) + 1; await globalThis.FED_RESTORED; return globalThis.FED_CLIENT(); }, lockAllowanceMsat: () => "0" };');
 writeFileSync(join(dir, 'package.json'), '{"type":"module"}');
-let tabs = 0;
+let tabs = 0, tabsBefore = 0;
 const WK = 'ee'.repeat(32), disk = new Map();
 // this browser's IndexedDB, as remember-login.js idbKv uses it
 const idb = { open: (name) => { const q = {}, s = disk.get(name) || disk.set(name, new Map()).get(name); setTimeout(() => { q.result = { close() {}, transaction: () => { const t = { objectStore: () => ({ get: (k) => ({ result: s.get(k) }), put: (v, k) => { s.set(k, v); return {}; }, delete: (k) => { s.delete(k); return {}; } }) }; setTimeout(() => t.oncomplete(), 0); return t; } }; q.onsuccess(); }, 0); return q; } };
@@ -50,10 +59,12 @@ function scene({ named = true, network = null, series = false, openMs = 5 * MIN 
   shift = 0; disk.clear(); globalThis.indexedDB = undefined; globalThis.FED_RESTORED = null; const t0 = Date.now(), local = storageOf();
   const contract = { ...contractFor(SEATS.map((s) => s.pk), 600000n, ['http://x']), protocolVersion: 42, stakeMsat: STAKE, entryCloseMs: BigInt(t0 + openMs), ...(network ? { networkId: network } : {}), ...(series ? { seriesId: new Uint8Array(32).fill(0x33), roundIndex: seriesIndex += 1 } : {}) };
   const rid = roundId(contract), ridHex = toHex(rid), contractHex = toHex(encodeRoundContract(contract)), bytes = encodeRoundContract(contract);
-  const fed = { bal: START, held: new Map(), paid: [], notes: new Map(), sends: new Map(), taken: new Set() }, block = () => 1000 + Math.floor((Date.now() - t0) / (10 * MIN)), S = { settled: null, lock: null, asked: 0 };
+  const fed = { bal: START, held: new Map(), paid: [], notes: new Map(), sends: new Map(), taken: new Set() }, block = () => 1000 + Math.floor((Date.now() - t0) / (10 * MIN)), S = { settled: null, lock: null, locks: [], asks: [], asked: 0 };
+  // the ask of the key the lock goes back to, as every seat checks it (forfeit.js)
+  const signed = (l, sig) => { const [txid, outIdx] = l.outpoint.split(':'), fields = lockFieldsFromJson(l.fields); try { return schnorr.verify(fromHex(sig), returnAskDigest({ networkId: contract.networkId, roundId: rid, lockId: fromHex(l.entryId), outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields }), fields.refundPk.slice(1)); } catch { return false; } };
   const stored = (tx, i) => { if (fed.down) throw new Error('no guardian answered'); const h = fed.held.get(`${tx}:${i}`); return h ? { contract_id: h.id, blocks_left: Math.max(0, h.until - block()) } : null; };
   globalThis.FED_CLIENT = () => ({
-    async balanceMsat() { return String(fed.bal); }, async withdrawableMsat() { return String(fed.stuck ? 0 : fed.bal); }, async issuingDetail() { return '[]'; },
+    async balanceMsat() { if (fed.mute) throw new Error("no guardian answered"); return String(fed.bal); }, async withdrawableMsat() { if (fed.silent) { fed.asked = (fed.asked || 0) + 1; return new Promise(() => {}); } return String(fed.stuck ? 0 : fed.bal); }, async issuingDetail() { return '[]'; },
     async sendEcash(m, intent) { const ecash = `notes:${m}:${fed.sends.size}`; fed.bal -= BigInt(m); fed.notes.set(ecash, BigInt(m)); fed.sends.set(intent, ecash); if (fed.sending) await fed.sending(); return JSON.stringify({ ecash }); },
     async sentEcash(intent) { return JSON.stringify(fed.sends.has(intent) ? { ecash: fed.sends.get(intent) } : null); },
     async awaitReceive(op) { return fed.word ? fed.word(op) : 'Expired'; },
@@ -75,9 +86,10 @@ function scene({ named = true, network = null, series = false, openMs = 5 * MIN 
     if (u.pathname === '/lock-settlement') return json(200, S.settled ? { state: 'ACCEPTED', txid: PAY_TX, moved: { payouts: S.settled } } : { state: 'NONE' });
     // a round whose seats took no entry (`S.refuses`: 'round', refused as a whole, or 'entry', still offered): server.js POST /refused-lock and its forfeit
     if (S.refuses) { const back = S.refuses === 'round' || Date.now() >= t0 + 5 * MIN + 120000;
-      if (u.pathname === '/refused-lock') { S.returns = (S.returns || 0) + 1; if (!back) return json(409, 'its entries are not closed long enough'); S.kept = true; return json(201, 'kept for its return'); }
-      if (u.pathname === '/stake-lock') return json(200, S.kept ? [S.lock] : []);
-      if (u.pathname === '/forfeit' && S.kept) return json(200, { signature: toHex(schnorr.sign(fromHex('c0'.repeat(32)), SEATS[1].sk)), contractId: 'c0'.repeat(32), claimPk: toHex(Uint8Array.from([2, ...SEATS[1].pk])) }); }
+      if (u.pathname === '/refused-lock') { S.returns = (S.returns || 0) + 1; if (!back) return json(409, 'its entries are not closed long enough'); const at = JSON.parse(init.body).outpoint; for (const l of S.locks) if (l.outpoint === at) (S.kept = S.kept || new Set()).add(l); return json(201, 'kept for its return'); }
+      if (u.pathname === '/stake-lock') return json(200, [...S.kept || []]);
+      if (u.pathname === '/forfeit') { const l = [...S.kept || []].find((x) => x.entryId === u.searchParams.get('entry')); S.asks.push(!!u.searchParams.get('sig')); if (S.counted) return json(409, 'that lock stakes an entry'); if (!l || !signed(l, u.searchParams.get('sig'))) return json(403, 'no ask of its player'); }
+      if (u.pathname === '/forfeit') return json(200, { signature: toHex(schnorr.sign(fromHex('c0'.repeat(32)), SEATS[1].sk)), contractId: 'c0'.repeat(32), claimPk: toHex(Uint8Array.from([2, ...SEATS[1].pk])) }); }
     // the seats' signed list of what is over, and the rounds themselves (kanban #6892)
     if (u.pathname === '/settled') { S.listed = (S.listed || 0) + 1; const since = u.searchParams.get('since'), rounds = S.lock ? [{ id: ridHex, state: S.settled ? 'ACCEPTED' : 'NONE', madeMs: String(t0 + 6 * MIN), payouts: (S.settled || []).map((x) => x.pk), refunds: [S.lock.fields.refundPk] }] : [];
       return json(200, { node: NODES[i].node, since, rounds, sig: toHex(schnorr.sign(settledListDigest({ node: NODES[i].node, since, rounds }), SEATS[i].sk)) }); }
@@ -98,9 +110,10 @@ function scene({ named = true, network = null, series = false, openMs = 5 * MIN 
     globalThis.window = { parent, top: {}, addEventListener: (n, f) => { if (n === 'message') heard.push(f); else if (n === 'error') tab.broke = (error) => f({ error }); } };
     { const w = globalThis.window; tab.here = () => { globalThis.window = w; globalThis.localStorage = disk; return tab; }; }   // this tab's page again, after another one was opened
     globalThis.setInterval = (f, ms, ...a) => { if (ms === 60000) { tab.passes.push(f); return 0; } return realEvery(f, ms, ...a); };
-    const page = await import(`../src/wallet-page.js?tab=${++tabs}`); page.useFrameHooks({ inviteFor: (c) => globalThis.FRAME_INVITE(c), committeeOf: async () => ({ ok: true, seats: NODES.map((n) => ({ pubkey: n.node, endpoint: n.endpoint })) }) });
+    const page = await import(`../src/wallet-page.js?tab=${++tabs}`); page.useFrameHooks({ inviteFor: (c) => globalThis.FRAME_INVITE(c), committeeOf: async () => (await globalThis.COMMITTEE_WAITS, { ok: true, seats: NODES.map((n) => ({ pubkey: n.node, endpoint: n.endpoint })) }) });
     await wait(20);
-    if (!handed) for (const f of heard) await f({ origin: LOGIN, source: {}, data: { proto: WALLET_FRAME_PROTO, t: 'paired', seed, nwc: null, nodes, federation: invite } });
+    tab.pair = async () => { for (const f of heard) await f({ origin: LOGIN, source: {}, data: { proto: WALLET_FRAME_PROTO, t: 'paired', seed, nwc: null, nodes, federation: invite } }); };
+    if (!handed) await tab.pair();
     let n = 0; tab.ask = (name, args) => new Promise((ok) => { const id = `q${tabs}-${++n}`; waiting.set(id, ok); for (const f of heard) f({ origin: SEAT1, source: parent, data: { proto: WALLET_FRAME_PROTO, id, ask: name, args } }); });
     // the lobby's side over the same frame, as the page makes it (pocket-lobby.js)
     tab.client = (longMs = 3000) => { let on; const frame = { postMessage: (m) => { waiting.set(m.id, (d) => on({ source: frame, origin: LOGIN, data: d })); for (const f of heard) f({ origin: SEAT1, source: parent, data: m }); } };
@@ -110,25 +123,35 @@ function scene({ named = true, network = null, series = false, openMs = 5 * MIN 
     const caught = globalThis.setInterval;
     tab.popup = async (of = seed) => { globalThis.setInterval = caught; for (const f of heard) await f({ origin: LOGIN, source: {}, data: { proto: WALLET_FRAME_PROTO, t: 'paired', seed: of, nwc: null, nodes, federation: invite, walletKey: WK } }); await wait(250); globalThis.setInterval = realEvery; };
     tab.told = told; tab.pass = async () => { const n = tab.passes.length, was = globalThis.setInterval; globalThis.setInterval = caught; for (const f of [...tab.passes]) f(); await wait(250); globalThis.setInterval = was; if (tab.passes.length > n) tab.passes.splice(0, n); };   // a frame that started again in it (#7202) runs its new pass from here on
+    // a frame that starts again in an ask (a move) has its new pass caught too: tab.pass drives that one, not the old
+    const asked = tab.ask; tab.ask = async (name, args) => { const n = tab.passes.length, mine = globalThis.setInterval === realEvery; if (mine) globalThis.setInterval = caught; try { return await asked(name, args); } finally { if (mine && globalThis.setInterval === caught) globalThis.setInterval = realEvery; if (tab.passes.length > n) tab.passes.splice(0, n); } };
     if (handed && handed.now) return tab;   // its passes are still caught here
     await wait(250); globalThis.setInterval = realEvery; return tab;
   };
   const rows = () => local.keys().filter((k) => k.includes(ridHex));
   // the paid entry, as the lobby makes it: the pocket funded, its lock made under the frame's key and handed over
   const stake = async (tab, hand = true, feeMsat = 0n) => {
-    const got = await tab.ask('pocket.fund', { contract: contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0 }); assert.equal(got.ok, true, got.why); fed.notes.delete(got.ecash);   // the lobby's from here on
+    await whenRead(tab); const got = await tab.ask('pocket.fund', { contract: contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0 }); assert.equal(got.ok, true, got.why); fed.notes.delete(got.ecash);   // the lobby's from here on
     const pk = fromHex(got.player), refundPk = refundKeyOf(pk), nine = new Uint8Array(32).fill(9), dealt = await dealHandout({ preimage: nine, signerNodes: contract.nodes, roundId: rid, playerPubkey: pk, ephemeralSecret: nine, ephemeralPubkey: pageCurve.pointX(nine), coefficients: [5n, 6n, 7n, 8n], needed: 5, curve: pageCurve });
     const lock = { outpoint: { txid: fromHex(LOCK_TX), outIdx: 0n }, fields: { paymentImage: { kind: 'point', bytes: dealt.handout.commitments[0] }, amountMsat: STAKE, claimPk: Uint8Array.from([2, ...SEATS[1].pk]), refundPk, expiration: block() + 144 } };
     if (feeMsat) { lock.feeLock = { preimage: nine, outpoint: { txid: fromHex(LOCK_TX), outIdx: 1n }, fields: { ...lock.fields, amountMsat: feeMsat } }; fed.held.set(`${LOCK_TX}:1`, { id: 'c1'.repeat(32), msat: feeMsat, until: block() + 144 }); }
     fed.held.set(`${LOCK_TX}:0`, { id: 'c0'.repeat(32), msat: STAKE, until: block() + 144 });
-    S.lock = { entryId: 'ee'.repeat(32), outpoint: `${LOCK_TX}:0`, fields: lockFieldsToJson(lock.fields), contractId: 'c0'.repeat(32) };
+    S.lock = { entryId: 'ee'.repeat(32), outpoint: `${LOCK_TX}:0`, fields: lockFieldsToJson(lock.fields), contractId: 'c0'.repeat(32), refused: true };
+    S.locks = [S.lock];
+    if (S.fee) {   // its fee lock beside it
+      const preimage = nine; lock.feeLock = { preimage, outpoint: { txid: fromHex(LOCK_TX), outIdx: 1n }, fields: { ...lock.fields, paymentImage: { kind: 'hash', bytes: sha256(preimage) }, amountMsat: S.fee } };
+      fed.held.set(`${LOCK_TX}:1`, { id: 'c0'.repeat(32), msat: S.fee, until: block() + 144 }); S.locks.push({ entryId: 'fe'.repeat(32), outpoint: `${LOCK_TX}:1`, fields: lockFieldsToJson(lock.feeLock.fields), contractId: 'c0'.repeat(32), refused: true });
+    }
     const vault = storageOf(); PL.saveLock(vault, { roundId: rid, playerPubkey: pk, stake: { preimage: nine, body: encodeHandout(dealt.handout) }, lock });
     const raw = PL.savedLockRaw ? PL.savedLockRaw(vault, { roundId: rid, playerPubkey: pk }) : null;
+    self.vault = vault; self.refundPk = refundPk;
     return { mine: toHex(refundPk), raw, vault, handed: hand && await tab.ask('pocket.lock', { contract: contractHex, order: 0, lock: raw }) };
   };
   const settle = (to, paid) => { fed.held.delete(`${LOCK_TX}:0`); S.settled = [{ kind: 'qualifier', pk: to, msat: String(PAYOUT) }]; if (paid) fed.held.set(`${PAY_TX}:0`, { id: 'd0'.repeat(32), msat: PAYOUT, until: 0 }); };
-  const fund = (tab, confirms = true) => tab.ask('pocket.fund', { contract: contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0, confirms });
-  return { also, contract, fund, ridHex, fed, S, open, stake, settle, rows, local, contractHex, at: (ms) => { shift = ms; } };
+  const fundArgs = (confirms) => ({ contract: contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0, confirms });
+  const fund = (tab, confirms = true) => fundWhenRead(tab, fundArgs(confirms)), fundOnce = (tab) => tab.ask('pocket.fund', fundArgs(true));   // `fundOnce`: the first answer, also while the wallet is read back
+  const self = { also, contract, fund, fundOnce, ridHex, fed, S, open, stake, settle, rows, local, contractHex, at: (ms) => { shift = ms; } };
+  return self;
 }
 
 for (const [when, ms] of [['10 minutes', 10 * MIN], ['3 days', 3 * DAY]]) {
@@ -202,10 +225,23 @@ test('#5414 no room for the notes after the send: the wallet names them by the s
   assert.equal((await s.fund(a)).ok, true); shift += 130_000; await a.pass(); assert.equal(s.fed.bal, START);
 });
 test('#5414 no funding is started that cannot end in time: a wallet still being restored says so at once, a slow one pays nothing', async () => {
-  const s = scene(); let restored; globalThis.FED_RESTORED = new Promise((ok) => { restored = ok; }); const a = await s.open(), t = realNow(), no = await s.fund(a);
+  const s = scene(); let restored; globalThis.FED_RESTORED = new Promise((ok) => { restored = ok; }); const a = await s.open(), t = realNow(), no = await s.fundOnce(a);
   assert.equal(no.ok, false); assert.match(no.why, /being restored on this device/); assert.ok(realNow() - t < 1000); restored(); await wait(100);
   s.S.slow = 70_000; const slow = await s.fund(a); assert.equal(slow.ok, false); assert.match(slow.why, /too long.*nothing was paid/); assert.equal(s.fed.bal, START); assert.equal(s.fed.sends.size, 0);
   const ok = await s.fund(a); assert.equal(ok.ok, true, ok.why);
+});
+
+// kanban #7202: the time and the entry's close are looked at again after the wait for the ticket's lock, which a take-back of an earlier send holds as long as its wallet call takes
+for (const [name, openMs, held] of [['the lobby gave up', 5 * MIN, 70_000], ["the round's entry closed", 150_000, 30_000]]) test(`#7202 a stake waits for the take-back of the same ticket until ${name}: it is not sent`, async () => {
+  const s = scene({ openMs }), a = await s.open(); s.fed.sending = async () => { throw new Error('stalled'); }; assert.equal((await s.fund(a)).ok, false); s.fed.sending = null;
+  let release, holds; const stalled = new Promise((ok) => { release = ok; }), held1 = new Promise((ok) => { holds = ok; }); s.fed.receiving = () => { holds(); return stalled; };
+  shift += 130_000; await a.pass(); await held1;   // the take-back holds the ticket's lock
+  let got = null; const asked = s.fund(a).then((r) => { got = r; return r; });
+  while (!got && !(await navigator.locks.query()).pending.some((l) => l.name.startsWith('arena-pocket-ticket-'))) await wait(20);
+  assert.equal(got, null, 'the second ask waits for that lock');
+  shift += held; s.fed.receiving = null; release(); const no = await asked;
+  assert.equal(s.fed.sends.size, 1, 'sendEcash was not called again'); assert.equal(no.ok, false); assert.match(no.why, /too long.*nothing was paid/); assert.equal(s.fed.bal, START, 'the first notes are back');
+  if (openMs > 150_000) { const again = await s.fund(a); assert.equal(again.ok, true, again.why); }   // the refusal left the ledger's ticket free
 });
 
 // kanban #5414: THE FRAME RUNS THE ACCOUNT THAT IS SIGNED IN NOW
@@ -270,7 +306,7 @@ test('#5414 notes already spent at another node: not funded, the player is told,
   const s = scene(), a = await s.open(), n = globalThis.FED_RECOVERED; s.fed.sending = async () => { s.fed.notes.clear(); };
   const r = await a.lobby().fund({ contractHex: s.contractHex, needMsat: 120000n, receive: take(s) }); s.fed.sending = null;
   assert.equal(r.ok, false); assert.match(r.why, /used elsewhere and is being restored here now: nothing was staked/); assert.ok(r.why.length <= 140);
-  assert.match((await s.fund(a)).why, /being restored/); await wait(3600); assert.equal(globalThis.FED_RECOVERED, n + 1, 'read back once');
+  assert.match((await s.fundOnce(a)).why, /being restored/); await wait(3600); assert.equal(globalThis.FED_RECOVERED, n + 1, 'read back once');
   assert.match((await s.fund(a)).why, /already funded/, 'the frame cannot tell them from notes the page took'); assert.equal(s.fed.sends.size, 1);
 });
 test('#5414 with the pocket on, the lobby merges old pockets only, never a main phrase kept at the node', () => {
@@ -334,9 +370,9 @@ test('#6019 a wallet opened as new whose payout was taken elsewhere: read back o
 }));
 test('#6019 the login page marks the first hand-over after a creation, and nothing else', async () => {
   const src = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8'), a = src.indexOf('  let newWalletMs = 0'), take = src.slice(a, src.indexOf('\n', src.indexOf('const takeNewWallet', a)));
-  const run = new Function(`${take}; return { made: (at) => { newWalletMs = at; }, take: takeNewWallet };`)(); assert.deepEqual(run.take(), {}); run.made(Date.now()); assert.ok(Math.abs(run.take().made - Date.now()) < 1000); assert.deepEqual(run.take(), {}, 'a second node gets none');
+  const run = new Function('hex', `${take}; return { made: (at) => { newWalletMs = at; seedMade = 'w'; }, take: () => takeNewWallet('w') };`)(String); assert.deepEqual(run.take(), {}); run.made(Date.now()); assert.ok(Math.abs(run.take().made - Date.now()) < 1000); assert.deepEqual(run.take(), {}, 'a second node gets none');
   run.made(Date.now() - 16 * MIN); assert.deepEqual(run.take(), {}); run.made(Date.now() + 5 * MIN); assert.deepEqual(run.take(), {});
-  assert.equal((src.match(/newWalletMs = madeMs/g) || []).length, 1); assert.match(src, /if \(!made\.seed\) \{ newWalletMs = madeMs; seedMade = w\.seed; \}/); assert.match(src, /if \(!\(seedMade && hex\(seedMade\) === hex\(s\)\)\) newWalletMs = 0;/);
+  assert.equal((src.match(/newWalletMs = madeMs/g) || []).length, 2); assert.match(src, /if \(!made\.seed\) \{ newWalletMs = madeMs; seedMade = w\.seed; \}/); assert.match(src, /if \(!\(seedMade && hex\(seedMade\) === hex\(s\)\)\) newWalletMs = 0;/);
   const { installPocket } = await import('../src/verify-pocket.js'), { openSealedWallet } = await import('../src/wallet-frame.js'), win = { location: new URL(`${LOGIN}/verify.html?pocket=1`), addEventListener() {}, document: { cookie: `arena_wk=${WK}` }, opener: null };
   const p = installPocket({ win, on: true, pairing: () => ({ seedHex: SEED, nwc: null, nodes: NODES }) }), sealed = async () => (await openSealedWallet(WK, p.handover().walletSealed)).made; await p.prepare({ made: 5 }); assert.equal(await sealed(), 5); await p.prepare({}); assert.equal(await sealed(), undefined, 'the next sealing has none');
 });
@@ -450,7 +486,7 @@ test('#6823 the stake asked for in the very moment: nothing is handed out, the n
 test('#6823 the frame collected by itself: a lobby that asks afterwards is told what the round paid, and before the settlement that it is open', async () => {
   const s = scene(), a = await s.open(), { mine } = await s.stake(a); s.at(6 * MIN); const early = await a.ask('collect', { contract: s.contractHex, order: 0 }); assert.deepEqual([early.ok, early.collected, early.final, early.open], [true, false, false, true], early.why);
   s.settle(mine, true); s.at(10 * MIN); const b = await s.open(); await b.pass(); assert.deepEqual(s.fed.paid, [PAYOUT]);
-  const said = await b.ask('collect', { contract: s.contractHex, order: 0 }); assert.deepEqual([said.ok, said.final, said.open, said.paid.payoutMsat], [true, true, false, String(PAYOUT)], said.why); assert.deepEqual(s.fed.paid, [PAYOUT], 'and nothing is paid twice');
+  const said = await b.ask('collect', { contract: s.contractHex, order: 0 }); assert.deepEqual([said.ok, said.final, said.open, said.paid.payoutMsat, said.payoutTaken], [true, true, false, String(PAYOUT), true], said.why);   // payoutTaken: in this wallet, not only owed (kanban #7436) assert.deepEqual(s.fed.paid, [PAYOUT], 'and nothing is paid twice');
 });
 test('#6823 what the frame answers of a lost round and of one called off', async () => {
   const s = scene(), a = await s.open(); await s.stake(a); s.settle('02' + 'ac'.repeat(32), true); s.at(10 * MIN); const l = await a.ask('collect', { contract: s.contractHex, order: 0 });
@@ -467,9 +503,9 @@ test('#6823 broken again within ten minutes and nobody reloads the page: the fra
 });
 
 // kanban #6902: A STAKE LOCKED AND THEN REFUSED BY THE SEATS, asked back by the lobby over the frame
-const refusedRound = async (refuses) => {
-  const { framedRefused, collectFramedRound, framedHold } = await import('../src/pocket-lobby.js'), s = scene({ named: false }); let tab = await s.open(); await s.stake(tab); s.S.refuses = refuses;
-  const asks = [], base = s.fed.bal, r = { contractHex: s.contractHex, order: 0, tries: 9, nextMs: Date.now() + 10 * MIN }, pocket = { collect: (contract, order) => { asks.push(shift); return tab.ask('collect', { contract, order }); } };
+const refusedRound = async (refuses, fee = null) => {
+  const { framedRefused, collectFramedRound, framedHold } = await import('../src/pocket-lobby.js'), s = scene({ named: false }); s.S.fee = fee; let tab = await s.open(); await s.stake(tab); s.S.refuses = refuses;
+  const asks = [], base = s.fed.bal, r = { contractHex: s.contractHex, order: 0, tries: 9, nextMs: Date.now() + 10 * MIN }, pocket = { collect: (contract, order, over) => { asks.push(shift); return tab.ask('collect', { contract, order, ...(over ? { over } : {}) }); } };
   return { s, asks, base, r, use: (t) => { tab = t; }, tick: () => collectFramedRound(pocket, r, { nowMs: Date.now() }), refused: () => framedRefused(r, Number(s.contract.entryCloseMs)), said: () => { const h = framedHold(r); return h.state === 'collected' ? h.stakeMsat + h.refundMsat : null; } };
 };
 test('#6902 a round the seats refuse as a whole gives the stake back at once, long before its entry closes', async () => {
@@ -493,20 +529,44 @@ test('#6902 the page: a refusal after the lock starts it, for the newest entry o
   assert.deepEqual(got, [[third, 7], 'asked', [first, 7], 'asked']); assert.deepEqual(kept, [2, 0]);
   assert.match(page, /if \(window\.ARENA_STAKE_REFUSED && \(entry === 'in' \|\| \(x && entry === 'no'\)\)\) window\.ARENA_STAKE_REFUSED\(/);
 });
+// a stake lock as a collect record keeps it: a refusal is noted on the lock it was said of (kanban #7814)
+const lockNo = (n) => { const key = new Uint8Array(33).fill(2); return { outpoint: { txid: new Uint8Array(32).fill(n), outIdx: 0n }, fields: { paymentImage: { kind: 'point', bytes: key }, amountMsat: 1n, claimPk: key, refundPk: key, expiration: 1 } }; }, lockAt = (n) => ({ at: `${toHex(new Uint8Array(32).fill(n))}:0` });
 test('#6902 the browser was closed and opened again: the record still says that the entry was refused, for that entry alone', async () => {
-  const s = scene(), store = storageOf(), rec = (order) => PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order, framed: true, round: s.contract, stakeLock: null });
-  rec(0); rec(1); PL.markCollectRefused(store, s.ridHex, 1, 7); const read = [...PL.savedCollects(store)].map((r) => [r.order, r.refusedCloseMs]).sort();
+  const s = scene(), store = storageOf(), rec = (order) => PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order, framed: true, round: s.contract, stakeLock: lockNo(order + 1) });
+  rec(0); rec(1); PL.markCollectRefused(store, s.ridHex, 1, 7, lockAt(2)); const read = [...PL.savedCollects(store)].map((r) => [r.order, r.refusedCloseMs]).sort();
   assert.deepEqual(read, [[0, undefined], [1, 7]]);
-  const page = readFileSync(process.env.PAGE_HTML || new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'); assert.match(page, /if \(fr && !fr\.returnMs && rec\.refusedCloseMs && ARENACLIENT\.framedRefused\) ARENACLIENT\.framedRefused\(fr, rec\.refusedCloseMs\);/);
+  const page = readFileSync(process.env.PAGE_HTML || new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'); assert.match(page, /if \(fr && !fr\.returnMs && rec\.refusedCloseMs && \(!fr\.lockAt \|\| fr\.lockAt === rec\.lockAt\) && ARENACLIENT\.framedRefused\) ARENACLIENT\.framedRefused\(fr, rec\.refusedCloseMs\);/);
 });
 test('#6902 an entry that was not settled and then counts and wins: the mark is gone, also in the record a reload reads, and the winnings are waited for and named', async () => {
   const { framedRefused, collectFramedRound, framedHold } = await import('../src/pocket-lobby.js'), s = scene(), store = storageOf(), close = Number(s.contract.entryCloseMs);
-  PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order: 0, framed: true, round: s.contract, stakeLock: null });
-  PL.markCollectRefused(store, s.ridHex, 0, close); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, close); PL.markCollectRefused(store, s.ridHex, 0, 0); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, undefined);
+  PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order: 0, framed: true, round: s.contract, stakeLock: lockNo(1) });
+  PL.markCollectRefused(store, s.ridHex, 0, close, lockAt(1)); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, close); PL.markCollectRefused(store, s.ridHex, 0, 0, lockAt(1)); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, undefined);
   const r = { contractHex: 'aa', order: 0 }; framedRefused(r, close); assert.ok(r.returnMs > close); framedRefused(r, 0); assert.equal(r.returnMs, undefined);
   const answers = [{ ok: true, collected: true, creditedMsat: '100000', final: false, open: true, paid: { payoutMsat: '0', stakeMsat: '100000', refundMsat: '0' } }, { ok: true, collected: true, creditedMsat: '90000', final: true, open: false, paid: { payoutMsat: '90000', stakeMsat: '100000', refundMsat: '0' } }];
   const pocket = { collect: async () => answers.shift() }; await collectFramedRound(pocket, r, { nowMs: 1000 }); assert.equal(framedHold(r).state, 'hold', 'the winnings may follow'); await collectFramedRound(pocket, r, { nowMs: 17000 });
   const h = framedHold(r); assert.deepEqual([h.state, h.payoutMsat, h.stakeMsat], ['collected', 90000n, 100000n]);
+});
+
+// kanban #7819: A REFUSED LOCK COMES BACK ONLY ON ITS PLAYER'S SIGNATURE. The key is the frame's, the join is the lobby's: the frame signs before the close on the lobby's word alone
+test('#7819 a refused entry\'s stake and fee come back at once: the frame signs both, the node\'s page none', async () => {
+  const x = await refusedRound('round', 2000n), { s } = x; x.refused(); const got = await x.tick(); assert.equal(got.ok, true, got.why);
+  assert.deepEqual([s.fed.bal - x.base, [...s.fed.paid].sort(), shift], [STAKE + 2000n, [STAKE, 2000n].sort(), 0], got.why); assert.ok(s.S.asks.length > 0 && s.S.asks.every(Boolean), 'an ask went out unsigned');
+  // the lobby's own look of that round: its seed is the session's, so it finds no lock of its own and signs nothing
+  const y = await refusedRound('round', 2000n), rid = roundId(y.s.contract); y.s.S.kept = new Set(y.s.S.locks);
+  const look = await PL.lookOwed({ round: { ...y.s.contract, id: rid }, roundId: rid, seed: fromHex('05'.repeat(32)), curve: pageCurve, nodes: NODES.map((n) => n.endpoint), storage: y.s.vault, client: globalThis.FED_CLIENT() });
+  assert.equal(look.owedMsat, 0n); assert.deepEqual(y.s.S.asks, []);
+});
+test('#7819 without the lobby\'s word the frame signs nothing before the close, also when the lock is already kept as refused; afterwards it collects alone', async () => {
+  const { s, base } = await refusedRound('round', 2000n); s.S.kept = new Set(s.S.locks); const a = await s.open();
+  const early = await a.ask('collect', { contract: s.contractHex, order: 0 }); assert.equal(early.ok, true, early.why); await a.pass();
+  assert.deepEqual([s.fed.bal - base, s.S.asks], [0n, []]);
+  s.at(6 * MIN); const b = await s.open(); await b.pass(); await b.pass(); assert.equal(s.fed.bal - base, STAKE + 2000n); assert.ok(s.S.asks.every(Boolean));
+});
+test('#7819 the lobby\'s word costs a player at most the round: for an entry that counts nothing goes back and its payout arrives, and a lock the frame does not keep is not signed for', async () => {
+  const x = await refusedRound('round'), { s } = x; s.S.kept = new Set(s.S.locks); s.S.counted = true; x.refused(); const got = await x.tick(); assert.deepEqual([got.ok, got.collected, s.fed.bal - x.base], [true, false, 0n], got.why);
+  s.S.refuses = null; s.settle(toHex(s.refundPk), true); s.at(10 * MIN); await (await s.open()).pass(); assert.deepEqual(s.fed.paid, [PAYOUT]);
+  const y = await refusedRound('round'), twin = { ...y.s.S.lock, entryId: 'aa'.repeat(32), outpoint: `${'ab'.repeat(32)}:0` }, other = { ...y.s.S.lock, entryId: 'ab'.repeat(32), fields: { ...y.s.S.lock.fields, expiration: y.s.S.lock.fields.expiration + 1 } };
+  for (const l of [twin, other]) { y.s.S.kept = new Set([l]); y.s.S.locks = []; y.refused(); y.r.nextMs = 0; await y.tick(); assert.deepEqual([y.s.S.asks, y.s.fed.bal - y.base], [[], 0n], l.outpoint); }
 });
 
 // kanban #6824: THE FRAME READS A WALLET BACK THAT WAS JOINED EMPTY
@@ -620,7 +680,7 @@ const farAway = async ({ sat = 0n, won = true } = {}) => {
   const s = scene({ network: NETWORK_ID_TESTNET4 }), home = toHex(s.contract.federationId); await s.stake(await s.open(), true); if (won) s.settle(toHex(refundKeyOf(roundKeyOf(s))), true); s.at(DAY); s.fed.bal = sat; s.S.names = OTHER_FED;
   const disk = storageOf(), asked = [], b = await s.open(SEED, { elsewhere: true }, NODES, disk); globalThis.FRAME_INVITE = async (c) => { asked.push(toHex(c.federationId)); return inviteForGuardians(c.federationId, [{ peer: 0, url: 'wss://guardian.example' }]); };
   globalThis.setInterval = (f, ms, ...a) => { if (ms === 60000) { b.passes.push(f); return 0; } return realEvery(f, ms, ...a); };   // it may start again outside a pass of the test
-  assert.equal((await b.ask('balance')).federation, OTHER_ID); await SAID(b)(); await wait(300); return { s, home, disk, b, asked, at: async () => (await b.ask('balance')).federation, pass: async () => { await b.pass(); await wait(250); } };
+  const at = async () => (await (await whenRead(b)).ask('balance')).federation; assert.equal(await at(), OTHER_ID); await SAID(b)(); await wait(300); return { s, home, disk, b, asked, at, pass: async () => { await b.pass(); await wait(250); await whenRead(b); } };
 };
 test('#7202 lost device, the round won in an earlier federation: the empty wallet goes there by itself, has the payout once, and comes back when it is spent', async () => {
   const { s, home, at, pass, asked } = await farAway(); await pass(); assert.equal(await at(), home); await pass(); assert.deepEqual([s.fed.paid, s.fed.bal, asked[0]], [[PAYOUT], PAYOUT, home]);
@@ -761,7 +821,317 @@ test('#7307 notes handed in with "receive" mark the pocket of their order, never
   const r = await a.ask('receive', { round: s.ridHex, order: 1, ecash: two.ecash }); assert.equal(r.ok, true, r.why); assert.deepEqual(await states(), ['0 funded', '1 returned']);
 });
 test('#7307 the lobby names the entry whose pocket it takes, gives back and reports: a second order whose notes it could not take is given back as the second', async () => {
-  const s = scene(), a = await s.open(), P = a.lobby(), take = async (ecash) => { s.fed.notes.delete(ecash); return { state: 'Success' }; };
+  const s = scene(), a = await whenRead(await s.open()), P = a.lobby(), take = async (ecash) => { s.fed.notes.delete(ecash); return { state: 'Success' }; };
   assert.equal((await P.fund({ contractHex: s.contractHex, needMsat: 120000n, order: 0, receive: take })).ok, true); const no = await P.fund({ contractHex: s.contractHex, needMsat: 120000n, order: 1, receive: async () => { throw new Error('the wallet is busy'); } }); assert.deepEqual([no.ok, no.returned], [false, true], no.why);
   assert.deepEqual((await a.ask('pockets')).pockets.map((p) => `${p.order} ${p.state}`).sort(), ['0 funded', '1 returned']); assert.equal((await P.fund({ contractHex: s.contractHex, needMsat: 120000n, order: 1, receive: take })).ok, true, 'and it can be tried again');
+});
+
+// ---- the ways between an earlier federation and today's (kanban #7202)
+const alone = async (o) => { const x = await farAway({ ...o, sat: 5_000_000n }); assert.equal(await x.at(), OTHER_ID); return x; };
+const dueRow = (x) => x.disk.keys().find((k) => k.startsWith('arena.wallet.due.'));
+const addFar = (x, fill) => { const k = dueRow(x), r = JSON.parse(x.disk.getItem(k)), c = { ...x.s.contract, federationId: new Uint8Array(32).fill(fill) }, key = k.replace(x.s.ridHex, toHex(roundId(c))); x.disk.setItem(key, JSON.stringify({ ...r, contract: toHex(encodeRoundContract(c)) })); return key; };
+const last = (x, k) => { const v = x.disk.getItem(k); x.disk.removeItem(k); x.disk.setItem(k, v); };
+const there = async () => { const x = await alone(); x.s.fed.bal = 0n; await x.pass(); await x.pass(); assert.deepEqual([await x.at(), x.s.fed.paid], [x.home, [PAYOUT]]); return x; };
+const NOTE = async (x) => String((await x.b.ask('balance')).note);
+test('#7202 C2-2 the first earlier federation names no invite: the won round in the second is still collected, and the first stays on the list', async () => {
+  const x = await alone(), won = dueRow(x), k = addFar(x, 0x33); last(x, won); x.s.fed.bal = 0n; const was = globalThis.FRAME_INVITE; globalThis.FRAME_INVITE = async (c) => (toHex(c.federationId) === x.home ? was(c) : null);
+  for (let i = 0; i < 4; i++) await x.pass(); assert.deepEqual([await x.at(), x.s.fed.paid], [x.home, [PAYOUT]]); assert.ok(x.disk.getItem(k));
+});
+test('#7202 C2-3 the balance there does not answer for 30 minutes: home with the place noted, whatever its row says, and it is looked at again hours later', async () => {
+  const x = await there(), k = `arena.wallet.due.${idOf(SEED).slice(0, 16)}.${x.s.ridHex}.0`; x.disk.setItem(k, JSON.stringify({ contract: toHex(encodeRoundContract(x.s.contract)), order: 0, nothing: 'none', lookedMs: Date.now() + 40 * MIN }));
+  x.s.fed.mute = true; shift += 31 * MIN; await x.pass(); x.s.fed.mute = false; assert.equal(await x.at(), OTHER_ID); assert.match(await NOTE(x), /earlier federation was not read/);
+  x.s.fed.bal = 0n; shift += 7 * 60 * MIN; await SAID(x.b)(); await x.pass(); assert.equal(await x.at(), x.home, 'looked at again'); x.s.fed.bal = PAYOUT; assert.match(await NOTE(x), new RegExp(`${PAYOUT / 1000n} sat lie in an earlier federation.*Withdraw`));
+});
+test('#7202 100 sat or more there: "Back to today\'s games" goes home at once, the amount stays noted, he is not taken there again by itself, one tap leads back', async () => {
+  const x = await there(), n = PAYOUT / 1000n, b = await x.b.ask('balance'); assert.match(b.note, new RegExp(`${n} sat lie in an earlier federation`)); assert.deepEqual(b.way, { go: 'home', label: "Back to today's games" });
+  const no = await x.b.ask('deposit', { msat: '1000000' }); assert.equal(no.ok, false); assert.match(no.why, /Back to today's games/); assert.equal(await x.at(), x.home);
+  const f = await x.b.ask('pocket.fund', {}); assert.equal(f.ok, false); assert.match(f.why, /Back to today's games/); assert.equal(f.way.go, 'home');
+  assert.equal((await x.b.ask('place', { go: 'home' })).ok, true); assert.equal(await x.at(), OTHER_ID); x.s.fed.bal = 0n; assert.match(await NOTE(x), new RegExp(`${n} sat wait in an earlier federation`));
+  shift += 8 * 60 * MIN; await SAID(x.b)(); await x.pass(); await x.pass(); assert.equal(await x.at(), OTHER_ID);
+  const w = (await x.b.ask('balance')).way; assert.equal(w.go, x.home); assert.equal((await x.b.ask('place', { go: w.go })).ok, true); assert.equal(await x.at(), x.home); assert.equal((await x.b.ask('place', { go: 'ab'.repeat(32) })).ok, false);
+});
+test('#7202 a deposit asked for while the wallet is away with less than 100 sat: it goes home before any invoice is asked for, the few sats stay noted', async () => {
+  const x = await there(); x.s.fed.bal = 40_000n;
+  await x.b.ask('deposit', { msat: '1000000' }); assert.equal(await x.at(), OTHER_ID); assert.match(await NOTE(x), /40 sat wait in an earlier federation/);
+});
+test('#7202 two earlier federations with a won round each: both are collected, one move a look', async () => {
+  const x = await alone(), k = addFar(x, 0x33), far2 = '33'.repeat(32), seen = []; x.s.fed.bal = 0n; let row2 = x.disk.getItem(k);
+  for (let i = 0; i < 8; i++) { const was = await x.at(); await x.pass(); const at = await x.at(); if (at !== was) seen.push(at.slice(0, 4)); if (at === far2) x.disk.removeItem(k); if (x.s.fed.bal) x.s.fed.bal = 0n; }
+  assert.ok(row2); assert.deepEqual(x.s.fed.paid, [PAYOUT]); assert.deepEqual([...seen].sort(), [x.home.slice(0, 4), '3333', OTHER_ID.slice(0, 4)].sort(), 'each once, then home'); assert.equal(seen.at(-1), OTHER_ID.slice(0, 4));
+});
+test('#7202 a tap while a stake is being funded does not strand the stake', async () => {
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), f = globalThis.fetch; let open, held = 0, on = false; const gate = new Promise((ok) => { open = ok; }); globalThis.fetch = async (...x) => { if (on) { held += 1; await gate; } return f(...x); };
+  const a = await s.open(SEED, null, NODES, disk); await a.ask('balance'); await wait(1500);
+  disk.setItem(`arena.wallet.federation.${idOf(SEED).slice(0, 16)}.places`, '{}');
+  const key = disk.keys().find((k) => k.endsWith(`.${idOf(SEED).slice(0, 16)}`) && String(disk.getItem(k)).startsWith('fed1')); assert.ok(key, 'invite row');
+  disk.setItem(`${key}.places`, JSON.stringify({ [OTHER_ID]: { invite: OTHER_FED, sat: 5000, rounds: [], atMs: Date.now() } }));
+  on = true;
+  const fund = a.ask('pocket.fund', { contract: s.contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0, confirms: true }); await wait(300);
+  const tap = await a.ask('place', { go: OTHER_ID }), sentAtTap = s.fed.sends.size; open(); const r = await fund; globalThis.fetch = f; const at = (await a.ask('balance')).federation;
+  s.fed.receiving = async () => { throw new Error('notes of another federation'); }; shift += 4 * MIN; await a.pass(); await wait(300);
+  const home = await a.ask('place', { go: 'home' });
+  assert.deepEqual([tap.ok, at === OTHER_ID, r.ok], [false, false, true], `${tap.why} / ${r.why}`); assert.match(tap.why, /still on their way/);
+  assert.equal(home.ok, true, home.why);
+});
+// A player at home with sats noted in an earlier federation; `held` keeps one call open: the first one made after arm()
+// (a seed of its own each time: a wallet client once opened is kept for its seed, and a later scene's stand-in would not be asked)
+let atHomeSeeds = 0;
+const atHome = async (invoiced = null) => {
+  const seed = (0x41 + atHomeSeeds++).toString(16).repeat(32);
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), make = globalThis.FED_CLIENT, f = globalThis.fetch; let open, on = null; const gate = new Promise((ok) => { open = ok; }), held = { hit: 0 };
+  let coming = false; const stall = async (what) => { if (on !== what) return; held.hit += 1; if (what !== 'fetch') on = null; await gate; };
+  globalThis.FED_CLIENT = () => { const fed = globalThis.FED_ID, c = make(); if (invoiced) c.receive = async () => { invoiced.push(fed); return JSON.stringify({ invoice: 'lntb-h3', operation: 'h3' }); }; return { ...c, async issuingDetail() { return coming ? '[{}]' : c.issuingDetail(); }, async balanceMsat() { await stall('balance'); return c.balanceMsat(); }, async receiveEcash(e) { await stall('receive'); return c.receiveEcash(e); } }; };
+  globalThis.fetch = async (...x) => { await stall('fetch'); return f(...x); };
+  const a = await s.open(seed, null, NODES, disk); await a.ask('balance'); await wait(1500);
+  const key = disk.keys().find((k) => k.endsWith(`.${idOf(seed).slice(0, 16)}`) && String(disk.getItem(k)).startsWith('fed1'));
+  disk.setItem(`${key}.places`, JSON.stringify({ [OTHER_ID]: { invite: OTHER_FED, sat: 5000, rounds: [], atMs: Date.now() } }));
+  return { s, a, held, arm: (what) => { on = what; }, open, issuing: () => { coming = true; }, places: () => JSON.parse(disk.getItem(`${key}.places`)), done: () => { globalThis.fetch = f; globalThis.FED_CLIENT = make; } };
+};
+for (const [name, what, ask, args] of [['a collect', 'fetch', 'collect', (s) => ({ contract: s.contractHex, order: 0 })], ['a receive', 'receive', 'receive', () => ({ ecash: 'notes:1:x' })],
+  ['a deposit whose invoice is being made', 'balance', 'deposit', () => ({ msat: '1000000' })]]) test(`#7202 a tap during ${name}: the wallet goes only when it has ended`, async () => {
+  const x = await atHome(); x.arm(what); const run = x.a.ask(ask, args(x.s)); await wait(300); assert.ok(x.held.hit, 'the ask is running');
+  let tapped = null; const tap = x.a.ask('place', { go: OTHER_ID }).then((r) => { tapped = r; return r; }); await wait(700);
+  const early = tapped; x.open(); const r = await run, t = await tap; x.done();
+  assert.equal(early, null, `the tap did not wait: ${JSON.stringify(early)}`); assert.ok(t.ok || /open invoice/.test(t.why), t.why); assert.ok(r, 'the ask was answered');
+});
+test('#7202 money asked while a move is decided waits for it and runs after', async () => {
+  const x = await atHome(); x.arm('balance'); const tap = x.a.ask('place', { go: OTHER_ID }); await wait(300); assert.ok(x.held.hit, 'the move is being decided');
+  let said = null; const got = x.a.ask('receive', { ecash: 'notes:1:x' }).then((r) => { said = r; return r; }); await wait(500); const early = said; x.open(); const t = await tap, g = await got; x.done();
+  assert.equal(early, null, 'not answered while the move is decided'); assert.equal(t.ok, true, t.why); assert.match(g.why, /being restored/, 'answered by the wallet of the new federation, not yet read back there');
+});
+test('#7202 the look by itself does not move the wallet while notes are being taken in', async () => {
+  const x = await alone(); x.s.fed.bal = 0n; let open, held = 0; const gate = new Promise((ok) => { open = ok; }); x.s.fed.receiving = async () => { held += 1; await gate; };
+  const got = x.b.ask('receive', { ecash: 'notes:1:x' }); await wait(300); assert.ok(held); await x.pass(); await x.pass(); const during = await x.at(); x.s.fed.receiving = async () => { throw new Error('refused'); }; open(); await got;
+  await x.pass(); await x.pass(); assert.deepEqual([during, await x.at()], [OTHER_ID, x.home], 'stayed while it ran, went after');
+});
+test('#7202 a tap with notes still being issued: the federation left is kept as not read, never dropped as empty', async () => {
+  const x = await atHome(); x.s.fed.bal = 0n; x.issuing(); const t = await x.a.ask('place', { go: OTHER_ID }); x.done(); assert.equal(t.ok, true, t.why);
+  assert.deepEqual(Object.entries(x.places()).filter(([f]) => f !== OTHER_ID).map(([, p]) => p.sat), [null]);
+});
+test('#7202 H2 100 sat or more in a kept federation that the hand-over left for another: shown with the way back; with one federation nothing', async () => {
+  const one = scene({ network: NETWORK_ID_TESTNET4 }), d1 = storageOf(), a = await one.open(SEED, { before: undefined }, NODES, d1); await opened(a); const only = await a.ask('balance'); assert.deepEqual([only.way || null, /earlier federation/.test(String(only.note))], [null, false]);
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), b = await s.open('0a'.repeat(32), { before: OTHER_FED }, NODES, disk); await opened(b); const r = await b.ask('balance');
+  assert.equal(r.federation, OTHER_ID, 'the wallet stays where it was'); assert.equal(r.way && r.way.go, 'home'); assert.match(String(r.note), /sat lie in an earlier federation/);
+  const d = await b.ask('deposit', { msat: '10000000' }); assert.equal(d.ok, false); assert.match(d.why, /lie in an earlier federation/); assert.equal((await b.ask('balance')).federation, OTHER_ID);
+  const f = await b.ask('pocket.fund', { contract: s.contractHex, needMsat: '999999999000', session: 'ab'.repeat(32), order: 0 }); assert.equal(f.ok, false); assert.match(f.why, /Your wallet is in an earlier federation just now/); assert.equal(f.way && f.way.go, 'home');
+});
+test('#7202 H2 two tabs: after one went home, a deposit and a balance in the other are today\'s federation', async () => {
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), make = globalThis.FED_CLIENT, asked = [], seed = '0b'.repeat(32);
+  globalThis.FED_CLIENT = () => { const fed = globalThis.FED_ID, c = make(); return { ...c, async receive() { asked.push(fed); return JSON.stringify({ invoice: 'lntb-h2', operation_id: 'h2' }); }, }; };
+  try {
+    const one = await s.open(seed, { before: OTHER_FED }, NODES, disk); await opened(one.here()); const two = await s.open(seed, { before: OTHER_FED }, NODES, disk); await opened(two.here()); const three = await s.open(seed, { before: OTHER_FED }, NODES, disk); await opened(three.here());
+    assert.equal((await two.here().ask('balance')).federation, OTHER_ID); const home = await one.here().ask('place', { go: 'home' }); assert.equal(home.ok, true, home.why);
+    const today = toHex(s.contract.federationId), ask = () => two.here().ask('deposit', { msat: '10000000' }); let d = await ask(); for (let i = 0; i < 40 && d.restoring; i++) { await wait(100); d = await ask(); }   // the wallet it follows into is read first
+    assert.equal(d.ok, true, d.why); assert.deepEqual(asked, [today], 'the invoice is today\'s federation\'s');
+    assert.equal((await three.here().ask('balance')).federation, today);
+  } finally { globalThis.FED_CLIENT = make; }
+});
+const twoTabs = async (seed, stub = () => {}) => {
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), mine = inviteForGuardians(s.contract.federationId, [{ peer: 0, url: 'wss://guardian.example' }]); stub();
+  s.S.names = OTHER_FED; const one = await s.open(seed, { before: mine }, NODES, disk); await opened(one.here()); const two = await s.open(seed, { before: mine }, NODES, disk); await opened(two.here());
+  const at = toHex(s.contract.federationId); assert.equal((await one.here().ask('balance')).federation, at, 'one starts in E1'); assert.equal((await two.here().ask('balance')).federation, at, 'two starts in E1');
+  return { s, disk, one, two, at, rows: () => disk.keys().filter((k) => k.startsWith('arena.wallet.due.')).length, places: () => { const k = disk.keys().find((x) => x.endsWith('.places')); return k ? JSON.parse(disk.getItem(k)) : {}; } };
+};
+test('#7202 H3 a stake being funded in the other tab is not stranded', async () => {
+  const x = await twoTabs('0d'.repeat(32)), { s, one, two } = x; let open; const gate = new Promise((ok) => { open = ok; }); two.here();
+  globalThis.COMMITTEE_WAITS = gate; const fund = two.ask('pocket.fund', { contract: s.contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0, confirms: true }); await wait(300); const before = s.fed.sends.size;
+  // the tap in tab one. A reply is posted to the window of that moment, so while both tabs are at work to both (the ids of tab one set apart first)
+  const w2 = globalThis.window; one.here(); const w1 = globalThis.window; for (let i = 0; i < 4; i++) await one.ask('balance');
+  s.fed.bal = 5_000_000n; const moving = one.ask('place', { go: 'home' });
+  globalThis.window = { ...w2, parent: { postMessage: (m, o) => { w1.parent.postMessage(m, o); w2.parent.postMessage(m, o); } } };
+  await wait(500); open(); const r = await fund, home = await moving; globalThis.COMMITTEE_WAITS = null; two.here();
+  assert.equal(r.ok, true, r.why); assert.equal(s.fed.sends.size, before + 1, 'the stake left');
+  assert.equal(home.ok, false, 'no move beside a stake on its way'); assert.match(home.why, /still on their way back/);
+  assert.equal((await two.here().ask('balance')).federation, x.at, 'the notes belong to the federation the wallet is still in');
+});
+test('#7202 H3 a deposit tapped while a place to the earlier federation runs asks its invoice at today\'s federation', async () => {
+  const asked = [], x = await atHome(asked), today = toHex(x.s.contract.federationId);
+  try {
+    x.s.fed.bal = 0n; x.issuing(); x.arm('balance'); const tap = x.a.ask('place', { go: OTHER_ID }); await wait(300); assert.ok(x.held.hit, 'the move is running');
+    const ask = () => x.a.ask('deposit', { msat: '10000000' }), first = ask(); await wait(300); x.open(); const t = await tap; assert.equal(t.ok, true, t.why);
+    let d = await first; assert.equal((await x.a.ask('balance')).federation, today, 'the deposit took the wallet home again');
+    for (let i = 0; i < 40 && d.restoring; i++) { await wait(100); d = await ask(); }
+    assert.equal(d.ok, true, d.why); assert.deepEqual(asked, [today], 'the invoice is today\'s federation\'s');
+  } finally { x.done(); }
+});
+test('#7202 H3 two tabs: the way home tapped while the other tab\'s invoice is being made comes after it, never beside it', async () => {
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), mine = inviteForGuardians(s.contract.federationId, [{ peer: 0, url: 'wss://guardian.example' }]), make = globalThis.FED_CLIENT, asked = [], seed = '1d'.repeat(32), at = toHex(s.contract.federationId);
+  let open; const gate = new Promise((ok) => { open = ok; }); s.fed.word = () => new Promise(() => {});   // the invoice stays unpaid
+  globalThis.FED_CLIENT = () => { const fed = globalThis.FED_ID, c = make(); return { ...c, async receive() { asked.push(fed); await gate; return JSON.stringify({ invoice: 'lntb-h3', operation: 'h3' }); } }; };
+  try {
+    const one = await s.open(seed, { before: mine }, NODES, disk); await opened(one.here()); const two = await s.open(seed, { before: mine }, NODES, disk); await opened(two.here());
+    const ask = () => two.here().ask('deposit', { msat: '10000000' }); let deposit = ask(); await wait(300);
+    for (let i = 0; i < 40 && !asked.length; i++) { assert.equal((await deposit).restoring, true); deposit = ask(); await wait(300); }
+    assert.deepEqual(asked, [at], 'the invoice is being made');
+    const key = disk.keys().find((k) => k.endsWith(`.${idOf(seed).slice(0, 16)}`) && String(disk.getItem(k)).startsWith('fed1')); s.S.names = OTHER_FED; disk.setItem(`${key}.next`, OTHER_FED);   // a new hand-over names another one
+    const w2 = globalThis.window; one.here(); const w1 = globalThis.window; for (let i = 0; i < 4; i++) await one.ask('balance');   // the ids of tab one set apart from tab two's
+    let tapped = null; const moving = one.ask('place', { go: 'home' }).then((r) => { tapped = r; return r; });
+    globalThis.window = { ...w2, parent: { postMessage: (m, o) => { w1.parent.postMessage(m, o); w2.parent.postMessage(m, o); } } };
+    await wait(700); assert.equal(tapped, null, 'no move beside an invoice being made'); open();
+    const d = await deposit, home = await moving; assert.equal(d.ok, true, d.why); assert.deepEqual(asked, [at], 'noted where it was asked');
+    assert.equal(home.ok, false, 'an open invoice holds the wallet'); assert.match(home.why, /open invoice/);
+    assert.equal((await two.here().ask('balance')).federation, at);
+  } finally { globalThis.FED_CLIENT = make; open(); }
+});
+test('#7202 H3 an ask that never ends lets the move go after 120 s, and its late answer is passed on', async () => {
+  const x = await atHome(); x.s.fed.bal = 0n; x.issuing(); x.s.fed.notes.set('notes:1:x', 1000n); x.arm('receive');
+  try {
+    let got = null; const run = x.a.ask('receive', { ecash: 'notes:1:x' }).then((r) => { got = r; return r; }); await wait(300); assert.ok(x.held.hit, 'the ask is running');
+    let tapped = null; const tap = x.a.ask('place', { go: OTHER_ID }).then((r) => { tapped = r; return r; }); await wait(1500); assert.equal(tapped, null, 'the move waits for the ask');
+    shift += 120_000; const t = await tap; assert.equal(t.ok, true, t.why); assert.equal(got, null, 'the ask has not answered');
+    x.open(); const r = await run; assert.equal(r.ok, true, r.why); assert.equal(r.why, undefined); assert.equal(x.s.fed.bal, 1000n, 'its own work ran to the end');
+  } finally { x.open(); x.done(); }
+});
+test('#7202 H3 a refresh while an ask runs: the move still waits for it', async () => {
+  const x = await atHome(); x.s.fed.bal = 0n; x.issuing(); x.arm('receive');
+  try {
+    const run = x.a.ask('receive', { ecash: 'notes:1:x' }); await wait(300); assert.ok(x.held.hit, 'the ask is running'); await x.a.pair(); await wait(100);
+    let tapped = null; const tap = x.a.ask('place', { go: OTHER_ID }).then((r) => { tapped = r; return r; }); await wait(1500); assert.equal(tapped, null, 'the move waits for the ask');
+    x.open(); await run; await tap;
+  } finally { x.open(); x.done(); }
+});
+const keyOf = (disk, seed) => disk.keys().find((k) => k.endsWith(`.${idOf(seed).slice(0, 16)}`) && String(disk.getItem(k)).startsWith('fed1'));
+const atHomeTwo = async (seed) => {   // two tabs in E1 whose invoice stays unpaid
+  let make; const x = await twoTabs(seed, () => { make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => ({ ...make(), async receive() { return JSON.stringify({ invoice: 'lntb-h4', operation: 'h4' }); } }); });
+  x.s.fed.word = () => new Promise(() => {});
+  return { ...x, seed, done: () => { globalThis.FED_CLIENT = make; } };
+};
+test('#7202 H4 a win collected by the tab left behind is shown somewhere', async () => {
+  const x = await twoTabs('0c'.repeat(32)), { s, one, two } = x; const st = await s.stake(two.here()); s.fed.bal = 0n; await one.here().ask('balance');
+  for (const k of x.disk.keys().filter((k) => /sent/.test(k) && !/due/.test(k))) x.disk.removeItem(k);
+  const home = await one.here().ask('place', { go: 'home' }); assert.equal(home.ok, true, home.why);
+  s.settle(st.mine, true); s.at(10 * MIN); await two.here().pass(); await two.pass(); assert.deepEqual(s.fed.paid, [PAYOUT], 'collected by tab two in E1');
+  const b = await two.here().ask('balance'); assert.notEqual(b.federation, x.at, 'tab two followed');
+  assert.equal(b.way && b.way.go, x.at, 'the way to the win'); assert.match(String(b.note), /earlier federation/);
+});
+test('#7202 H4 one tab leaves with 0 sat and an open round: note and way, back, collected, leaves again: no note', async () => {
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), mine = inviteForGuardians(s.contract.federationId, [{ peer: 0, url: 'wss://guardian.example' }]), at = toHex(s.contract.federationId);
+  s.S.names = OTHER_FED; const t = await s.open('0e'.repeat(32), { before: mine }, NODES, disk); await opened(t.here());
+  const st = await s.stake(t.here()); s.fed.bal = 0n; for (const k of disk.keys().filter((k) => /sent/.test(k) && !/due/.test(k))) disk.removeItem(k);
+  let r = await t.here().ask('place', { go: 'home' }); assert.equal(r.ok, true, r.why);
+  await bal(t); let b = await t.here().ask('balance'); assert.equal(b.way && b.way.go, at); assert.match(String(b.note), /A round of yours was open in an earlier federation when you left\. What it owes you lands there/);
+  r = await t.here().ask('place', { go: at }); assert.equal(r.ok, true, r.why); await bal(t);
+  s.settle(st.mine, true); s.at(10 * MIN); for (let i = 0; i < 5 && !s.fed.paid.length; i++) await t.here().pass(); assert.deepEqual(s.fed.paid, [PAYOUT], 'collected there');
+  for (const k of disk.keys().filter((k) => k.startsWith('arena.wallet.due.'))) disk.removeItem(k);   // the round's row has ended (frame-dues drops it once final)
+  s.fed.bal = 0n; await t.here().ask('balance'); r = await t.here().ask('place', { go: 'home' }); assert.equal(r.ok, true, r.why);
+  b = await t.here().ask('balance'); assert.doesNotMatch(String(b.note), /earlier federation/); assert.equal(b.way || null, null);
+});
+test('#7202 H4 a tab that follows with an invoice of its own open notes the federation as not read', async () => {
+  const x = await atHomeTwo('1e'.repeat(32)), { s, disk, two, at, seed } = x;
+  disk.removeItem(`${keyOf(disk, seed)}.next`); const ask = () => two.here().ask('deposit', { msat: '10000000' }); let d = await ask(); for (let i = 0; i < 40 && d.restoring; i++) { await wait(100); d = await ask(); }
+  assert.equal(d.ok, true, d.why); s.fed.bal = 0n;
+  disk.setItem(keyOf(disk, seed), OTHER_FED);   // as a tab moving the wallet writes it
+  const b = await two.here().ask('balance'); assert.notEqual(b.federation, at, 'it followed');
+  assert.equal(x.places()[at] && x.places()[at].sat, null, 'the invoice may still be paid'); x.done();
+});
+test('#7202 H4 holds of the balance ask are read before a stale tab follows', async () => {
+  const x = await twoTabs('1f'.repeat(32)), { disk, two, at } = x; await two.here().ask('balance');
+  disk.setItem(keyOf(disk, '1f'.repeat(32)), OTHER_FED);
+  assert.equal((await two.here().ask('balance', { holds: [at] })).federation, at, 'the lobby holds sats of it: the tab stays');
+  await two.here().ask('balance', { holds: [] }); await bal(two); assert.equal((await two.here().ask('balance')).federation, OTHER_ID, 'holds nothing: it follows');
+});
+test('#7202 H4 a sent row of another federation: nothing asked there, the way back open, and there it comes back once', async () => {
+  let make; const got = []; const x = await twoTabs('2e'.repeat(32), () => { make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => { const fed = globalThis.FED_ID, c = make(); return { ...c, async receiveEcash(e) { got.push(fed); return c.receiveEcash(e); } }; }; });
+  const { s, disk, two, at } = x; try {
+    two.here(); const f = await two.ask('pocket.fund', { contract: s.contractHex, needMsat: '120000', session: 'ab'.repeat(32), order: 0, confirms: true }); assert.equal(f.ok, true, f.why);
+    const rows = () => disk.keys().filter((k) => k.startsWith('arena.wallet.sent.')); assert.equal(JSON.parse(disk.getItem(rows()[0])).fed, at);
+    s.fed.notes.set(f.ecash, 120_000n); disk.setItem(keyOf(disk, '2e'.repeat(32)), OTHER_FED);
+    await bal(two); s.at(10 * MIN); await two.here().pass(); await two.pass(); assert.deepEqual([got, rows().length], [[], 1], 'not asked there, the row stays');
+    assert.equal(x.places()[at].sat, null, 'noted with the notes on their way');
+    const b = await two.here().ask('place', { go: at }); assert.equal(b.ok, true, b.why); await bal(two);
+    for (let i = 0; i < 20 && rows().length; i++) { await two.here().pass(); await two.pass(); await wait(100); }
+    assert.deepEqual([got, rows().length], [[at], 0], 'taken back once, in E1');
+  } finally { globalThis.FED_CLIENT = make; }
+});
+for (const [ask, seed] of [['pocket.return', '3c'], ['receive', '3e']]) test(`#7202 H5 a: change after pocket.taken (${ask}): not given to the other federation, taken in its own`, async () => {
+  let make; const got = []; const x = await twoTabs(seed.repeat(32), () => { make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => { const fed = globalThis.FED_ID, c = make(); return { ...c, async receiveEcash(e) { got.push(fed); return c.receiveEcash(e); } }; }; });
+  const { s, disk, two, at } = x; try {
+    two.here(); const f = await s.fund(two); assert.equal(f.ok, true, f.why); const session = 'ab'.repeat(32), back = () => two.here().ask(ask, { round: s.ridHex, ecash: f.ecash, session, order: 0 });
+    const tk = await two.ask('pocket.taken', { round: s.ridHex, session, order: 0 }); assert.equal(tk.ok, true, tk.why); s.fed.notes.set(f.ecash, 120_000n);
+    disk.setItem(keyOf(disk, seed.repeat(32)), OTHER_FED); await bal(two); const no = await back();
+    assert.equal(no.ok, false); assert.match(no.why, /federation your wallet was in before/); assert.deepEqual(got, [], 'receiveEcash not called');
+    assert.equal((await two.ask('pockets')).pockets[0].state, 'funded', 'the pocket stands as it was');
+    const b = await two.here().ask('place', { go: at }); assert.equal(b.ok, true, b.why); await bal(two);
+    const yes = await back(); assert.equal(yes.ok, true, yes.why); assert.deepEqual(got, [at], 'taken in its own federation');
+    assert.equal((await two.ask('pockets')).pockets[0].state, 'returned');
+  } finally { globalThis.FED_CLIENT = make; }
+});
+for (const [waited, paid] of [[30_000, false], [5_000, true]]) test(`#7202 H5 b: a stake that waited ${waited / 1000} s behind a move ${paid ? 'goes through' : 'is refused, nothing is paid'}`, async () => {
+  const s = scene(), a = await s.open(); await opened(a.here()); let free; const move = navigator.locks.request(`arena-wallet-place-${idOf(SEED).slice(0, 16)}`, { mode: 'exclusive' }, () => new Promise((ok) => { free = ok; }));
+  await wait(50); let said = null; const got = s.fund(a).then((r) => { said = r; return r; }); await wait(300); const early = said; shift += waited; free(); await move; const r = await got;
+  assert.equal(early, null, 'it waited for the move'); const rows = s.local.keys().filter((k) => k.startsWith('arena.wallet.sent.')), pockets = (await a.ask('pockets')).pockets;
+  assert.equal(r.ok, paid, r.why);
+  if (paid) assert.deepEqual([s.fed.sends.size, rows.length, pockets.length], [1, 1, 1]);
+  else { assert.equal(r.why, 'your wallet took too long for this round: nothing was paid. Try again'); assert.deepEqual([r.ecash, s.fed.sends.size, rows.length, pockets.length], [undefined, 0, 0, 0]); }
+});
+test('#7202 H5 c: a round lost while he plays elsewhere: the words say it was open when he left, also 30 days later', async () => {
+  const s = scene({ network: NETWORK_ID_TESTNET4 }), disk = storageOf(), mine = inviteForGuardians(s.contract.federationId, [{ peer: 0, url: 'wss://guardian.example' }]), at = toHex(s.contract.federationId);
+  s.S.names = OTHER_FED; const t = await s.open('0e'.repeat(32), { before: mine }, NODES, disk); await opened(t.here());
+  const st = await s.stake(t.here()); s.fed.bal = 0n; for (const k of disk.keys().filter((k) => /sent/.test(k) && !/due/.test(k))) disk.removeItem(k);
+  const r = await t.here().ask('place', { go: 'home' }); assert.equal(r.ok, true, r.why); await bal(t); s.fed.bal = 5_000_000n;
+  s.settle('02' + 'ac'.repeat(32), true); s.at(30 * DAY); for (let i = 0; i < 3; i++) await t.here().pass();
+  const note = String((await t.here().ask('balance')).note); assert.match(note, /A round of yours was open in an earlier federation when you left\. What it owes you lands there/); assert.doesNotMatch(note, /not settled yet/);
+});
+test('#7202 H5 d: a move the player asks for while a pass is at its end does not wait until that pass gives up', async () => {
+  const { s, home, b, at, pass } = await farAway(); await pass(); assert.equal(await at(), home); await pass(); assert.deepEqual(s.fed.paid, [PAYOUT]); s.fed.bal = 0n;   // empty: this pass ends in a move of its own
+  const L = navigator.locks, was = L.request.bind(L); let queued = 0; L.request = (n, o, f) => { if (String(n).startsWith('arena-wallet-place') && o.mode === 'exclusive') queued += 1; return was(n, o, f); };
+  try {
+    const ran = b.pass(), t = await Promise.race([b.ask('place', { go: 'home' }), wait(10000).then(() => 'still waiting')]); await ran;
+    assert.notEqual(t, 'still waiting'); assert.equal(t.ok, true, t.why); assert.ok(queued > 1, 'the pass asked for the place as well'); assert.equal(await at(), OTHER_ID);
+  } finally { L.request = was; }
+});
+test('#7202 H5 d: a pass after one whose own move failed runs as before, and that one moves the wallet', async () => {
+  const { s, home, at, pass } = await farAway(); await pass(); assert.equal(await at(), home); await pass(); s.fed.bal = 0n; const L = navigator.locks, was = L.request.bind(L); let failed = 0;
+  L.request = (n, o, f) => (String(n).startsWith('arena-wallet-place') && o.mode === 'exclusive' ? (failed += 1, Promise.reject(new Error('no lock'))) : was(n, o, f));
+  try { await pass(); } finally { L.request = was; }
+  assert.ok(failed, 'its move failed'); assert.equal(await at(), home); await pass(); assert.equal(await at(), OTHER_ID);
+});
+
+// kanban #7202: the wallet's own move waits on a lookup that never answers, and the player taps the way home: the wallet in today's federation collects by itself as before
+test('#7202 a federation that stops answering during the wallet\'s own move: after the way home the frame collects by itself, without a reload', async () => {
+  const s = scene(); s.S.names = inviteForGuardians(fromHex('11'.repeat(32)), [{ peer: 0, url: 'wss://guardian.example' }]);
+  const old = await s.open(); await old.ask('earlier'); await old.pass(); await old.pass(); delete s.S.names;   // the wallet's copy is an earlier federation's; the look for earlier rounds is done
+  s.fed.bal = 50_000n; s.fed.silent = true;
+  const a = await s.open();
+  for (let i = 0; i < 100 && !s.fed.asked; i++) await wait(50);
+  assert.ok(s.fed.asked > 0, 'the move reads what lies there, and gets no answer');
+  const went = await a.ask('place', { go: 'home' }); assert.equal(went.ok, true, went.why);
+  s.fed.silent = false; s.fed.bal = START; await wait(250);
+  const { mine } = await s.stake(a), base = s.fed.bal; s.settle(mine, true); s.at(10 * MIN);
+  await a.pass(); await a.pass();
+  assert.deepEqual([s.fed.bal - base >= PAYOUT, s.fed.paid], [true, [PAYOUT]], 'collected by the 60 s timer');
+});
+
+// kanban #7202: the time a stake may take to leave counts from the moment the lobby asked, not from when the wallet was ready: the lobby gives up after 90 s
+test('#7202 a stake that waited for its turn and for the wallet\'s check, then for the seats, does not leave after the lobby gave up', async () => {
+  const s = scene(), a = await s.open(); await a.pass();
+  const slow = async (before, seats) => {
+    globalThis.COMMITTEE_WAITS = { then: (ok) => { shift += seats; ok(); } };
+    const asked = s.fund(a); shift += before;   // `before`: the place held, then the wallet's check
+    try { return await asked; } finally { globalThis.COMMITTEE_WAITS = undefined; }
+  };
+  for (const [before, seats] of [[34_000, 58_000], [24_000, 40_000]]) {
+    const no = await slow(before, seats); assert.equal(no.ok, false, `${before} ms before and ${seats} ms for the seats`); assert.match(no.why, /too long.*nothing was paid/);
+    assert.equal(s.fed.sends.size, 0); assert.equal(s.fed.bal, START);
+  }
+  const ok = await slow(5_000, 40_000); assert.equal(ok.ok, true, ok.why);   // in time: it is paid
+});
+
+test('#7436 the stake came in, the pot is refused by the guardians: payoutTaken stays false', async () => {
+  const s = scene();
+  const make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => { const c = make(), r = c.refund.bind(c); c.refund = async (tx, ...x) => (tx === PAY_TX ? JSON.stringify({ accepted: false, stored_before: { contract_id: null, blocks_left: 0 }, error: 'try again' }) : r(tx, ...x)); return c; };
+  const a = await s.open(), { mine } = await s.stake(a); s.settle(mine, true); s.S.handed = true; s.at(10 * MIN);
+  const b = await s.open(); const out = [];
+  for (let i = 0; i < 2; i++) { const g = await b.ask('collect', { contract: s.contractHex, order: 0 }); out.push([g.ok, g.collected, g.final, g.stakeOpen, g.payoutTaken, g.paid && g.paid.payoutMsat, g.why]); }
+  assert.ok(!s.fed.paid.includes(PAYOUT)); assert.deepEqual(out.map((x) => x[4]), [false, false]);
+});
+
+test('#7436 another order of this round was won and collected (its ledger row), the pot of this order is refused: payoutTaken stays false', async () => {
+  const s = scene();
+  const make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => { const c = make(), r = c.refund.bind(c); c.refund = async (tx, ...x) => (tx === PAY_TX ? JSON.stringify({ accepted: false, stored_before: { contract_id: null, blocks_left: 0 }, error: 'try again' }) : r(tx, ...x)); return c; };
+  const a = await s.open(), { mine } = await s.stake(a); s.settle(mine, true); s.S.handed = true; s.at(10 * MIN);
+  s.local.setItem(PL.ledgerKey((await import('../../arena-protocol/src/contracts.js')).decodeRoundContract(fromHex(s.contractHex)).federationId), JSON.stringify([{ atMs: 1, kind: 'winnings', msat: '190000', round: s.ridHex }]));
+  const b = await s.open(); const out = [];
+  for (let i = 0; i < 2; i++) { const g = await b.ask('collect', { contract: s.contractHex, order: 0 }); out.push([g.ok, g.collected, g.final, g.stakeOpen, g.payoutTaken, g.paid && g.paid.payoutMsat, g.why]); }
+  assert.ok(!s.fed.paid.includes(PAYOUT)); assert.deepEqual(out.map((x) => x[4]), [false, false]);
 });

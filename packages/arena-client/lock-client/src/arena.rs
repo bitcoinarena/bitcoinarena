@@ -6,9 +6,10 @@
 //!   arenaLockContractId(fields)              the contract id (hex), no federation
 //!   arenaModuleVersion()                     the federation's LNv2 module version; the lock needs 1.100
 //!   arenaLock(fields, expiry_delta)          one Arena lock funded from this ecash, and what the guardians stored
-//!   arenaLockSubmit(stake, fee, expiry_delta, donations)
+//!   arenaLockSubmit(stake, fee, expiry_delta, donations, tag)
 //!                                            the stake lock, the fee lock (fee "" for none) and the donation outputs in ONE
 //!                                            transaction, answered on submission (lockSubmit's shape, "arena": true)
+//!   arenaLockKeptUnder(tag)                  what lockKeptUnder says: the submission kept under the caller's tag, or "null"
 //!   arenaLockAccepted(submitted)             its acceptance, every output read where it was built (lockAccepted's shape)
 //!   arenaLockStatus(txid, out_idx)           the block count and the lock held there, if any
 //!   arenaRedeem(txid, out_idx, witness, player_secret)
@@ -23,7 +24,7 @@ use fedimint_client::transaction::{
     ClientInput, ClientInputBundle, ClientOutput, ClientOutputBundle, TransactionBuilder,
 };
 use fedimint_core::bitcoin::hashes::sha256;
-use fedimint_core::core::{IntoDynInstance, OperationId};
+use fedimint_core::core::{DynOutput, IntoDynInstance, OperationId};
 use fedimint_core::module::{Amounts, ApiRequestErased, ModuleConsensusVersion};
 use fedimint_core::secp256k1::schnorr::Signature;
 use fedimint_core::secp256k1::{PublicKey, SECP256K1, SecretKey, XOnlyPublicKey};
@@ -34,7 +35,7 @@ use fedimint_lnv2_common::endpoint_constants::{ARENA_LOCK_CONTRACT_ENDPOINT, MOD
 use fedimint_lnv2_common::{ARENA_LOCK_CONSENSUS_VERSION, LightningInput, LightningOutput, LightningOutputV0};
 use wasm_bindgen::prelude::{JsError, wasm_bindgen};
 
-use crate::{LockClient, block_count, consensus_with_retries, donation_image, js, secret_from_hex, stored_soon};
+use crate::{LockClient, block_count, consensus_with_retries, donation_image, js, lock_operation_of, secret_from_hex, stored_soon};
 
 /// The federations a threshold of guardians said run the Arena lock (module version >= 1.100). A version never goes down
 /// (ruling #1134 1), so a "yes" is kept for the page's life and a join asks once.
@@ -105,6 +106,33 @@ fn stored_json(s: &Option<(ArenaLockContract, u64)>) -> serde_json::Value {
     })
 }
 
+/// One `locksByRefundKey` entry: the transaction's Arena locks back to `refund` (the stake's image is a point, the fee's a
+/// hash), with the signers of the first - the stake and its fee lock name the same ones. None when it holds no such lock.
+pub(crate) fn kept_entry(operation: OperationId, txid: TransactionId, outputs: &[DynOutput], refund: &PublicKey) -> Option<serde_json::Value> {
+    let mine: Vec<(usize, &ArenaLockContract)> = outputs
+        .iter()
+        .enumerate()
+        .filter_map(|(i, o)| match o.as_any().downcast_ref::<LightningOutput>() {
+            Some(LightningOutput::ArenaLock(c)) if c.refund_pk == *refund => Some((i, c)),
+            _ => None,
+        })
+        .collect();
+    let first = mine.first()?.1;
+    let built: Vec<serde_json::Value> = mine
+        .iter()
+        .map(|(i, c)| {
+            let role = match c.payment_image { PaymentImage::Point(_) => "stake", PaymentImage::Hash(_) => "fee" };
+            serde_json::json!({ "out_idx": i, "role": role, "computed_contract_id": c.contract_id().0.to_string(),
+                "computed_expiration": c.expiration, "computed_fallback_after": c.fallback_after, "amount_msat": c.amount.msats,
+                "claim_pk": serde_json::Value::Null })
+        })
+        .collect();
+    Some(serde_json::json!({
+        "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "outputs": built, "arena": true,
+        "claim_keys": first.claim_keys.iter().map(|k| k.to_string()).collect::<Vec<_>>(), "threshold": first.threshold,
+    }))
+}
+
 #[wasm_bindgen]
 impl LockClient {
     #[wasm_bindgen(js_name = arenaLockContractId)]
@@ -169,8 +197,12 @@ impl LockClient {
     /// the Arena lock or a lock's fields would be refused. Answered on submission: { operation, txid, block_count_at_lock,
     /// expiry_delta, with_fee, arena: true, outputs: [{ out_idx, role, computed_contract_id, computed_expiration, amount_msat,
     /// recipient_pk }] }; `arenaLockAccepted` checks each against what the guardians store.
+    /// TAGGED (kanban #7959): with a `tag` the operation's id is taken from the tag (`lock_operation_of`, as `lockSubmit`'s) and
+    /// the answer is kept in the operation's meta, with the stake lock's refund key, claim keys and threshold, in the same database
+    /// write that keeps the transaction for submission - so `lockKeptUnder(tag)` / `arenaLockKeptUnder(tag)` name it later. A tag
+    /// already used is refused (its operation exists).
     #[wasm_bindgen(js_name = arenaLockSubmit)]
-    pub async fn arena_lock_submit(&self, stake: String, fee: String, expiry_delta: u32, donations: String) -> Result<String, JsError> {
+    pub async fn arena_lock_submit(&self, stake: String, fee: String, expiry_delta: u32, donations: String, tag: Option<String>) -> Result<String, JsError> {
         let api = self.client.api().with_module(self.lnv2);
         let fed = self.client.federation_id().to_string();
         let known = ARENA_YES.lock().map(|g| g.contains(&fed)).unwrap_or(false);
@@ -219,13 +251,8 @@ impl LockClient {
             amounts: Amounts::new_bitcoin(c.amount),
         }));
         let bundle = ClientOutputBundle::new_no_sm(outputs).into_dyn(self.lnv2);
-        let operation = OperationId::new_random();
-        let change = self
-            .client
-            .finalize_and_submit_transaction(operation, "arena-lock", |_| (), TransactionBuilder::new().with_outputs(bundle))
-            .await
-            .map_err(js)?;
-        let txid = change.txid();
+        let tagged = tag.filter(|t| !t.is_empty());
+        let operation = tagged.as_deref().map_or_else(OperationId::new_random, lock_operation_of);
         let mut built: Vec<serde_json::Value> = locks
             .iter()
             .enumerate()
@@ -238,11 +265,37 @@ impl LockClient {
             serde_json::json!({ "out_idx": locks.len() + i, "role": "donation", "computed_contract_id": c.contract_id().0.to_string(),
                 "computed_expiration": c.expiration, "amount_msat": c.amount.msats, "recipient_pk": c.refund_pk.to_string() })
         }));
-        Ok(serde_json::json!({
-            "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "block_count_at_lock": count,
-            "expiry_delta": expiry_delta, "with_fee": with_fee, "arena": true, "outputs": built,
-        })
-        .to_string())
+        let answer = move |txid: TransactionId| {
+            serde_json::json!({
+                "operation": operation.fmt_full().to_string(), "txid": txid.to_string(), "block_count_at_lock": count,
+                "expiry_delta": expiry_delta, "with_fee": with_fee, "arena": true, "outputs": built.clone(),
+            })
+        };
+        // kept in the same database write as the transaction; an untagged lock keeps nothing
+        let meta_of = {
+            let answer = answer.clone();
+            let refund = locks[0].0.refund_pk.to_string();
+            let claim_keys: Vec<String> = locks[0].0.claim_keys.iter().map(|k| k.to_string()).collect();
+            let threshold = locks[0].0.threshold;
+            move |range: fedimint_core::OutPointRange| match &tagged {
+                Some(t) => serde_json::json!({ "blwp_lock_tag": t, "claim_pk": serde_json::Value::Null, "refund_pk": refund,
+                    "claim_keys": claim_keys, "threshold": threshold, "submitted": answer(range.txid()) }),
+                None => serde_json::Value::Null,
+            }
+        };
+        let change = self
+            .client
+            .finalize_and_submit_transaction(operation, "arena-lock", meta_of, TransactionBuilder::new().with_outputs(bundle))
+            .await
+            .map_err(js)?;
+        Ok(answer(change.txid()).to_string())
+    }
+
+    /// `lockKeptUnder` under a name of its own (kanban #7959): the same answer for the same tag. A client that has it keeps the tag
+    /// given to `arenaLockSubmit`.
+    #[wasm_bindgen(js_name = arenaLockKeptUnder)]
+    pub async fn arena_lock_kept_under(&self, tag: String) -> Result<String, JsError> {
+        self.kept_under(tag).await
     }
 
     /// AND ITS ACCEPTANCE: `arenaLockSubmit`'s answer awaited until the guardians accept it, then every output read where it

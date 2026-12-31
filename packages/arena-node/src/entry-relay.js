@@ -17,7 +17,13 @@ const AFTER_MS = 700, SPREAD_MS = 500;      // after the client's own posts have
 const LOCK_AFTER_MS = 1500;                 // and a lock after the entry it needs
 const CLOSE_MARGIN_MS = 300;                // an entry taken just before entry close goes at once: the seats' doors shut there
 const WAIT_MS = 4000, TRIES = 3, AGAIN_MS = 2000, KEPT = 2048;
+// AN ORDER'S LOCKS LEAVE ONLY AFTER ITS CLOSE (kanban #6087): this long after it, so a seat whose clock is behind cannot take one as in time
+const ORDER_LOCK_AFTER_MS = 30_000, SLICE_MS = 5000;   // a long wait looks at the round's clock again every SLICE_MS
+// AND IN A CALM LINE (kanban #6087): thousands of orders close together and each pass asks every peer. So many at a time, their starts spread
+// over this long; an order that found a peer short comes back once, this much later
+const ORDER_PASSES = 8, ORDER_SPREAD_MS = 60_000, ORDER_AGAIN_MS = 120_000;
 const VIEW_WAIT_MS = 3000;                  // a dead peer may not hold a seat's close for longer than this
+const LOCK_LATER = new Set([404, 408, 409, 425, 429]);   // a lock answered so, or 5xx, may be taken at a later try (409's reason can pass, kanban #7860)
 // AND NO PEER'S ANSWER IS READ PAST A CAP (kanban #1870, #1901; #1550/#1685's rule for every peer pull): membersKnown asks every peer's GET /api/round-result on
 // every finality pass, and a bare r.json() let one seat stream 96 MiB in 420 ms into each seat that asked, pass after pass. A round's result lists each
 // entry in a few hundred bytes: 1 MiB is far past any round and far short of a flood. A lock answer is a few hundred bytes.
@@ -77,8 +83,9 @@ export const seatView = (fetcher) => async (base, roundHex) => {
 };
 
 export function createEntryRelay({ peersOf, entryOf, entryProofOf = () => null, handoutOf, locksOf, fetcher = (...a) => globalThis.fetch(...a), log = console.log, nowMs = () => Date.now(),
-  afterMs = AFTER_MS, spreadMs = SPREAD_MS, lockAfterMs = LOCK_AFTER_MS, againMs = AGAIN_MS } = {}) {
-  const entries = new Set(), lockPasses = new Set();
+  afterMs = AFTER_MS, spreadMs = SPREAD_MS, lockAfterMs = LOCK_AFTER_MS, againMs = AGAIN_MS, orderLockAfterMs = ORDER_LOCK_AFTER_MS,
+  orderSpreadMs = ORDER_SPREAD_MS, orderAgainMs = ORDER_AGAIN_MS } = {}) {
+  const entries = new Set(), lockPasses = new Set(), orders = new Set();
   const later = (ms, run) => { const t = setTimeout(() => { run().catch((e) => log(`[relay] ${e.message}`)); }, ms); if (t.unref) t.unref(); };
   const once = (set, k) => { if (set.has(k)) return false; if (set.size >= KEPT) set.delete(set.values().next().value); set.add(k); return true; };
   const ask = (url, init = {}) => fetcher(url, { ...init, signal: AbortSignal.timeout(WAIT_MS) });
@@ -87,67 +94,113 @@ export function createEntryRelay({ peersOf, entryOf, entryProofOf = () => null, 
   const postEntryOn = (base, entryHex, entry) => { const p = entryProofOf(entryHex); return post(`${base}/entry`, entry, p ? { [ENTRY_PROOF_HEADER]: p } : {}); };
   const bases = (roundId) => peersOf(roundId).map((p) => String(p).replace(/(?<!\/)\/+$/, ''));
 
-  const handEntry = async (roundId, entryHex) => {
+  // Runs `run` once the round's clock reads `atMs`
+  const at = (atMs, run) => {
+    const step = () => { const t = setTimeout(() => { if (nowMs() < atMs) step(); else run().catch((e) => log(`[relay] ${e.message}`)); }, Math.max(0, Math.min(atMs - nowMs(), SLICE_MS))); if (t.unref) t.unref(); };
+    step();
+  };
+
+  // `orderCloseMs` set: an order's entry, which goes without its locks, tried TRIES times at a seat and never from the close on (kanban #6087)
+  const handEntry = async (roundId, entryHex, orderCloseMs = null) => {
     const entry = entryOf(entryHex);
     if (!entry) return;
     const handout = handoutOf(entryHex);
-    const said = await Promise.all(bases(roundId).map(async (base) => {
+    const once404 = async (base) => {
       try {
         const held = await ask(`${base}/entry?id=${entryHex}`);
-        if (held.status !== 404) return null;
+        if (held.status !== 404) return held.status === 200 || orderCloseMs === null ? null : `${held.status}`;
         if (handout) await post(`${base}/handout`, handout);
         const took = await postEntryOn(base, entryHex, entry);
         return took.status === 201 ? 'took' : `${took.status}`;
       } catch (e) { return e.message; }
+    };
+    const said = await Promise.all(bases(roundId).map(async (base) => {
+      if (orderCloseMs === null) return once404(base);
+      let last = null;
+      for (let i = 0; i < TRIES; i++) {
+        if (i) await new Promise((r) => setTimeout(r, Math.max(50, Math.min(againMs, (orderCloseMs - nowMs()) / 3))));
+        if (!(nowMs() < orderCloseMs)) break;
+        last = await once404(base);
+        if (last === null || last === 'took') break;
+      }
+      return last;
     }));
     const handed = said.filter((x) => x !== null);
     // AND ITS LOCKS WITH IT (kanban #1598): a head-to-head seat takes no lock new to it from the entry close on, so a lock waiting for its own
     // pass could come too late at a seat that only now took the entry; handLocks posts only what a seat lacks
-    if (said.includes('took')) await handLocks(roundId, entryHex).catch((e) => log(`[relay] ${e.message}`));
+    if (orderCloseMs === null && said.includes('took')) await handLocks(roundId, entryHex).catch((e) => log(`[relay] ${e.message}`));
     if (handed.length) log(`[relay] entry ${entryHex.slice(0, 16)}: ${handed.filter((x) => x === 'took').length} of ${handed.length} seats short of it took it`
       + `${handed.some((x) => x !== 'took') ? ` (${[...new Set(handed.filter((x) => x !== 'took'))].join(', ').slice(0, 80)})` : ''}`);
   };
 
-  const handLocks = async (roundId, entryHex, closeMs = null) => {
+  // Answers true when a seat was still short of a lock after the tries.
+  // `order` (kanban #6087): an order's pass after its close. THE FEE LOCK GOES FIRST, and the stake only once the fee is there, not needed or
+  // refused for good: a seat that signed the stake's return takes that entry's fee lock no more, so a return asked between the two stranded the fee.
+  // `last`: the order's comeback - a fee lock still refused (409) at its last try is refused for good, and the stake goes without it
+  const handLocks = async (roundId, entryHex, closeMs = null, { order = false, last = false } = {}) => {
     const held = locksOf(entryHex);
-    if (!held.stake && !held.fee) return;
-    let left = bases(roundId), took = 0;
+    if (!held.stake && !held.fee) return false;
+    const peers = bases(roundId);
+    if (order && !peers.length) return true;                  // just started, no address read yet: nobody was asked, so the order comes back
+    let took = 0;
     const tries = closeMs === null || closeMs === undefined ? TRIES : TRIES + 5;
-    for (let i = 0; i < tries && left.length; i++) {
-      // BEFORE A HEAD-TO-HEAD CLOSE THE NEXT TRY COMES SOONER (kanban #1760): the entry handed on in the same moment may not have landed yet, and the
-      // seats' lock doors shut at the close
-      const close = closeMs === null || closeMs === undefined ? NaN : Number(closeMs) - nowMs();
-      if (i) await new Promise((r) => setTimeout(r, Number.isFinite(close) && close > 0 ? Math.max(50, Math.min(againMs, close / 3)) : againMs));
-      // A SEAT STILL WITHOUT THE ENTRY answers 404 to a lock: asked again, the entry may be on its way
-      const again = await Promise.all(left.map(async (base) => {
+    // kanban #7860: a seat that missed a lock is sent it at a later try; each seat has its own tries, so a slow one holds no other back
+    const left = await Promise.all(peers.map(async (base) => {
+      const done = new Set();                                  // doors with nothing more to send here: taken, or not readable
+      for (let i = 0; i < tries; i++) {
+        // BEFORE A HEAD-TO-HEAD CLOSE THE NEXT TRY COMES SOONER (kanban #1760): the entry handed on in the same moment may not have landed yet, and the
+        // seats' lock doors shut at the close
+        const close = closeMs === null || closeMs === undefined ? NaN : Number(closeMs) - nowMs();
+        if (i) await new Promise((r) => setTimeout(r, Number.isFinite(close) && close > 0 ? Math.max(50, Math.min(againMs, close / 3)) : againMs));
+        // A SEAT STILL WITHOUT THE ENTRY answers 404 to a lock: asked again, the entry may be on its way
         try {
           const r = await ask(`${base}/order-locks?entry=${entryHex}`);
-          const has = r.status === 200 ? await peerJsonUpTo(r, LOCKS_MAX_BYTES).catch(() => null) : r.status === 404 ? {} : null;   // capped (#1870, #1901; a refused read is no answer, #2327, #2343)
-          if (!has) return null;
+          if (r.status === 429 || r.status >= 500) continue;
+          // capped (#1870, #1901; a refused read is no answer, #2327, #2343): it throws, and the seat is asked again
+          const has = r.status === 200 ? await peerJsonUpTo(r, LOCKS_MAX_BYTES) : r.status === 404 ? {} : null;
+          if (!has) { if (r.status === 200) continue; return false; }
           let short = false, handed = false;
-          for (const [door, have, fields] of [['lock', has.stake, held.stake], ['fee-lock', has.fee, held.fee]]) {
-            if (have || !fields) continue;
-            let p = await post(`${base}/${door}?entry=${entryHex}`, JSON.stringify(fields));
-            // A SEAT WITHOUT THE ENTRY IS HANDED IT, THEN THE LOCK AGAIN (kanban #2546): the entry's own hand-on runs once, and a seat that
-            // was restarting just then answered every later lock pass 404 for good. This seat holds the entry: it goes first, as handEntry sends it
-            if (p.status === 404 && !handed) {
-              handed = true;
-              const entry = entryOf(entryHex);
-              if (entry) {
-                const handout = handoutOf(entryHex);
-                if (handout) await post(`${base}/handout`, handout).catch(() => null);
-                const e = await postEntryOn(base, entryHex, entry).catch(() => null);
-                if (e && (e.status === 201 || e.status === 200)) p = await post(`${base}/${door}?entry=${entryHex}`, JSON.stringify(fields));
+          const pair = [['lock', has.stake, held.stake], ['fee-lock', has.fee, held.fee]];
+          for (const [door, have, fields] of order ? pair.reverse() : pair) {
+            if (have || !fields || done.has(door)) continue;
+            if (order && door === 'lock' && held.fee && !has.fee && !done.has('fee-lock')) continue;   // the fee first: a later try
+            try {
+              let p = await post(`${base}/${door}?entry=${entryHex}`, JSON.stringify(fields));
+              // A SEAT WITHOUT THE ENTRY IS HANDED IT, THEN THE LOCK AGAIN (kanban #2546): the entry's own hand-on runs once, and a seat that
+              // was restarting just then answered every later lock pass 404 for good. This seat holds the entry: it goes first, as handEntry sends it
+              if (p.status === 404 && !handed) {
+                handed = true;
+                const entry = entryOf(entryHex);
+                if (entry) {
+                  const handout = handoutOf(entryHex);
+                  if (handout) await post(`${base}/handout`, handout).catch(() => null);
+                  const e = await postEntryOn(base, entryHex, entry).catch(() => null);
+                  if (e && (e.status === 201 || e.status === 200)) p = await post(`${base}/${door}?entry=${entryHex}`, JSON.stringify(fields));
+                }
               }
-            }
-            if (p.status === 201) took++; else if (p.status === 404) short = true;
+              if (p.status === 201) { took++; done.add(door); } else if (last && door === 'fee-lock' && p.status === 409 && i === tries - 1) done.add(door); else if (LOCK_LATER.has(p.status) || p.status >= 500) short = true; else done.add(door);
+            } catch { short = true; }                          // no answer: the other lock is still tried
           }
-          return short ? base : null;
-        } catch { return null; }
-      }));
-      left = again.filter(Boolean);
-    }
+          if (!short) return false;
+        } catch { /* no answer, or one that cannot be read: asked again */ }
+      }
+      return true;
+    }));
     if (took) log(`[relay] entry ${entryHex.slice(0, 16)}: ${took} lock(s) handed on`);
+    return left.includes(true);
+  };
+
+  const line = []; let going = 0;                             // the order passes waiting, and how many run (kanban #6087)
+  const pump = () => {
+    while (going < ORDER_PASSES && line.length) { going++; line.shift()().catch((e) => log(`[relay] ${e.message}`)).finally(() => { going--; pump(); }); }
+  };
+  const passInLine = (roundId, entryHex, last = false) => {
+    line.push(async () => {
+      if (!await handLocks(roundId, entryHex, null, { order: true, last })) return;
+      if (last) orders.delete(entryHex);                      // still short: a lock posted here again starts a new pass
+      else later(orderAgainMs, async () => passInLine(roundId, entryHex, true));
+    });
+    pump();
   };
 
   return {
@@ -156,6 +209,14 @@ export function createEntryRelay({ peersOf, entryOf, entryProofOf = () => null, 
       if (!once(entries, entryHex)) return;
       const left = Number(closeMs) - nowMs() - CLOSE_MARGIN_MS;
       later(Math.max(0, Math.min(afterMs + Math.random() * spreadMs, Number.isFinite(left) ? left : Infinity)), () => handEntry(roundId, entryHex));
+    },
+    /** An order's locks were verified here (kanban #6087). Its entry goes to the seats that lack it before `closeMs`; its locks leave this seat only
+     *  orderLockAfterMs after it or later (passInLine), so a cancel or a "not placed" is never overtaken. A restart of this seat drops both. */
+    orderTaken(roundId, entryHex, closeMs) {
+      if (!once(orders, entryHex)) return;
+      const close = Number(closeMs), left = close - nowMs() - CLOSE_MARGIN_MS;
+      if (close > nowMs()) later(Math.max(0, Math.min(afterMs + Math.random() * spreadMs, left)), () => handEntry(roundId, entryHex, close));
+      at(close + orderLockAfterMs + Math.random() * orderSpreadMs, async () => passInLine(roundId, entryHex));
     },
     /** A client's copy of a lock was verified here. Both of an entry's locks go in one pass. `closeMs` (optional): the round's entry close -
      *  a head-to-head seat takes no lock new to it from the close on (kanban #1598), so a lock taken just before it goes at once, as an entry does. */

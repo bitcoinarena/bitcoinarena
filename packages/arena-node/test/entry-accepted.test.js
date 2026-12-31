@@ -7,8 +7,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
 import { lockRound, lockAndPlay, closeRound, untilSettled, standing } from './lock-round-fixture.js';
-import { b32 } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { b32, say } from './window-fixture.js';
+import { skipTo, testNow, holdClock, releaseClock } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { RPS, RPS_CORE_HASH, RPS_CONFIG_HASH, RPS_GAME_ID } from './plugins/rps/index.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
@@ -69,6 +69,61 @@ test('a seat short of an entry five seats hold takes it past its door and signs 
     for (const stop = Date.now() + 15000; Date.now() < stop && (own = await standing(short, w)).state !== 'ACCEPTED';) await new Promise((r) => setTimeout(r, 250));
     assert.equal(own.state, 'ACCEPTED', `the short seat's own settlement: ${own.why}`);
   } finally { await w.close(); }
+});
+
+// A PEER THAT MAY NOT NAME A MOVE YET HAS NOT SAID THERE IS NONE (kanban #7949): before the entry close + 1750 ms every peer answers GET /reveals with no
+// reveals and heldUntilMs. The order is forced: the short seat closes and asks while the clock stands inside that time
+test('#7949 a seat short of an entry that asks for reveals inside the hold waits and signs what the five sign', async () => {
+  let closeMs = null; const asks = [];
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (closeMs === null || !u.includes('/reveals?')) return realFetch(url, init);
+    const at = Math.round(testNow() - closeMs);
+    let r; try { r = await realFetch(url, init); } catch (e) { asks.push([at, 'ERR ' + e.message]); throw e; }
+    const text = await r.text(); let j = {}; try { j = JSON.parse(text); } catch {}
+    asks.push([at, r.status, (j.reveals || []).length, j.heldUntilMs ? 'held' : j.lockSet || 'open']);
+    return new Response(text, { status: r.status, headers: { 'content-type': 'application/json' } });
+  };
+  let w;
+  try {
+    w = await lockRound({ n: 7, serveOpts: { plugins: [NEXTBLOCK, RPS] }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + SEVEN_SEAT_LEAD_MS });
+    skipTo(Number(w.c.committeeTimeMs) + 20);
+    const sa = new Uint8Array(randomBytes(32)), sb = new Uint8Array(randomBytes(32));
+    const a = await lockAndPlay(w, player('scissors', 0x61), { hidden: { move: SCISSORS, salt: sa }, noMarks: true, address: true });
+    const short = w.nodes[6];
+    shutDoor(short, b32(0x62));
+    const b = await lockAndPlay(w, player('rock', 0x62), { hidden: { move: ROCK, salt: sb }, noMarks: true, address: true, unreached: [6] });
+    await new Promise((r) => setTimeout(r, 2500));                  // the relay has had its go at that door
+    assert.equal(seatsHolding(w, b.eid), 6, 'six seats hold the second entry and the seventh refused it');
+    assert.ok(!short.round.entry(b.eid), 'the door let it in');
+    closeMs = Number(w.c.entryCloseMs);
+    skipTo(closeMs + 500);
+    holdClock();                                     // close + 500 ms: inside the reveals' hold (close + 1750 ms), where no peer names a move
+    await reveal(w, a, SCISSORS, sa);
+    await reveal(w, b, ROCK, sb, w.nodes.slice(0, 6));
+    await say(short.port, `close ${toHex(w.rid)}`);  // the short seat closes first and asks its six peers while the clock stands
+    for (const stop = Date.now() + 8000; Date.now() < stop && asks.length < 6;) await new Promise((r) => setTimeout(r, 20));
+    await new Promise((r) => setTimeout(r, 300));
+    const early = asks.slice(), signedInHold = signed(short, w, a.eid);
+    console.log('  FACTS inside the hold: asks', early.length, 'signed for a:', JSON.stringify(signedInHold));
+    releaseClock();
+    await closeRound(w);
+    const settled = await untilSettled(w, 45000);
+    const said = { a: signed(short, w, a.eid), b: signed(short, w, b.eid), held: !!short.round.entry(b.eid), state: settled.state, why: settled.why };
+    console.log('  FACTS (short seat):', JSON.stringify(said));
+    assert.ok(early.length >= 6 && early.every((x) => x[3] === 'held'), `the short seat was not answered "held" inside the hold: ${JSON.stringify(early)}`);
+    assert.deepEqual(said.a, ['FAILED 0'], `the short seat signed ${said.a} for the entry it held`);
+    assert.ok(short.round.entry(b.eid), 'the short seat never took the entry');
+    assert.ok(short.round.stakeLock(b.eid) && short.round.feeLock(b.eid), 'it took the entry without its locks');
+    assert.ok(short.round.payoutAddress(b.eid), 'it took the winner without the address it is paid at');
+    assert.deepEqual(said.b, ['DELIVERED 2']);
+    assert.equal(settled.state, 'ACCEPTED', settled.why);
+    for (const d of w.nodes) assert.ok(!d.round.entryVoid(b.eid));
+    let own;
+    for (const stop = Date.now() + 15000; Date.now() < stop && (own = await standing(short, w)).state !== 'ACCEPTED';) await new Promise((r) => setTimeout(r, 250));
+    assert.equal(own.state, 'ACCEPTED', `the short seat's own settlement: ${own.why}`);
+  } finally { releaseClock(); globalThis.fetch = realFetch; if (w) await w.close(); }
 });
 
 test('an entry fewer than five seats took is no member: ENTRY_VOID where it is held, the other entry VOID at every seat, no seat signs a loser', async () => {

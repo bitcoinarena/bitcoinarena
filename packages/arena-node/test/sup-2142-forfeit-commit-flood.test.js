@@ -38,7 +38,7 @@ test('#2142 (1.9): PAIRS_PER_KEY + 1 stranger commits at each of three seats: th
         const g = await s.take(RID, ENTRY, new Uint8Array(o.body)); return new Response(g.ok ? 'ok' : g.why, { status: g.ok ? 201 : 409 });
       } });
     const bytes = { ok: true, message: MSG, claimPk: DEAL.groupPublicKey, needed: 5, nodes: [], signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } };
-    f.message = async () => bytes;
+    f.message = async () => ({ ...bytes, stakes: () => null });
     seats.push(f);
   }
   const t0 = process.hrtime.bigint();

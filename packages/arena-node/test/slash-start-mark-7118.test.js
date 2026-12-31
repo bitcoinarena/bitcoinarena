@@ -26,7 +26,7 @@ const MARK = slashMark({ key: nodeKey }), PLAIN = new TextEncoder().encode('aren
 
 /** What a holder answers to a start for a proof of `kind`, its OP_RETURNs carrying `hints` in order. */
 async function answer(kind, ...hints) {
-  const judge = Object.assign(async () => ({ verdict: true }), { read: () => ({ ok: true, kind, bond: { txid: bond.txid, vout: bond.vout }, roundId: b32(0x51), contract: {}, floorHeight: 100 }) });
+  const judge = Object.assign(async (_bytes, at) => (at?.startHeight ? { verdict: undefined, why: 'judged as a slash that has started (#7761)' } : { verdict: true }), { read: () => ({ ok: true, kind, bond: { txid: bond.txid, vout: bond.vout }, roundId: b32(0x51), contract: {}, floorHeight: 100 }) });
   const holder = createSlashStarter({ key: b32(0x11), network: 'regtest', db: new DatabaseSync(':memory:'), store: { held: () => null }, thresholdOf: () => 4, tipHeight: async () => TIP,
     entriesAtTip: async () => [entry], heldProofs: async () => [], bytesOf: () => null, judge, holdsFor: () => ({ holds: [{ script: holdScript }] }), feeCoin: async () => ({ ok: false }), urlsOf: () => [], send: async () => 'x' });
   const proofId = fraudProofHash(proof);
@@ -42,7 +42,7 @@ test('kanban #7118: a start for another offence is signed without a mark, and re
   for (const hints of [[MARK], [PLAIN, MARK]]) {
     const got = await answer('abandoned', ...hints);
     assert.equal(got.ok, false);
-    assert.match(got.why, /only a SERVED_FOREIGN_FILE start carries a SLASH mark/);
+    assert.match(got.why, hints.length === 1 ? /only a SERVED_FOREIGN_FILE start carries a SLASH mark/ : /the hold and its OP_RETURN as outputs/);   // kanban #7215: a second OP_RETURN is no start's shape
   }
 });
 

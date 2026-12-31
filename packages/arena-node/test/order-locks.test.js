@@ -275,9 +275,9 @@ test('positions backed by locks: placement, an agreed match, a failed one (void)
       bOut: String(bRow.outMsat), bRest: String((bRow.stakeMsat - bAfter.cost) + (bRow.feeMsat - bAfter.buyFee)),
       kinds: [...new Set(payouts.map((x) => x.kind))] };
     assert.equal(claims.length, 2 * filled.length, 'not exactly two locks claimed per filled order');
-    // X's locks were verified at 3 seats only: its return cannot reach 5 signatures - it comes back at its locks' expiry
+    // X's locks were verified at 3 seats only: the seats hand them on 30 s after the close (kanban #6087), and its return gets its threshold
+    for (let i = 0; i < 60 && backs.X.some((x) => x !== '200'); i++) { await wait(500); backs.X = [await back(X), await back(X, '&lock=fee')]; }
     for (const [name, [s, f]] of Object.entries(backs)) {
-      if (name === 'X') { assert.match(s, /^409 /); continue; }
       assert.deepEqual([s, f], ['200', '200'], `${name}'s unfilled locks did not come back whole`);
     }
     assert.equal(facts.settled.paid, facts.settled.locks, 'the payouts are not the locks claimed, to the msat');

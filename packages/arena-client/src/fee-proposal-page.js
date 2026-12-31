@@ -6,7 +6,7 @@
 // by the very limits and sums the seats enforce (fee-proposal.js feeProposalStands) before anything is signed - and signed by the
 // forum's key, handed to every node as a funding proposal is (funding-page.js postFunding, kind 'fee').
 import { majorityThenGrace, COMPARE_GRACE_MS, newestCheckedCensus } from './committee.js';
-import { seatsOf, seatVoice } from './seat-identity.js';
+import { distinctSources, hostOf, provenKeyAt, seatsOf, seatsPossible, seatVoice } from './seat-identity.js';
 import { FEES, FEES_TODAY, feeProposalStands, encodeFeeProposal, feeProposalId, roundSplitBps, marketBps } from '../../arena-protocol/src/fee-proposal.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { fundingScheduleFor } from '../../arena-protocol/src/funding.js';
@@ -29,25 +29,36 @@ const feesCurveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (
 // `needed` is capped by the seats, not the URLs
 const feesVerify = () => { const c = globalThis.ARENA_CURVE; return c && typeof c.verify === 'function' ? (sg, m, k) => { try { return !!c.verify(sg, m, k); } catch { return false; } } : null; };
 const feesCensusKeys = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
-export async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, keys = null, verify = null } = {}) {
-  const seats = await seatsOf([...new Set((nodes || []).map(feesBaseOf))], { keys: keys || feesCensusKeys(), verify: verify || feesVerify(), fetcher, ms: timeoutMs });
-  const asked = seats.flatMap((s) => s.urls);
-  const seatAt = seats.flatMap((s) => s.urls.map(() => s));
+// `after` (kanban #7614): a promise for the census check under way. /fees is asked beside it, and the answers are put to seats once it is through.
+// `checked`: whether the seats could prove themselves against a census at all. Without one a host is one seat (the live seats share one), so
+// one answer while the others are silent is "agreed": good for a line of text, never for the fees a stake is locked with.
+// `bound`: a round of 34+ (bindsIdentity) - as at the join's other doors, which then find these proofs kept
+export async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, keys = null, verify = null, after = null, bound = false } = {}) {
+  const asked = distinctSources([...new Set((nodes || []).map(feesBaseOf))]);
   const q = Number.isInteger(height) && height >= 0 ? `?height=${height}` : '';
   // NOT HELD FOR THE SLOWEST NODE (kanban #625, measured 2026-10-24 20:07Z: an order's fetchFees took 10 s - 13 of 14 nodes agreed at
   // once, the 14th was restarting): once more than half the nodes answered, the rest get COMPARE_GRACE_MS more
   const got = new Array(asked.length).fill(null);
-  await majorityThenGrace(asked.map(async (b, i) => {
+  const reads = asked.map(async (b, i) => {
     try { const r = await fetcher(`${b}/fees${q}`, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }); got[i] = r.ok ? await readJsonUpTo(r, FEES_ANSWER_BYTES_MAX) : null; } catch { got[i] = null; }
-  }), COMPARE_GRACE_MS);
+  });
+  const check = verify || feesVerify();
+  // the proofs are asked beside the census check too: a proven key is kept (PROOF_KEEP_MS), so the grouping below finds it
+  if (after && check && new Set(asked.map(hostOf)).size < asked.length) for (const u of asked) provenKeyAt(u, { fetcher, verify: check, ms: timeoutMs, bound });
+  if (after) { try { await after; } catch (e) { return { ok: false, checked: false, why: `the round's committee could not be checked: ${e && e.message ? e.message : e}`, asked: asked.length }; } }
+  const known = keys || feesCensusKeys(), checked = known.length > 0;
+  // EVERY PROOF IS WAITED FOR, as at the join's other doors: a seat whose proof is not there yet has no vote, and votes missing let a list full of
+  // one box's addresses name the fees
+  const seats = await seatsOf(asked, { keys: known, verify: check, fetcher, ms: timeoutMs, bound });
+  await majorityThenGrace(reads, COMPARE_GRACE_MS);
   const setKey = (a) => (a && (q ? a.atHeight : a.inForce) ? JSON.stringify(Object.keys(FEES).map((f) => (q ? a.atHeight : a.inForce)[f])) : null);
   // (kanban #3576) one answer per seat: the one its URLs agree on
-  const answers = seats.map((s) => seatVoice(got.filter((_, i) => seatAt[i] === s), setKey)).filter(Boolean);
+  const answers = seats.map((s) => seatVoice(got.filter((_, i) => s.urls.includes(asked[i])), setKey)).filter(Boolean);
   const by = new Map();
   for (const a of answers) { const k = setKey(a); by.set(k, [...(by.get(k) || []), a]); }
   const best = [...by.values()].sort((x, y) => y.length - x.length)[0] || [];
-  const need = Math.min(needed, seats.length);
-  if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, asked: seats.length };
+  const need = Math.min(needed, seatsPossible(seats));   // kanban #7613
+  if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, checked, asked: seats.length };
   const a = best[0];
   // NOT THE FIRST AGREEING SEAT'S OWN FIELDS (kanban #4244, audit #4138 q92-page-client-2): only the fee set was agreed, and the tip, schedule,
   // limits, sums and proposals the form checks and signs with were the first agreeing seat's as it sent them. Now the tip is the middle of the
@@ -60,7 +71,7 @@ export async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u
   const held = new Map();
   for (const x of best) for (const k of new Set((Array.isArray(x.proposals) ? x.proposals : []).map((p) => { try { return JSON.stringify(p); } catch { return null; } }).filter(Boolean))) held.set(k, (held.get(k) || 0) + 1);
   const proposals = [...held].filter(([, c]) => c >= need).map(([k]) => JSON.parse(k));
-  return { ok: true, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
+  return { ok: true, checked, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
     sums: alike((x) => x.sums), schedule: alike((x) => x.schedule), proposals };
 }
 

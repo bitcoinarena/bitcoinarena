@@ -81,6 +81,7 @@ function withEntries(round, rid, picks = PICKS, { feeLocks = false } = {}) {
     entriesOf: () => entries,
     stakeSeen: () => ({ paidMsat: STAKE, seenMs: 1 }),
     stakeLock: lockOf,
+    lockClaim: () => new Uint8Array(64),
     feeLock: feeLocks ? lockOf : () => null,
     lockSettlement: () => null,
     fedLockSettlementsOf: () => [],

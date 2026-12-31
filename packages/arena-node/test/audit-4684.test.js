@@ -148,8 +148,8 @@ async function firstKey(w) {
 const resharedStart = START + E, rw = reshareWindow(EPOCH + 1, NETWORK, WINDOW);
 
 // kanban #4684 (WF20 c0-seat-census #2): ONE OLD HOLDER SIGNS ReshareReady EVERY EPOCH AND NEVER DEALS. censusKeySigners puts the largest holders on the list first, so it is a dealer
-// of every reshare run; a dealer that does not deal fails the run (each part is a Lagrange term over exactly that set), and namedIn() counts only bad deals and
-// complaints, so the next list names it again. The key's census keeps moving away from it and the reshare never lands. The safe behaviour: a dealer on the list that
+// of every reshare run; a dealer that does not deal fails the run (each part is a Lagrange term over exactly that set), and namedIn() counts only bad deals (since
+// ruling 21954 on #6273 there are no complaints), so the next list names it again. The key's census keeps moving away from it and the reshare never lands. The safe behaviour: a dealer on the list that
 // dealt nothing is left off the next list where the others still cover the old threshold, as a named bad dealer is (#1050 reading 6).
 test('wf20-c0-2: one old holder that says ready and withholds its reshare deal is left off the next list, and the reshare then lands', async () => {
   const down = [];

@@ -20,13 +20,23 @@
 window.ARENA_LOGOUT_HERE = () => {
   try {
     const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
-    let kept = []; try { kept = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { kept = []; }
+    // kanban #8232: a pocket's seed is the only key of its sats - never forgotten, and put into the list if it is not there
+    const pocket = sessionStorage.getItem('arena.player.seed.from') === 'pocket' && /^[0-9a-f]{64}$/.test(cur);
+    let kept = [], unread = false; try { kept = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { kept = []; unread = true; }
     if (!Array.isArray(kept)) kept = [];
-    const gone = kept.filter((x) => x && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
-    localStorage.setItem('arena.seeds', JSON.stringify(kept.filter((x) => !gone.includes(x))));
+    const gone = kept.filter((x) => x && x.from !== 'pocket' && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
+    const stay = kept.filter((x) => !gone.includes(x));
+    if (pocket && !stay.some((x) => x && String(x.hex || '').toLowerCase() === cur)) stay.push({ hex: cur, from: 'pocket', at: Date.now() });
+    if (pocket) for (const x of stay) if (x && String(x.hex || '').toLowerCase() === cur && !x.player) x.out = 1;   // nobody's until its owner's tap: no tab takes it (the seed keeper)
+    let keep = pocket && unread;   // the tab keeps the pocket's seed: the list could not be read (not written over) or written
+    if (!keep) try { localStorage.setItem('arena.seeds', JSON.stringify(stay)); } catch (e) { if (!pocket) throw e; keep = true; }
     for (const x of gone) localStorage.removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
-    for (const k of ['arena.nwc', 'arena.nostr', 'arena.login.back']) localStorage.removeItem(k);
-    for (const k of ['arena.player.seed', 'arena.player.seed.from', 'arena.nostr.showWords']) sessionStorage.removeItem(k);
+    if (pocket) localStorage.removeItem('arena.seed.held.' + cur.slice(0, 16));
+    // the mark "a pocket was used here" outlives the frame's address, which was that mark on a page from before it (page-lock.js, kanban #7593)
+    try { if (localStorage.getItem('arena.wallet.frame') !== null && !localStorage.getItem('arena.pocket.used')) localStorage.setItem('arena.pocket.used', 'frame'); } catch { /* no room: read on once less */ }
+    // the wallet frame's three go too: a new tab takes a kept pocket, and with them it would open the logged-out wallet
+    for (const k of ['arena.nwc', 'arena.nostr', 'arena.login.back', 'arena.wallet.sealed', 'arena.wallet.frame', 'arena.wallet.login', 'arena.pocket.player', 'arena.pocket.signin']) localStorage.removeItem(k);
+    for (const k of ['arena.player.seed', 'arena.player.seed.from', 'arena.nostr.showWords']) if (!keep || !k.startsWith('arena.player.seed')) sessionStorage.removeItem(k);
     sessionStorage.setItem('arena.wallet.fresh', '1');
   } catch { /* storage blocked: nothing kept to forget */ }
 };
@@ -156,7 +166,7 @@ window.ARENA_LOGOUT_HERE = () => {
         } else { stop('the login page handed over no wallet'); return; }
         const nodes = (Array.isArray(handover.nodes) ? handover.nodes : []).filter((n) => n && /^https:\/\//.test(String(n.endpoint)))
           .slice(0, 64).map((n) => ({ endpoint: String(n.endpoint), node: hex64(n.node) ? String(n.node) : null }));
-        localStorage.setItem('arena.nodes.testnet', JSON.stringify(nodes));
+        localStorage.setItem('arena.nodes.testnet.2', JSON.stringify(nodes));
         // the login page's public routes for seats the census names only by a tailnet path (host/path -> public host)
         const alt = {}; if (handover.alt && typeof handover.alt === 'object') for (const [k, v] of Object.entries(handover.alt).slice(0, 256)) if (typeof v === 'string' && /^[a-z0-9.-]+(:\d+)?$/i.test(v)) alt[String(k).slice(0, 255)] = v;
         localStorage.setItem('arena.routes.alt', JSON.stringify(alt));
@@ -166,6 +176,9 @@ window.ARENA_LOGOUT_HERE = () => {
         // and the login page's address is where the lobby's Log out goes back to
         if (typeof handover.nwc === 'string' && /^nostr\+walletconnect:\/\/[0-9a-f]{64}\?/i.test(handover.nwc) && handover.nwc.length <= 1024) localStorage.setItem('arena.nwc', handover.nwc);
         if (back) localStorage.setItem('arena.login.back', back);
+        localStorage.removeItem('arena.pocket.player');   // kanban #8249: who signs in now is noted again by the lobby, once the wallet frame has said it
+        // and only by this tab: each sign-in has a mark of its own, in the browser and in the tab that signed in, and a tab whose mark is an older one notes nobody
+        try { const mark = Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join(''); localStorage.setItem('arena.pocket.signin', mark); sessionStorage.setItem('arena.pocket.signin', mark); } catch { /* no mark: as a browser without one */ }
         // kanban #4895: the wallet frame's page and the login page at the trusted origin (the login page's own); kept only when both are of one http(s) origin
         try { const wf = new URL(String(handover.wallet || '')), lg = new URL(String(handover.login || ''));
           if (/^https?:$/.test(wf.protocol) && wf.origin === from && wf.origin === lg.origin) { localStorage.setItem('arena.wallet.frame', wf.href); localStorage.setItem('arena.wallet.login', lg.href);
@@ -173,6 +186,8 @@ window.ARENA_LOGOUT_HERE = () => {
             else localStorage.removeItem('arena.wallet.sealed'); } } catch { /* no wallet frame handed over */ }
         // kanban #4888: a wallet the login page just made gets the faucet's start grant in the lobby (asked once; the faucet pays one per account)
         if (handover.welcome === true && !localStorage.getItem('arena.welcome.pending')) localStorage.setItem('arena.welcome.pending', '1');
+        // kanban #6131: records under the name could not all be read - the lobby says so before it shows an invoice; any other handover takes it away
+        if (typeof handover.unread === 'string' && /^[0-9a-f]{16}$/.test(handover.unread)) localStorage.setItem('arena.wallet.unread', handover.unread); else localStorage.removeItem('arena.wallet.unread');
         // kanban #4903: a wallet the player signed in to (not one just made) is recovered from each federation on its first open in this browser - joined
         // empty, it read "0 sat" (measured: an account holding 3,300 sat, signed in from a fresh WebKit and Chrome, 0 sat for 90 s and after a reload)
         if (handover.welcome !== true && handover.pocket !== 1) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');

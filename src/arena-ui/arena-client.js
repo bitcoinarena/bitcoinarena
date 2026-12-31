@@ -521,6 +521,12 @@ const bindsHandout = (v) => { const n = Number(v); return Number.isInteger(n) &&
 const runsPocketRule = (v) => { const n = Number(v); return Number.isInteger(n) && n >= POCKET_VERSION; };
 const OBJECTION_THRESHOLD_VERSION = 43;
 const objectsAtThreshold = (v) => { const n = Number(v); return Number.isInteger(n) && n >= OBJECTION_THRESHOLD_VERSION; };
+const PLAYER_SIGNED_ENTRY_VERSION = 43;
+const signsPaidEntry = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PLAYER_SIGNED_ENTRY_VERSION; };
+const RERUN_CARRIED_MARKS_VERSION = 43;
+const rerunsCarriedMarks = (v) => { const n = Number(v); return Number.isInteger(n) && n >= RERUN_CARRIED_MARKS_VERSION; };
+const LOCK_OUTLIVES_ROUND_VERSION = 43;
+const locksOutliveRound = (v) => { const n = Number(v); return Number.isInteger(n) && n >= LOCK_OUTLIVES_ROUND_VERSION; };
 const SLASH_HELD_VERSION = 44;
 const runsSlashHeld = (v) => Number.isInteger(v) && v >= SLASH_HELD_VERSION;
 const CENSUS_KEY_VERSION = 25;
@@ -834,6 +840,8 @@ const TAG = Object.freeze({
   cancelList: 'ARENA/v1/CancelList',
   cancelReady: 'ARENA/v1/CancelReady',
   dkgProofNonce: 'ARENA/v1/DkgProofNonce',
+  dealerProof: 'ARENA/v1/DealerProof',             // #6273, ruling 22072: the dealer knows the secret of its deal's ephemeral key
+  dealerProofNonce: 'ARENA/v1/DealerProofNonce',
   dkgAgreement: 'ARENA/v1/DkgAgreement',
   transcriptPosting: 'ARENA/v1/TranscriptPosting',
   rerunResult: 'ARENA/v1/RerunResult',
@@ -12328,6 +12336,81 @@ const CHAIN_BASES = Object.freeze({
  }
 });
 
+// ---- arena-client/src/bootstrap-hints-compiled.js
+const BOOTSTRAP_HINTS_AT = '2026-12-13';
+const BOOTSTRAP_HINTS = Object.freeze([
+ {
+  "endpoint": "https://seat1.testnet.bitcoinarena.io",
+  "node": "2fca10904ca38498e45f073f7d7d8bbcfe8d75ba797fdf381cd6ca9b49e0c528",
+  "operator": null
+ },
+ {
+  "endpoint": "https://seat2.testnet.bitcoinarena.io",
+  "node": "f4bfe620527f1b8da832e9ec2ef8cafa2bee6742a6e1189559c7f8db0bcbe17c",
+  "operator": null
+ },
+ {
+  "endpoint": "https://seat3.testnet.bitcoinarena.io",
+  "node": "ba8f85d114b78e907e72f9379b49af8b841771723d849eccc33b7a0f40cf3827",
+  "operator": null
+ },
+ {
+  "endpoint": "https://seat4.testnet.bitcoinarena.io",
+  "node": "a63a3cd4fdfcd4766aafac59051c789081735f6dfc93e9dca7b0a46fb751a510",
+  "operator": null
+ },
+ {
+  "endpoint": "https://seat5.testnet.bitcoinarena.io",
+  "node": "5549ca259d4cc2cfa758d37ac422195b722b99d6e18f038274c2b0824e410618",
+  "operator": null
+ },
+ {
+  "endpoint": "https://seat6.testnet.bitcoinarena.io",
+  "node": "438af56fb35ea4b0509ebd24359c647762cb263f2e99adf6afd3b65e1a1eb0fa",
+  "operator": null
+ },
+ {
+  "endpoint": "https://seat7.testnet.bitcoinarena.io",
+  "node": "fefa194553c5ccbd851be273a407bfd2d9d11655539f1c2c6d10c88e960be391",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat1.testnet.bitcoinarena.io",
+  "node": "dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat2.testnet.bitcoinarena.io",
+  "node": "ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat3.testnet.bitcoinarena.io",
+  "node": "c6d5d34b071f72323dc6dd7df5aee33833602a17f8dbd41e3920b14e37817bfa",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat4.testnet.bitcoinarena.io",
+  "node": "32efc70da2f6a77aa50cfcd6d0572132675405b08d6767e6ff8f56665544e410",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat5.testnet.bitcoinarena.io",
+  "node": "965da6c8b0b86dc2594e5ca76dd7f92329a53cafd4b43167b31f6f13394004ff",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat6.testnet.bitcoinarena.io",
+  "node": "58bc28e89cce04178f7147bf502ea61d06b07b702935150dd6a8616009893518",
+  "operator": null
+ },
+ {
+  "endpoint": "https://mseat7.testnet.bitcoinarena.io",
+  "node": "d5faf2946cc032c329438131c3266e9c5fe6c2ecee5df853c3a854265ad7022a",
+  "operator": null
+ }
+]);
+
 // ---- arena-client/src/headers.js
 
 
@@ -12517,7 +12600,7 @@ function keepAgreedChain(key, chain, nowMs = Date.now()) {
 }
 const STORED_KEPT_MS = 6 * 3600 * 1000;   // as DELTA_KEPT_MS: a delta base no older than the in-memory one may be
 const STORED_HEADERS_MAX = 100000;
-const STORE_KEY = (key) => `arena.agreed-chain.${key}`;
+const STORE_KEY = (key) => `arena.agreed-chain.2.${key}`;
 let chainStore;
 function setChainStore(store) { chainStore = store || null; stored.clear(); }
 const stored = new Map();   // network key -> the tip hash written last (one write per new tip)
@@ -12650,7 +12733,14 @@ function shippedChain(key, opts) {
   }, { ...opts, silentMs: (opts && opts.timeoutMs) || 10000 }));
   return shippedReads.get(key);
 }
-async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, held: heldBase, heldFrom, back = DELTA_BACK_BLOCKS } = {}) {
+function contradict(a, b) {
+  const has = (x, h) => (x.set || (x.set = new Set(x.hashes))).has(h), last = (x, back) => x.hashes[Math.max(0, x.hashes.length - 1 - back)];
+  return !has(a, last(b, 0)) && !has(b, last(a, 0)) && !(has(a, last(b, TIP_SPLIT_BLOCKS)) && has(b, last(a, TIP_SPLIT_BLOCKS)));
+}
+function answeredProvider(headers, { tag }) {
+  return Object.assign(async (ask, { from } = {}) => (from === undefined ? headers : Object.assign(headers.slice(from), { fromHeight: from })), { tag, delta: true });
+}
+async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, anchor, proven, keep, held: heldBase, heldFrom, back = DELTA_BACK_BLOCKS, builtInSaid: saidBefore, builtInLeft } = {}) {
   const anchors = Array.isArray(anchor) ? anchor : [anchor];
   if (!anchors.length || anchors.some((a) => !(a instanceof Uint8Array) || a.length !== 32))
     return { ok: false, why: 'no anchor: a chain of headers that link and are mined is still only a chain of something' };
@@ -12674,6 +12764,10 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
   const against = (chain) => { base = chain; from = base && base.length > back + 1 ? base.length - back : 0; below = from ? blockHashOf(base[from - 1]) : null; };
   against(base);
   const UNLINKED = {};   // a seat to be read whole
+  const builtAt = providers.map((p) => !!(p && isBuiltIn(p.tag))), builtInSaid = saidBefore || new Map();
+  const unasked = builtInLeft ?? [...builtInKeys].filter((k) => !providers.some((p) => p && knownKey(p.tag) === k)).length;
+  const guard = !localPage && !!saidBefore && anchors.some((a) => sameHash(a, TESTNET4_ANCHOR) || sameHash(a, BITCOIN_MAINNET_GENESIS)) && !anchors.some((a) => sameHash(a, REGTEST_GENESIS));
+  const knownAt = providers.map((p) => !!(p && known.has(knownKey(p.tag))));
   const read = async (p, signal, onProgress, at) => {
     if (!from || !p.delta) return { headers: await p(ask, { signal, onProgress }), delta: false };
     let got;
@@ -12707,8 +12801,21 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
     const ok = answers.filter((a) => a && a.ok), most = Math.max(0, ...ok.map((a) => a.hashes.length));
     return ok.some((a) => { if (a.hashes.length < most - TIP_LAG_BLOCKS) return false; const tip = a.hashes[a.hashes.length - 1]; return ok.filter((b) => b.hashes[a.hashes.length - 1] === tip || b.hashes.includes(tip)).length * 2 > providers.length; });
   };
-  let sure = false;
+  let sure = false, heardKnown = false;
+  const why = {};
+  const knownOk = () => answers.some((a) => a && a.ok && knownAt[a.at]);
+  const builtInFailed = () => builtAt.every((b, i) => !b || (!newest[i] && (!!why[i] || (answers[i] && answers[i] !== UNLINKED && !answers[i].ok))));
+  const lost = () => guard && !!saidBefore && unasked > 0 && !builtInSaid.size && builtAt.some(Boolean) && builtInFailed();
+  const confirmed = () => {
+    const sound = answers.filter((a) => a && a.ok), own = sound.filter((a) => builtAt[a.at]);
+    if (!own.length) return knownOk() && !unasked && !builtInSaid.size && builtInFailed();
+    const withIt = (a) => sound.filter((b) => !contradict(a, b)).length;
+    return own.some((a) => { const n = withIt(a); return sound.every((b) => !contradict(a, b) || withIt(b) < n); });
+  };
+  const waitUntil = (isKnown) => (lost() ? 0 : guard && isKnown && !confirmed() ? null : cutAt);
   const agreedEnough = () => {
+    if (lost()) { for (const f of [...waiting]) f(); return; }
+    if (guard && confirmed() !== heardKnown) { heardKnown = !heardKnown; for (const f of [...waiting]) f(); }
     if (!sure && common()) { sure = many = true; cut(Date.now() + HEADERS_GRACE_MS); }
     if (!staged || many) return;
     const sound = answers.filter((a) => a && a.ok).map((a) => ({ of: new Set(a.hashes), at: a.hashes[a.hashes.length - 1 - (a.hashes.length > TIP_SPLIT_BLOCKS + 1 ? TIP_SPLIT_BLOCKS : 0)] }));
@@ -12734,7 +12841,7 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
           if (timer.unref) timer.unref();
         };
         arm(timeoutMs);
-        rest = () => { if (cutAt !== null) { clearTimeout(resting); const t = setTimeout(() => { stop.abort(); no(new Error(NOT_WAITED)); }, Math.max(0, cutAt - Date.now())); if (t.unref) t.unref(); resting = t; } };
+        rest = () => { const until = waitUntil(knownAt[at]); clearTimeout(resting); if (until !== null) { const t = setTimeout(() => { stop.abort(); no(new Error(NOT_WAITED)); }, Math.max(0, until - Date.now())); if (t.unref) t.unref(); resting = t; } };
         waiting.add(rest); rest();
       });
       const onProgress = () => { moving = true; heard.add(at); arm(Math.max(0, Math.min(timeoutMs, started + Math.max(timeoutMs, HEADER_READ_CAP_MS) - Date.now()))); };
@@ -12749,23 +12856,25 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
   };
   if (!staged) await Promise.all(providers.map(async (p, i) => { answers[i] = await askOne(p, i); agreedEnough(); }));
   else {
-    const why = {}, good = () => answers.filter((a) => a && a !== UNLINKED && a.ok).length;
+    const good = () => answers.filter((a) => a && a !== UNLINKED && a.ok).length;
     for (let left = all; left.length;) {
       if (from) {
         const get = (list) => Promise.all(list.map(async (i) => { answers[i] = await askOne(providers[i], i); agreedEnough(); }));
         await get(left);
-        for (let no; (no = left.filter((i) => answers[i] !== UNLINKED && !answers[i].ok)).length && good() < least && Date.now() < wantedUntil;) {
+        for (let no; (no = left.filter((i) => answers[i] !== UNLINKED && !answers[i].ok)).length && good() < least && Date.now() < wantedUntil && !(saidBefore && unasked);) {
           await new Promise((r) => setTimeout(r, 1000)); await get(no);
         }
         left = left.filter((i) => answers[i] === UNLINKED);
         if (!left.length) break;
       }
-      const one = await wholeFromOne(providers, left, { ask, timeoutMs, why, needed: good() < least, cutAt: () => cutAt });
+      const one = await wholeFromOne(providers, left, { ask, timeoutMs, why, needed: good() < least, cutAt: () => waitUntil(left.some((i) => knownAt[i])) });
       if (!one) { for (const i of left) answers[i] = { at: i, ok: false, why: why[i] || `no answer in ${timeoutMs} ms` }; break; }
       answers[one.at] = judged(one.at, one.headers, false); agreedEnough(); left = left.filter((i) => i !== one.at);
       against(answers[one.at].ok ? one.headers : null);
     }
   }
+
+  for (const [i, a] of answers.entries()) if (builtAt[i] && (a.ok || (newest[i] && !builtInSaid.has(providers[i].tag)))) builtInSaid.set(providers[i].tag, a.ok ? a.headers : null);
 
   if (staged && !many && agree >= least) {
     const left = answers.filter((a) => !a.ok && a.why === NOT_WAITED), told = (a) => newest[a.at] && newest[a.at].length, out = left.filter(told).map((a) => newest[a.at]);
@@ -12779,7 +12888,7 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
     const said = bad.map((b) => `provider ${b.at}: ${b.why}`).join('; ');
     return {
       ok: false,
-      why: `only ${good.length} of ${providers.length} providers gave a chain, `
+      why: (guard && !knownOk() ? `${UNCONFIRMED}: ` : '') + `only ${good.length} of ${providers.length} providers gave a chain, `
         + `which is fewer than the ${least} it takes to weigh one against another`,
       refused: said,
     };
@@ -12862,9 +12971,23 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
       while (cut < stop && targetOf(best.headers[cut]) <= easiest) cut++;
     }
 
+    if (guard) {
+      const counts = builtInSaid.size || unasked ? builtAt : knownAt;
+      const holds = good.filter((a) => counts[a.at] && !forked.some((f) => f.at === a.at)).map((a) => {
+        const i = a.hashes.findIndex((h) => !inBest.has(h));
+        return i < 0 ? bestAt.get(a.hashes[a.hashes.length - 1]) + 1 + TIP_LAG_BLOCKS : i > 0 ? bestAt.get(a.hashes[i - 1]) + 1 : 0;
+      }).sort((x, y) => y - x);
+      const against = forked.filter((f) => counts[f.at]);
+      const held = holds[against.length] || 0;
+      if (!held) return { ok: false, why: against.length ? against[0].why : UNCONFIRMED };
+      cut = Math.min(cut, held);
+    }
+    const cutShort = guard && unasked > 0 && best.hashes.length - cut > TIP_LAG_BLOCKS;
+
     return { ok: true, result: {
       ok: true,
       ...(cut < best.hashes.length ? { split: best.hashes.length - cut } : {}),
+      ...(cutShort ? { short: true } : {}),
       headers: best.headers.slice(0, cut),
       anchor: best.anchor,
       work: best.work,
@@ -12876,14 +12999,38 @@ async function agreedChainOnce(providers, { least = 2, timeoutMs = 10000, ask, a
 }
 
 const HEADER_SOURCES_ASKED = 4;
-const headerSourceKey = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return null; } };
+const headerSourceKey = (u) => { try { const x = new URL(String(u).replace(/^ws(s?):/i, 'http$1:')); const head = x.pathname.split('/').filter(Boolean)[0] || '', at = x.origin.replace(/\.(?=(:\d+)?$)/, ''); return head ? `${at}/${head}` : at; } catch { return null; } };
 const QUICK_TUNNEL = /(^|\.)(trycloudflare\.com|ngrok-free\.(app|dev)|ngrok\.(io|app|dev)|pinggy\.(net|link|online)|lhr\.life|loca\.lt|serveo\.net|localhost\.run)$/;
 const originKey = (u) => { try { return new URL(String(u).replace(/^wss?:/i, 'https:')).origin.toLowerCase(); } catch { return ''; } };
 let preferredSources = new Set();
 function preferHeaderSources(list) { preferredSources = new Set((list || []).map((x) => originKey(typeof x === 'string' ? x : x && x.endpoint)).filter(Boolean)); return preferredSources.size; }
-function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random, prefer = preferredSources } = {}) {
+const UNCONFIRMED = 'no node this page knows confirmed the chain';
+const KNOWN_SOURCES_ASKED = 2;
+const knownKey = (u) => { try { const x = new URL(String(u).replace(/^wss:/i, 'https:')); return x.protocol === 'https:' ? headerSourceKey(x.href) : null; } catch { return null; } };
+function knownOf(list) {
+  const known = new Map();
+  for (const x of [...BOOTSTRAP_HINTS, ...(list || [])]) {
+    const url = String((typeof x === 'string' ? x : x && x.endpoint) || '').replace(/^wss:/i, 'https:'), k = knownKey(url);
+    if (k && !known.has(k)) known.set(k, url);
+  }
+  return known;
+}
+let known = knownOf([]), localPage = false;
+function setKnownSources(list, { local = false } = {}) {
+  known = knownOf(list);
+  localPage = !!local;
+  return known.size;
+}
+const isKnownSource = (u) => known.has(knownKey(u));
+const builtInKeys = new Set(BOOTSTRAP_HINTS.map((h) => knownKey(h.endpoint)).filter(Boolean));
+const isBuiltIn = (u) => builtInKeys.has(knownKey(u));
+function builtInUnasked(urls, asked) {
+  if (localPage || ((urls || []).length && urls.every((u) => knownKey(u) === null))) return [];
+  return [...known].filter(([k]) => builtInKeys.has(k) && !asked.has(k)).map(([, u]) => u);
+}
+function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random, prefer = preferredSources, withKnown = true } = {}) {
   const bySource = new Map();
-  for (const u of urls || []) { const k = headerSourceKey(u); if (k && !bySource.has(k)) bySource.set(k, u); }
+  for (const u of urls || []) { const k = headerSourceKey(u); if (k && !bySource.has(k)) bySource.set(k, withKnown && isBuiltIn(u) ? known.get(k) || u : u); }
   const all = [...bySource.values()];
   for (let i = all.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [all[i], all[j]] = [all[j], all[i]]; }
   const host = (u) => { try { return new URL(String(u).replace(/^wss?:/i, 'https:')).hostname.toLowerCase(); } catch { return ''; } };
@@ -12893,7 +13040,19 @@ function headerSources(urls, { n = HEADER_SOURCES_ASKED, random = Math.random, p
   const rank = (u) => (prefer.has(originKey(u)) ? 0 : privateish(u) ? 3 : quick(u) ? 2 : 1);
   const usable = all.filter((u) => rank(u) < 2);
   const ordered = usable.length >= 2 ? [0, 1].flatMap((r) => usable.filter((u) => rank(u) === r)) : [0, 1, 2, 3].flatMap((r) => all.filter((u) => rank(u) === r));
-  return ordered.slice(0, Math.max(2, n));
+  const picked = ordered.slice(0, Math.max(2, n));
+  if (!withKnown || localPage || (all.length && all.every((u) => knownKey(u) === null))) return picked;
+  const has = new Set(picked.map(headerSourceKey));
+  const more = [...known].filter(([k]) => builtInKeys.has(k) && !has.has(k)).map(([, u]) => [random(), u]).sort((x, y) => x[0] - y[0]).map(([, u]) => u);
+  const lastOf = (is) => { for (let i = picked.length - 1; i >= 0; i--) if (is(picked[i])) return i; return -1; };
+  for (let have = picked.filter(isBuiltIn).length; have < KNOWN_SOURCES_ASKED && more.length; have++) {
+    if (picked.length < n) { picked.push(more.shift()); continue; }
+    let i = lastOf((u) => !isKnownSource(u));
+    if (i < 0) i = lastOf((u) => !isBuiltIn(u));
+    if (i < 0) break;
+    picked[i] = more.shift();
+  }
+  return picked;
 }
 
 // ---- arena-protocol/src/ancestor-endpoint.js
@@ -13853,17 +14012,25 @@ function servedPublicationHolds({ contract, roundId: rid, publication, headers, 
   return { ok: true, height, beaconHeight: named.height };
 }
 
-function committedSigned(tx) {
+function committedSigned(tx, { ancestor = false } = {}) {
   const committed = committedIds(commitmentsOf(tx));
   for (const item of witnessRunsOf(tx)) {
     try {
       const { body, signature } = splitSignedAdvert(item);
-      const advert = decodeAdvert(body);
-      const id = advertId(advert);
+      const advert = ancestor ? decodeAncestorAdvert(body) : decodeAdvert(body);
+      const id = ancestor ? ancestorAdvertId(body) : advertId(advert);
       if (committed(id)) return { advert, signature, id };
     } catch { /* not a signed body */ }
   }
   return null;
+}
+
+const bodyIsSigned = (c, verify) => { try { return !!c && c.signature instanceof Uint8Array && verify(c.signature, c.id, c.advert.nodePubkey) === true; } catch { return false; } };
+function evidenceIsSigned(item, verify) {
+  try {
+    const b = proofOf(item), r = proofOf(item.reaffirm);
+    return bodyIsSigned(committedSigned(parseTransaction(b.transaction), { ancestor: !!(r && r.transaction) }), verify);
+  } catch { return false; }
 }
 
 function entryFromEvidence(item, opts) {
@@ -13880,7 +14047,7 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
   if (height === null) return { ok: false, why: `bond ${toHex([...tx.txid].reverse()).slice(0, 16)} is not in any block of the agreed headers` };
   const sig = (s, m, k) => { try { return verify(s, m, k) === true; } catch { return false; } };
 
-  let advert, id, ancestor = false, vout, bondSats, ownSignature = null;
+  let advert, id, ancestor = false, vout, bondSats, ownSigned = false;
   const r = proofOf(item.reaffirm);
   if (r && r.transaction) {
     const named = [height, (() => { try { return provenAt(headers, firstHeight, parseTransaction(r.transaction).txid, r); } catch { return null; } })(),
@@ -13898,11 +14065,12 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
     let body = null;
     for (const w of witnessRunsOf(tx)) { try { body = decodeAncestorAdvert(splitSignedAdvert(w).body); if (body.nodePubkey && sameCC(body.nodePubkey, carried.nodePubkey)) break; body = null; } catch { body = null; } }
     if (!body) return { ok: false, why: 'the carried bond\'s ancestor body does not read' };
+    ownSigned = bodyIsSigned(committedSigned(tx, { ancestor: true }), verify);
     advert = body; id = new Uint8Array(32).fill(1);         // the ancestor's id is not a leaf field; it only marks "resolved"
   } else {
     const c = committedSigned(tx);
     if (!c) return { ok: false, why: 'the bond carries no advertisement its output commits to' };
-    advert = c.advert; id = c.id; vout = advert.bondVout; ownSignature = c.signature;
+    advert = c.advert; id = c.id; vout = advert.bondVout; ownSigned = bodyIsSigned(c, verify);
   }
   const seen = recognizeBond(tx, vout, advert, { network, bond, ...(ancestor ? { ancestor: true } : {}) });
   if (!seen.ok) return { ok: false, why: seen.why };
@@ -13934,7 +14102,7 @@ function readEntryFromEvidence(item, { contract, headers, firstHeight, bond, ver
   let entry = { txid: tx.txid, vout, pubkey: advert.nodePubkey, bondSats, height, roles: advert.roles, hostedGames: advert.hostedGames, advert, advertId: id,
     ...(ancestor ? { ancestor: true } : {}) };
   entry.own = { height, ts: typeof advert.timestamp === 'bigint' ? advert.timestamp : null, advert, advertId: id, roles: advert.roles, hostedGames: advert.hostedGames,
-    signed: !ancestor && ownSignature instanceof Uint8Array && sig(ownSignature, id, advert.nodePubkey) };
+    signed: ownSigned };
 
   const u = proofOf(item.update);
   if (u && u.transaction) {
@@ -14049,7 +14217,7 @@ function newestBodyDecides(entries, contract) {
     if (body.advert && body.advert.serving === false) { out.push({ i: -1, why: 'the advertisement that decides that output says serving = false' }); continue; }
     if (!versions.includes(contract.protocolVersion)) { out.push({ i: -1, why: 'the advertisement that decides that output does not speak this round\'s version' }); continue; }
     const { own: _o, upd: _u, ...clean } = e; void _o; void _u;
-    kept.push(clean);
+    kept.push({ ...clean, nodeSigned: !!(raw.own && raw.own.signed) });
   }
   return { kept, out };
 }
@@ -14470,6 +14638,66 @@ async function explorerAgrees({ base, points, fetcher = fetch, timeoutMs = 8000 
   return { ok: true, checked, why: `the explorer names the same block at ${checked} height${checked === 1 ? '' : 's'}` };
 }
 
+// ---- arena-client/src/balance-view.js
+
+
+function federationHealth(st) {
+  const status = st && st.status;
+  const succ = st && st.successorId ? `federation ${String(st.successorId).slice(0, 8)}…` : 'a healthy federation';
+  if (status === 'OPEN') return { level: 'ok', label: 'Healthy', note: '' };
+  if (status === 'DRAINING') return { level: 'warn', label: 'Draining', note: `A guardian left. Your funds move to ${succ} by themselves.` };
+  if (status === 'CRITICAL') return { level: 'warn', label: 'Critical', note: `One more guardian lost halts it. Your funds move to ${succ} by themselves.` };
+  if (status === 'HALTED') return { level: 'bad', label: 'Offline (halted)', note: 'Every note is frozen until its guardians return or it is liquidated.' };
+  if (status === 'CLOSED') return { level: 'idle', label: 'Closed', note: `Its successor holds everything: ${succ}.` };
+  if (status === 'unverified') return { level: 'idle', label: 'Unverified', note: st.why ? String(st.why).slice(0, 160) : 'Its signed record could not be checked now.' };
+  return { level: 'idle', label: 'Not checked yet', note: '' };
+}
+
+function humanDuration(seconds) {
+  const s = Math.max(0, Math.round(Number(seconds) || 0));
+  if (s < 90 * 60) return `${Math.max(1, Math.round(s / 60))} min`;
+  if (s < 48 * 3600) return `${Math.round(s / 3600)} h`;
+  return `${Math.round(s / 86400)} days`;
+}
+
+function medianBlockSeconds(blocks) {
+  const t = (Array.isArray(blocks) ? blocks : []).map((b) => Number(b && b.timestamp)).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => b - a);
+  const gaps = [];
+  for (let i = 1; i < t.length; i++) gaps.push(t[i - 1] - t[i]);
+  if (!gaps.length) return 600;
+  gaps.sort((a, b) => a - b);
+  const m = gaps.length % 2 ? gaps[(gaps.length - 1) / 2] : (gaps[gaps.length / 2 - 1] + gaps[gaps.length / 2]) / 2;
+  return Math.min(7200, Math.max(30, m));
+}
+
+function reimbursementOf({ status, tip, network = 'mainnet', secondsPerBlock = 600 }) {
+  if (!status || status.status !== 'HALTED') return { ok: false, why: 'only a halted federation is paid back' };
+  const haltHeight = Number(status.height);
+  if (!Number.isInteger(haltHeight) || tip === null || tip === undefined || tip === '' || !Number.isInteger(Number(tip))) return { ok: false, why: 'the halt height or the tip is not known yet' };
+  const c = clocksFor(network);
+  const s = liquidationSchedule({ haltHeight, clocks: c.ok ? c.clocks : MAINNET_CLOCKS });
+  if (!s.ok) return { ok: false, why: s.why };
+  const paysAt = Number(s.claimWindowOpens), closes = Number(s.claimWindowCloses);
+  const blocks = Math.max(0, paysAt - Number(tip));
+  const seconds = blocks * secondsPerBlock;
+  const until = `Claims stay open until block ${closes.toLocaleString('en-US')}.`;
+  if (Number(tip) > closes) return { ok: true, paysAt, closes, blocks: 0, seconds: 0, closed: true, line: `The claim window closed at block ${closes.toLocaleString('en-US')}.` };
+  return { ok: true, paysAt, closes, blocks, seconds,
+    line: blocks === 0 ? `Paid back now, when your notes are claimed. ${until}`
+      : `Paid back from block ${paysAt.toLocaleString('en-US')}, in about ${blocks.toLocaleString('en-US')} blocks (~${humanDuration(seconds)}). ${until}` };
+}
+
+function capacityOf(st) {
+  const reserve = Number(st && st.reserveSats || 0), cap = Number(st && st.exposureCapSats || 0);
+  return { reserve, cap, headroom: Math.max(0, cap - reserve), load: typeof (st && st.load) === 'number' ? st.load : null };
+}
+
+function explorerBaseFor(network, said = null) {
+  if (said === 'off') return null;
+  if (said && /^https:\/\//.test(said)) return said.replace(/\/+$/, '');
+  return network === 'testnet4' ? 'https://mempool.space/testnet4/api' : network === 'mainnet' ? 'https://mempool.space/api' : null;
+}
+
 // ---- arena-client/src/bond.js
 
 
@@ -14785,13 +15013,27 @@ function chainAnchorFor(networkId) {
   if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
   return BITCOIN_MAINNET_GENESIS;
 }
+async function readAgreedChain(providers, options, { pageRead, moreHeaders }) {
+  if (!pageRead) return agreedChain(providers, options);
+  const builtInSaid = new Map();
+  const first = await agreedChain(providers, { ...options, builtInSaid });
+  if (first.ok && !first.short) return first;
+  if (Array.isArray(options.anchor) && options.anchor.length > 1) return first;   // a regtest round's two anchors: no node of ours holds them
+  const more = moreHeaders ? moreHeaders(providers.map((p) => p.tag)) : [];
+  if (!more.length) return first;
+  const said = [...builtInSaid].map(([tag, chain]) => (chain ? answeredProvider(chain, { tag }) : providers.find((p) => p.tag === tag)));
+  const again = await agreedChain([...said, ...more, ...providers.filter((p) => !isBuiltIn(p.tag))], { ...options, builtInSaid, builtInLeft: 1 });
+  if (again.ok && (!first.ok || again.headers.length > first.headers.length)) return again;
+  return first.ok ? first : { ...first, why: `${first.why}; the other ${more.length} built-in nodes: ${again.why}` };
+}
+
 function chainAnchorsFor(networkId) {
   const one = chainAnchorFor(networkId);
   return networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_REGTEST) ? [one, REGTEST_GENESIS] : [one];
 }
 
 async function discover({
-  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
+  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk, pageRead, moreHeaders,
 }) {
   for (const [what, list] of [['header', headers], ['bond', bonds]]) {
     const said = new Map();
@@ -14834,11 +15076,11 @@ async function discover({
   const netKey = agreedChainKey(networkId);
   let reusedChain = !!chain;
   if (!chain) {
-    chain = await agreedChain(headers, {
+    chain = await readAgreedChain(headers, {
       anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
       keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
-    });
+    }, { pageRead, moreHeaders });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
     keepAgreedChain(netKey, chain);
   }
@@ -14857,11 +15099,11 @@ async function discover({
   if (!bond.ok && reusedChain) {
     const bondWhy = bond.why, bondRefused = bond.refused;
     reusedChain = false;
-    const fresh = await agreedChain(headers, {
+    const fresh = await readAgreedChain(headers, {
       anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
       keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
-    });
+    }, { pageRead, moreHeaders });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
     chain = fresh;
     keepAgreedChain(netKey, chain);
@@ -14989,20 +15231,23 @@ const askedHosts = (base) => {
   return out;
 };
 
-async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
+const provenKeyAt = async (base, opts) => (await proofAt(base, opts)).key;
+
+const SILENT = Object.freeze({ key: null, answered: false }), NO_PROOF = Object.freeze({ key: null, answered: true });
+async function proofAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
   base = seatUrlTrimmed(base);
   const keptAs = `${bound ? 'bound' : 'any'} ${base}`;   // a key proven unbound never stands for a bound ask
   const kept = PROVEN_KEYS.get(keptAs);
-  if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
-  if (typeof verify !== 'function') return null;
+  if (kept && now - kept.at < PROOF_KEEP_MS) return { key: kept.key, answered: true };
+  if (typeof verify !== 'function') return NO_PROOF;
   const ahead = PROOFS_ASKING.get(keptAs), own = () => askProof(base, { fetcher, verify, ms, now, bound, keptAs });
   if (!ahead) return own();
   return new Promise((done) => {
-    let mine = null, open = 1, timer = null, late = null;
-    const end = (k) => { clearTimeout(timer); clearTimeout(late); done(k); };
-    const came = (k) => { open -= 1; if (k) end(k); else if (!mine) ask(); else if (!open) end(null); };
-    const ask = () => { if (mine) return; clearTimeout(timer); open += 1; mine = own(); mine.then(came); };
-    timer = setTimeout(ask, PROOF_JOIN_MS); late = setTimeout(() => end(null), ms);
+    let mine = null, open = 1, timer = null, late = null, heard = SILENT;
+    const end = (p) => { clearTimeout(timer); clearTimeout(late); done(p); };
+    const came = (p) => { open -= 1; if (p.key) end(p); else if (!mine) ask(); else if (!open) end(heard); };
+    const ask = () => { if (mine) return; clearTimeout(timer); open += 1; mine = own(); mine.then((p) => { heard = p; came(p); }); };
+    timer = setTimeout(ask, PROOF_JOIN_MS); late = setTimeout(() => end(heard), ms);
     ahead.then(came);
   });
 }
@@ -15036,22 +15281,24 @@ function seatsClockOff({ hosters, verify, fetcher = fetch, ms = 4000, now = Date
   });
 }
 async function askProof(base, { fetcher, verify, ms, now, bound, keptAs }) {
+  let said = SILENT;
   try {
     const nonce = proofNonce();
     const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
-    if (!r || !r.ok) return null;
+    if (!r || !r.ok) return r && r.status === 404 ? NO_PROOF : SILENT;
     const j = JSON.parse(await r.text());
+    said = NO_PROOF;
     const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
-    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
+    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return NO_PROOF;
     if (bound) {
       const at = typeof j.at === 'string' ? identityHostKey(j.at) : '';
-      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return null;
-      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return null;
-    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return null;
+      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return NO_PROOF;
+      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return NO_PROOF;
+    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return NO_PROOF;
     if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
     PROVEN_KEYS.set(keptAs, { key, at: now });
-    return key;
-  } catch { return null; }
+    return { key, answered: true };
+  } catch { return said; }
 }
 
 const seatUrlKey = (u) => {
@@ -15092,12 +15339,13 @@ async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 
   for (const u of sources) { const h = hostOf(u); if (!byHost.has(h)) byHost.set(h, []); byHost.get(h).push(u); }
   const asking = want.size > 0 && typeof verify === 'function' && (ask || [...byHost.values()].some((us) => us.length > 1));
   const seats = [];
+  const mute = new Set();
   if (!asking) {
     for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
   } else {
-    const proven = await Promise.all(sources.map(async (u) => { const k = await provenKeyAt(u, { fetcher, verify, ms, bound }); if (k && onProven && want.has(k)) onProven(u, k); return k; }));
+    const proven = await Promise.all(sources.map(async (u) => { const p = await proofAt(u, { fetcher, verify, ms, bound }); if (p.key && onProven && want.has(p.key)) onProven(u, p.key); return p; }));
     const byKey = new Map();
-    sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
+    sources.forEach((u, i) => { const k = proven[i].key; if (!proven[i].answered) mute.add(u); if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
     const advertOf = advertLookup(advertised);
     const keyed = new Set();
     for (const [k, us] of byKey) {
@@ -15113,8 +15361,9 @@ async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch, ms = 
   }
   const first = (s) => Math.min(...s.urls.map((u) => order.get(u)));
   return seats.map((s) => ({ ...s, urls: [...s.urls].sort((x, y) => order.get(x) - order.get(y)) }))
-    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key }));
+    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key, silent: urls.filter((u) => mute.has(u)).length }));
 }
+const seatsPossible = (seats) => seats.reduce((n, s) => n + (s.silent ? s.silent + (s.silent < s.urls.length ? 1 : 0) : 1), 0);
 
 function seatVoice(answers, keyOf) {
   let first = null, k0 = null;
@@ -15169,6 +15418,7 @@ const STANDING_KEPT = new Map();  // network id -> { below, keys }: the keys rea
 const CENSUS_KEY_SEATS_ASKED = 3;
 const COMPARE_GRACE_MS = 400;
 const RECOMMITTEE_MS = 1500;
+const EARLY_GOOD_MS = 1500;
 const SEATING_ASK_MS = 6000;
 function seatingReplaces(a, b, drawn) {
   const hx = (k) => (typeof k === 'string' ? k.toLowerCase() : toHex(k));
@@ -15275,7 +15525,6 @@ async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetch, veri
   }
   return taken;
 }
-const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
 
 const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
 
@@ -15314,18 +15563,37 @@ const HEADER_TURNS = 4;
 const chainReads = new Map();     // network:explorer -> the chain read under way
 async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
   const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
-  const picked = headerSources(nodes);
-  const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+  const withKnown = !(Array.isArray(anchor) && anchor.length > 1);   // a regtest round's two anchors: no hint of ours holds them (kanban #7064)
+  const picked = headerSources(nodes, { withKnown });
+  const builtInSaid = new Map();
+  const sourceOf = (u) => headerSourceKey(u) || String(u);
+  const called = new Set(), left = () => (withKnown ? builtInUnasked(nodes, called).length : 0);
+  const provider = (u) => {
+    const tag = sourceOf(u), p = httpProvider(baseOf(u) + '/headers', { tag, fetcher });
+    return Object.assign((...a) => { called.add(tag); return p(...a); }, p);
+  };
+  const providers = picked.map(provider);
   const keep = anchorAt ? undefined : agreedChainKey(contract.networkId);
-  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor, keep });
+  const turnOf = (some, builtInLeft) => {
+    const inSome = new Set(some.map(sourceOf));
+    const before = [...builtInSaid].filter(([tag]) => !inSome.has(tag)).map(([tag, headers]) => (headers ? answeredProvider(headers, { tag }) : provider(tag)));
+    const more = [...before, ...some.map(provider)];
+    return agreedChain(more, { least: Math.min(least, more.length), anchor, keep, builtInSaid, builtInLeft });
+  };
+  const askedKeys = new Set(picked.map(sourceOf)), unasked = withKnown ? builtInUnasked(nodes, askedKeys) : [];
+  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor, keep, builtInSaid, builtInLeft: unasked.length });
+  if (unasked.length && (!chain.ok || chain.short)) {
+    const again = await turnOf([...unasked, ...picked.filter((u) => !isBuiltIn(u))], 0);
+    if (again.ok ? !chain.ok || again.headers.length > chain.headers.length : false) chain = again;
+    else if (!chain.ok) chain = { ...chain, why: `${chain.why}; the other ${unasked.length} built-in nodes: ${again.why}` };
+    for (const u of unasked) askedKeys.add(sourceOf(u));
+  }
   if (!chain.ok) {
-    const askedKeys = new Set(picked.map(originOf));
-    const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
+    const rest = headerSources(nodes, { n: 64, withKnown }).filter((u) => !askedKeys.has(sourceOf(u)));
     const turn = Math.max(2, picked.length || 4);
     for (let i = 0, k = 0; !chain.ok && i < rest.length && k < HEADER_TURNS; i += turn, k++) {
       const some = rest.slice(i, i + turn);
-      const more = some.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor, keep });
+      const again = await turnOf(some, left());
       chain = again.ok ? again : { ...chain, why: `${chain.why}; seats ${i + 1}-${i + some.length} of the other ${rest.length}: ${again.why}` };
     }
   }
@@ -15349,17 +15617,17 @@ async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, 
 }
 
 const CENSUS_PROVIDERS_TO_LOCK = 2;
-async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK, have = [], stored = true, hedgeMs = CENSUS_HEDGE_MS, random = Math.random }) {
+async function evidenceFor(roundIdHex, contract, nodes, { fetcher, skip = new Set(), providers = CENSUS_PROVIDERS_TO_LOCK, have = [], stored = true, hedgeMs = CENSUS_HEDGE_MS, random = Math.random, verify = null }) {
   const key = toHex(contract.censusRoot);
   if (keptCensus.has(key) && !skip.size) return { ok: true, entries: keptCensus.get(key), from: 'kept' };
   if (!skip.size && providers === CENSUS_PROVIDERS_TO_LOCK) {
     const going = censusReads.get(key);
     if (going) { const got = await going.catch(() => null); if (got && got.ok) return got; }
-    const read = (async () => (stored && await storedCensus(key)) || readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, hedgeMs, random }))();
+    const read = (async () => (stored && await storedCensus(key)) || readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, hedgeMs, random, verify }))();
     censusReads.set(key, read);
     try { return await read; } finally { if (censusReads.get(key) === read) censusReads.delete(key); }
   }
-  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have, hedgeMs, random });
+  return readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have, hedgeMs, random, verify });
 }
 const CENSUS_HEDGE_MS = 800;
 const CENSUS_STORED_MAX = 4;
@@ -15384,7 +15652,7 @@ function storeCensus(key, entries, tooOld) {
 }
 const dropStoredCensus = (key) => { const st = pageStore(); if (st) censusWrites = censusWrites.then(() => st.set(STORED_CENSUS(key), null)).catch(() => {}); };
 const censusReads = new Map();    // census root -> the read under way
-async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have = [], hedgeMs, random }) {
+async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, providers, key, have = [], hedgeMs, random, verify }) {
   const refused = [], got = [...have], roots = new Set(have.map((h) => String(baseOf(h.from)).toLowerCase()));
   const ask = async (u, signal, heard) => {
     const root = String(baseOf(u)).toLowerCase();
@@ -15398,7 +15666,7 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
       const tooOld = (Array.isArray(j.tooOld) ? j.tooOld : []).slice(0, 64).filter((x) => x && /^[0-9a-f]{64}$/.test(String(x.node))
         && (x.speaks === undefined || (Array.isArray(x.speaks) && x.speaks.length <= 64 && x.speaks.every((v) => Number.isSafeInteger(v) && v >= 0 && v < 65536))))
         .map((x) => ({ node: String(x.node), speaks: Array.isArray(x.speaks) ? x.speaks.slice() : [] }));
-      roots.add(root); got.push({ from: u, entries: peerRows(j.entries), tooOld });
+      roots.add(root); got.push({ from: u, entries: peerRows(j.entries), tooOld });   // kanban #6629: an entry that is no object is none
     } catch (e) { refused.push(`${u}: ${e.message}`); }
   };
   let queue = []; const seen = new Set(roots);
@@ -15407,7 +15675,7 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
     if (skip.has(u) || seen.has(root)) continue;
     seen.add(root); queue.push(u);
   }
-  { const first = headerSources(queue, { n: queue.length, random }); queue = [...first, ...queue.filter((u) => !first.includes(u))]; }
+  { const first = headerSources(queue, { n: queue.length, random, withKnown: false }); queue = [...first, ...queue.filter((u) => !first.includes(u))]; }
   await new Promise((resolve) => {
     const flights = new Set();   // the reads under way: { stop, timer, counted - whether it is still expected to hand its list in time }
     let silence = hedgeMs, over = false;
@@ -15439,7 +15707,7 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
   }
   if (got.length < providers) return { ok: false, lookOnly: true, from: got[0].from, entries: got[0].entries, refused,
     why: `only ${got.length} provider handed over the census - a bond list one provider serves alone is enough to look, not to lock (${refused.join('; ') || 'no other answered'})` };
-  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries)), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), answers: got, refused };
+  return { ok: true, entries: unionOfEntries(got.map((g) => g.entries), verify), from: got.map((g) => g.from).join(' + '), fromNodes: got.map((g) => g.from), lists: got.map((g) => g.entries), answers: got, refused };
 }
 const txidKeyOf = (t) => {
   if (t === undefined || t === null) return '';
@@ -15447,16 +15715,41 @@ const txidKeyOf = (t) => {
   catch { return `raw:${typeof t === 'string' ? t.toLowerCase() : JSON.stringify(t)}`; }
 };
 const reaffirmKeyOf = (r) => { if (!r || typeof r !== 'object') return ''; const k = txidKeyOf(r.transaction); return k.startsWith('raw:') ? '' : k; };
+const WITNESS_TURN = 32, WITNESS_MS = 8000;   // as long as explorerAgrees waits
+const witnessKept = new Map();    // txid -> the transaction as the explorer has it
+async function witnessesFrom(base, doubted, { fetcher }) {
+  const shown = new Map();
+  for (let i = 0; i < doubted.length; i += WITNESS_TURN) {
+    const before = shown.size;
+    await Promise.all(doubted.slice(i, i + WITNESS_TURN).map(async (key) => {
+      try {
+        if (!witnessKept.has(key)) {
+          const r = await fetcher(`${base}/tx/${toHex(fromHex(key).reverse())}/hex`, { signal: AbortSignal.timeout(WITNESS_MS) });
+          if (!r.ok) throw new Error(`answered ${r.status}`);
+          const said = new TextDecoder().decode(await bytesUpTo(r, 1 << 20)).trim().toLowerCase();
+          if (txidKeyOf(said) !== key) throw new Error('handed another transaction');
+          witnessKept.set(key, said);
+          if (witnessKept.size > 1024) witnessKept.delete(witnessKept.keys().next().value);
+        }
+        shown.set(key, witnessKept.get(key));
+      } catch (err) { console.warn(`[arena] the explorer did not show bond ${key.slice(0, 16)}: ${err.message}`); }
+    }));
+    if (shown.size === before) break;
+  }
+  return shown;
+}
 const bondKeyOf = (e) => (e && e.transaction !== undefined
   ? `t:${txidKeyOf(e.transaction)}:${reaffirmKeyOf(e.reaffirm)}`
   : e && e.txid !== undefined && e.vout !== undefined
     ? `o:${Array.isArray(e.txid) || e.txid instanceof Uint8Array ? toHex(Uint8Array.from(e.txid)) : String(e.txid)}:${e.vout}`
     : `j:${JSON.stringify(e)}`);
-function unionOfEntries(lists) {
+function unionOfEntries(lists, verify = null) {
   const byBond = new Map();
   for (const list of lists) for (const e of list || []) {
     const k = bondKeyOf(e);
+    const had = byBond.get(k);
     if (!byBond.has(k)) byBond.set(k, e);
+    else if (verify && had && e && had.transaction !== e.transaction && !evidenceIsSigned(had, verify) && evidenceIsSigned(e, verify)) byBond.set(k, e);
   }
   return [...byBond.values()];
 }
@@ -15466,7 +15759,7 @@ async function standingKeysFor({ contract, nodes, chain, bond, verify, genesis =
   const seen = new Map();          // transaction hex -> [{ item, from }], one per seat
   let doorFirst = null;
   const refused = [];
-  await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED }).map(async (u) => {
+  await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED, withKnown: false }).map(async (u) => {
     try {
       const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census-key/records`);
       if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
@@ -15625,7 +15918,7 @@ function joinVersionRefusal(contract, entries) {
 }
 
 async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
-  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
+  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null, early = false } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
   if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
     return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
@@ -15657,22 +15950,20 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
       return [role, { keys: keys.sort() }];
     } catch (e) { return [role, { agrees: null, why: e.message }]; }
   })));
-  const askSeats = () => {
+  const askSeats = (again = false) => {
     const heard = nodes.map(() => null);
     const committee = compare ? { heard, enough: majorityThenGrace(nodes.map(async (u, i) => { heard[i] = await readCommittee(u); }), COMPARE_GRACE_MS) } : null;
     const reseat = anchor && roles.includes('settlement') ? { answers: null } : null;
-    if (reseat) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract }).then((a) => { reseat.answers = a; }, () => {});
-    return { seating: Object.fromEntries(roles.map((role) => [role, readSeating(role)])), committee, reseat,
-      absent: dropsAbsent(contract) && !keptAbsence.has(toHex(contract.censusRoot)) ? readAbsent(contract, nodes, fetcher) : null };
+    if (reseat) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract, again }).then((a) => { reseat.answers = a; }, () => {});
+    return { seating: Object.fromEntries(roles.map((role) => [role, readSeating(role)])), committee, reseat };
   };
   const checked = onceEach(curve);
   const bondTerms = { arbitrationKeys: g.arbitrationKeys, arbitrationK: g.arbitrationK, bondMaturity: g.bondMaturity, tweakPoint: checked.tweakPoint, combine: curve.bondCombine };
-  const chainP = chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceP = evidenceFor(roundIdHex, contract, nodes, { fetcher });   // the headers are asked first, as before
+  const chainP = chainFor(contract, nodes, { fetcher, least, nowMs, anchorAt, explorer }), evidenceP = evidenceFor(roundIdHex, contract, nodes, { fetcher, verify: curve.verify });   // the headers are asked first, as before
   const drawP = Promise.all([chainP, evidenceP]);
   let drawn = false; drawP.then(() => { drawn = true; }, () => { drawn = true; });
-  for (let i = 0; i < 16 && !drawn; i++) await null;
-  let asked = drawn ? null : askSeats();
-  const early = !!asked;
+  for (let i = 0; early && i < 16 && !drawn; i++) await null;
+  const earlyAt = Date.now(); let asked = early && !drawn ? askSeats() : null;
   evidenceP.then(async (e) => {
     if (keptChecked.has(toHex(contract.censusRoot))) return;
     for (const item of ((e && e.entries) || []).slice(0, 4096)) { if (drawn) return; evidenceAhead(item, { contract, bond: bondTerms, verify: checked.verify }); await new Promise((r) => setTimeout(r, 0)); }
@@ -15716,7 +16007,7 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     got = tryEntries(evidence.entries, skip.size ? null : keptChecked.get(toHex(contract.censusRoot)) || null);
     if (!got.ok && evidence.from === 'stored' && refusedWhy.test(String(got.why))) {
       dropStoredCensus(toHex(contract.censusRoot));
-      evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, stored: false });
+      evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, stored: false, verify: curve.verify });
       continue;
     }
     if (got.ok || evidence.from === 'kept' || !refusedWhy.test(String(got.why))) break;
@@ -15729,9 +16020,26 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
       if (bad.length && bad.length < providers.length) faulty = bad;
     }
     for (const n of faulty) skip.add(n);
-    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, have: (evidence.answers || []).filter((x) => !skip.has(x.from)) });
+    evidence = await evidenceFor(roundIdHex, contract, nodes, { fetcher, skip, verify: curve.verify, have: (evidence.answers || []).filter((x) => !skip.has(x.from)) });
   }
   if (!got.ok) return { ...got, censusRefused };
+  if (evidence.from !== 'kept' && drawsSignedOnly(contract)) {
+    const [first, ...others] = evidence.lists || [], written = (e) => String(e && e.transaction).toLowerCase(), same = new Set((first || []).map(written));
+    const unsigned = got.checkedCensus.entries.filter((e) => e.nodeSigned === false).sort((a, b) => (b.bondSats > a.bondSats ? 1 : b.bondSats < a.bondSats ? -1 : 0)).map((e) => toHex(e.txid));
+    const doubted = [...new Set([...unsigned, ...others.flat().filter((e) => e && !same.has(written(e))).map((e) => txidKeyOf(e.transaction))])];
+    let named = null; try { named = globalThis.ARENA_BROWSER_STORE().getItem('arena.explorer'); } catch { /* the default */ }
+    const base = explorer || explorerBaseFor(network, named);
+    if (doubted.length && base) {
+      const shown = await witnessesFrom(base, doubted, { fetcher });
+      const entries = evidence.entries.map((e) => { const t = shown.get(txidKeyOf(e.transaction)); return t ? { ...e, transaction: t } : e; });
+      const again = tryEntries(entries, null);
+      if (again.ok) {
+        const was = new Set(unsigned), hidden = again.checkedCensus.entries.filter((e) => e.nodeSigned !== false && was.has(toHex(e.txid))).length;
+        if (hidden && shown.size < doubted.length) { dropStoredCensus(toHex(contract.censusRoot)); return { ok: false, censusRefused, why: `the seats asked hid the signature of ${hidden} bond(s), and the explorer did not show every bond in doubt: no committee is derived from their list` }; }
+        got = again; evidence = { ...evidence, entries };
+      }
+    }
+  }
   { const why = joinVersionRefusal(contract, got.checkedCensus && got.checkedCensus.entries);
     if (why) return { ok: false, why, censusRefused }; }
   keptCensus.set(toHex(contract.censusRoot), evidence.entries);
@@ -15741,13 +16049,14 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     floor: (() => { try { return bondMinDefaultSats(networkOf(contract.networkId) || 'mainnet'); } catch { return null; } })() } : got.checkedCensus);   // kanban #4252
   if (got.checkedCensus && got.checkedCensus.entries) censusNetwork.set(got.checkedCensus.entries, toHex(contract.networkId));
   try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
-  if (!asked) asked = askSeats();
+  const before = !!asked && Date.now() - earlyAt <= EARLY_GOOD_MS;   // what was asked early is still good
+  if (!before) asked = askSeats(!!asked);
   const checkAbsence = async () => {
     const rootHex = toHex(contract.censusRoot);
     let absence = keptAbsence.get(rootHex);
     if (!absence) {
       absence = await keptAbsenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
-        bond: bondRead, verify: curve.verify, ...(asked.absent ? { asked: asked.absent } : {}) });
+        bond: bondRead, verify: curve.verify });
       for (const x of absence.refused || []) censusRefused.push(x);
     }
     return absence;
@@ -15833,10 +16142,10 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
     if (s.found && SEATING_ROLES_KEPT.includes(role)) seatedRoots.add(toHex(contract.censusRoot));
     if (s.found) got.committees[role] = s.found.seated;
   };
-  if (early && asked.reseat && !(asked.reseat.answers || []).some((a) => a && a.reseats.length)) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract, again: true }).catch(() => {});
+  if (before && asked.reseat && !(asked.reseat.answers || []).some((a) => a && a.reseats.length)) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract, again: true }).catch(() => {});
   const seatingP = Promise.all(roles.map(async (role) => {
     let s = await askSeating(role, false, asked.seating[role]);
-    if (early && !s.found) s = await askSeating(role);
+    if (before && !s.found) s = await askSeating(role);
     return !s.found && !s.answered ? askSeating(role) : s;
   }));
   seatingP.catch(() => {});
@@ -15878,7 +16187,7 @@ async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = f
       const heard = asked.committee.heard[i], said = heard && judged(heard);
       seats.push(said ? { node: u, ...verdict(said), roles: said } : { node: u, agrees: null, why: `no committee answer within ${COMPARE_GRACE_MS} ms of the other seats` });
     }
-    const few = early && seats.filter((s) => s.agrees === true).length * 2 <= nodes.length;
+    const few = before && seats.filter((s) => s.agrees === true).length * 2 <= Math.max(...roles.map((role) => (got.committees[role] || []).length));
     const unsure = seats.filter((s) => s.agrees === false || (few && s.agrees === null));
     if (unsure.length) {
       const news = unsure.map(() => null), reads = unsure.map(async (s, i) => { news[i] = await readCommittee(s.node); }); let late;
@@ -16914,7 +17223,12 @@ const SERVED_LONE_FINALS_MAX = 360;   // kept exported for older imports; no lon
 const SERVED_FAILED_MAX = 64;
 const SERVED_CHECKS_MAX = 1024;
 const SERVED_ANSWER_BYTES_MAX = 32 * 1024 * 1024;
-function mergeServedRounds(held, { own = true, bonded = null, drawn = null } = {}) {
+const contractThreshold = (bytes) => {
+  if (!(bytes instanceof Uint8Array)) return null;
+  try { const c = decodeRoundContract(bytes); const t = Math.min(receiptsNeeded(c.gameVerifySlots), receiptsNeeded(c.settlementSlots)); return Number.isInteger(t) ? t : null; }
+  catch { return null; }
+};
+function mergeServedRounds(held, { own = true, bonded = null, drawn = null, strict = false } = {}) {
   const hx = (b) => toHex(b);
   const rounds = new Map(), conflicts = new Set(), need = new Map();
   (held || []).forEach((seat, at) => {
@@ -16926,11 +17240,15 @@ function mergeServedRounds(held, { own = true, bonded = null, drawn = null } = {
       if (seen.has(k)) continue;                              // kanban #2239: one answer names a round once
       seen.add(k);
       if (bonded && !r.committee.every((k) => bonded.has(hx(k)))) continue;   // kanban #1896: only bonded nodes are a committee
-      if (typeof drawn === 'function' && !(own && at === 0)) {   // kanban #3147: the committee is the census draw, or the copy does not count
-        let set = null;
+      const mine = own && at === 0;
+      if (typeof drawn === 'function' && (!mine || strict)) {   // kanban #3147: the committee is the census draw, or the copy does not count
+        let set = null, min = null;
         try { set = drawn(r.roundId, r.contract instanceof Uint8Array ? r.contract : null); } catch { set = null; }
-        if (set && !(set instanceof Set) && set.keys instanceof Set) { if (Number.isInteger(set.threshold)) need.set(hx(r.roundId), Math.max(need.get(hx(r.roundId)) || 0, set.threshold)); set = set.keys; }
-        if (!(set instanceof Set) || !r.committee.every((k) => set.has(hx(k)))) continue;
+        if (set && !(set instanceof Set) && set.keys instanceof Set) { if (Number.isInteger(set.threshold)) min = set.threshold; set = set.keys; }
+        if (mine && !(set instanceof Set)) min = contractThreshold(r.contract);
+        const passes = set instanceof Set ? r.committee.every((k) => set.has(hx(k))) : mine && min !== null;
+        if (min !== null && (passes || !strict)) need.set(hx(r.roundId), Math.max(need.get(hx(r.roundId)) || 0, min));
+        if (!passes) continue;
       }
       const committee = [...new Set(r.committee.map(hx))].sort().join();
       if (!rounds.has(k)) rounds.set(k, { roundId: r.roundId, copies: new Map(), finals: new Map(), sources: new Map(), own: false });
@@ -17365,6 +17683,8 @@ const PURCHASE_SHARE_VERSION = 11;
 const PURCHASE_WINDOW_SLACK_MS = 3600000;
 const PURCHASE_RESERVES_LAYOUT = 12;
 const PURCHASE_DRAWN_LAYOUT = 37;
+const PURCHASE_SERIES_LAYOUT = 38;
+const PURCHASE_DRAWN_LAYOUT_ENDS = null;
 const TAG_ITEM_PURCHASE_IMAGE = 'ARENA/v1/ItemPurchaseImage';
 function purchaseImage(p) {
   if (!pIs32(p.playerPubkey) || !pIs32(p.gameDevPubkey)) throw new Error('a purchase\'s image names the buyer and the game\'s developer by 32 bytes each');
@@ -17389,8 +17709,9 @@ function encodePurchase(p) {
     if (!pIs32(p.gameId) || !pIs33(p.reserveKey)) throw new Error('a purchase on the reserves\' terms names its game version by 32 bytes and the reserve key by 33');
   } else if (!itemDevShareOk(share)) throw new Error(`a purchase's developers' share is one of ${ITEM_DEV_SHARES.join(', ')} %`);
   if (p.drawn && !reserves) throw new Error('a purchase marked drawn (layout 37) is on the reserves\' terms');
+  if (p.series && !p.drawn) throw new Error('a purchase of layout 38 (series) is a drawn one');
   const w = new Writer();
-  w.u8(TYPE_ITEM_PURCHASE); w.u16(reserves ? (p.drawn ? PURCHASE_DRAWN_LAYOUT : PURCHASE_RESERVES_LAYOUT) : share === ITEM_DEV_SHARE_DEFAULT ? ITEMS_VERSION : PURCHASE_SHARE_VERSION);
+  w.u8(TYPE_ITEM_PURCHASE); w.u16(reserves ? (p.series ? PURCHASE_SERIES_LAYOUT : p.drawn ? PURCHASE_DRAWN_LAYOUT : PURCHASE_RESERVES_LAYOUT) : share === ITEM_DEV_SHARE_DEFAULT ? ITEMS_VERSION : PURCHASE_SHARE_VERSION);
   w.bytes32(p.gameDevPubkey); w.str(p.gameName); w.str(p.itemId); w.u64(BigInt(p.priceSat));
   if (reserves) { w.u8(share); w.bytes32(p.gameId); w.bytes(p.reserveKey, 33); }
   else if (share !== ITEM_DEV_SHARE_DEFAULT) w.u8(share);
@@ -17405,8 +17726,9 @@ function decodePurchase(bytes) {
   const r = new Reader(bytes);
   if (r.u8() !== TYPE_ITEM_PURCHASE) throw new Error('not an item purchase');
   const version = r.u16();
-  if (version !== ITEMS_VERSION && version !== PURCHASE_SHARE_VERSION && version !== PURCHASE_RESERVES_LAYOUT && version !== PURCHASE_DRAWN_LAYOUT) throw new Error(`an item purchase of version ${version}`);
-  const drawn = version === PURCHASE_DRAWN_LAYOUT;
+  if (version !== ITEMS_VERSION && version !== PURCHASE_SHARE_VERSION && version !== PURCHASE_RESERVES_LAYOUT && version !== PURCHASE_DRAWN_LAYOUT && version !== PURCHASE_SERIES_LAYOUT) throw new Error(`an item purchase of version ${version}`);
+  const series = version === PURCHASE_SERIES_LAYOUT;
+  const drawn = series || version === PURCHASE_DRAWN_LAYOUT;
   const head = { gameDevPubkey: r.bytes32(), gameName: r.str(), itemId: r.str(), priceSat: r.u64() };
   const devsPct = version === ITEMS_VERSION ? ITEM_DEV_SHARE_DEFAULT : r.u8();
   if (version === PURCHASE_SHARE_VERSION && (devsPct === ITEM_DEV_SHARE_DEFAULT || !itemDevShareOk(devsPct)))
@@ -17417,7 +17739,7 @@ function decodePurchase(bytes) {
     terms.gameId = r.bytes32(); terms.reserveKey = r.bytes(33);
     if (!pIs33(terms.reserveKey)) throw new Error('a reserve key is a 33-byte compressed key');
   }
-  const p = { ...head, devsPct, ...terms, ...(drawn ? { drawn: true } : {}), playerPubkey: r.bytes32(), federationId: r.bytes32(),
+  const p = { ...head, devsPct, ...terms, ...(drawn ? { drawn: true } : {}), ...(series ? { series: true } : {}), playerPubkey: r.bytes32(), federationId: r.bytes32(),
     txid: r.bytes32(), servedFromMs: r.u64(), servedToMs: r.u64(), servedRoot: r.bytes32(),
     outputs: r.vec((rr) => ({ outIdx: rr.u32(), pk: rr.bytes(33), msat: rr.u64() })), boughtAtMs: r.u64() };
   r.end();
@@ -17425,6 +17747,16 @@ function decodePurchase(bytes) {
 }
 
 const purchaseId = (p) => taggedHash(TAG_ITEM_PURCHASE, encodePurchase(p));
+
+const TAG_ITEM_PURCHASE_CHECK = 'ARENA/v1/ItemPurchaseCheck';
+function purchaseCheckDigest(q) {
+  if (!pIs32(q.gameDevPubkey) || !pIs32(q.playerPubkey) || !pIs32(q.servedRoot)) throw new Error('a checked purchase names the game\'s developer, the buyer and the served root by 32 bytes each');
+  const w = new Writer();
+  w.bytes32(q.gameDevPubkey); w.str(q.gameName); w.str(q.itemId); w.u64(BigInt(q.priceSat));
+  w.u8(q.gameId instanceof Uint8Array ? 1 : 0); if (q.gameId instanceof Uint8Array) w.bytes32(q.gameId);
+  w.bytes32(q.playerPubkey); w.u64(BigInt(q.servedFromMs)); w.u64(BigInt(q.servedToMs)); w.bytes32(q.servedRoot); w.u8(q.series ? 1 : 0);
+  return taggedHash(TAG_ITEM_PURCHASE_CHECK, w.finish());
+}
 
 function outputsFit(n) {
   if (n > PURCHASE_OUTPUTS_MAX) throw new Error(`the purchase would pay ${n} outputs, and a purchase record carries at most ${PURCHASE_OUTPUTS_MAX}`);
@@ -18328,22 +18660,26 @@ const feesCurveOf = (curve) => { const c = curve || globalThis.ARENA_CURVE; if (
 
 const feesVerify = () => { const c = globalThis.ARENA_CURVE; return c && typeof c.verify === 'function' ? (sg, m, k) => { try { return !!c.verify(sg, m, k); } catch { return false; } } : null; };
 const feesCensusKeys = () => { const c = newestCheckedCensus(); return c ? c.entries.map((e) => toHex(e.pubkey)) : []; };
-async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, keys = null, verify = null } = {}) {
-  const seats = await seatsOf([...new Set((nodes || []).map(feesBaseOf))], { keys: keys || feesCensusKeys(), verify: verify || feesVerify(), fetcher, ms: timeoutMs });
-  const asked = seats.flatMap((s) => s.urls);
-  const seatAt = seats.flatMap((s) => s.urls.map(() => s));
+async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) => fetch(u, o), timeoutMs = 10000, keys = null, verify = null, after = null, bound = false } = {}) {
+  const asked = distinctSources([...new Set((nodes || []).map(feesBaseOf))]);
   const q = Number.isInteger(height) && height >= 0 ? `?height=${height}` : '';
   const got = new Array(asked.length).fill(null);
-  await majorityThenGrace(asked.map(async (b, i) => {
+  const reads = asked.map(async (b, i) => {
     try { const r = await fetcher(`${b}/fees${q}`, { cache: 'no-store', signal: AbortSignal.timeout(timeoutMs) }); got[i] = r.ok ? await readJsonUpTo(r, FEES_ANSWER_BYTES_MAX) : null; } catch { got[i] = null; }
-  }), COMPARE_GRACE_MS);
+  });
+  const check = verify || feesVerify();
+  if (after && check && new Set(asked.map(hostOf)).size < asked.length) for (const u of asked) provenKeyAt(u, { fetcher, verify: check, ms: timeoutMs, bound });
+  if (after) { try { await after; } catch (e) { return { ok: false, checked: false, why: `the round's committee could not be checked: ${e && e.message ? e.message : e}`, asked: asked.length }; } }
+  const known = keys || feesCensusKeys(), checked = known.length > 0;
+  const seats = await seatsOf(asked, { keys: known, verify: check, fetcher, ms: timeoutMs, bound });
+  await majorityThenGrace(reads, COMPARE_GRACE_MS);
   const setKey = (a) => (a && (q ? a.atHeight : a.inForce) ? JSON.stringify(Object.keys(FEES).map((f) => (q ? a.atHeight : a.inForce)[f])) : null);
-  const answers = seats.map((s) => seatVoice(got.filter((_, i) => seatAt[i] === s), setKey)).filter(Boolean);
+  const answers = seats.map((s) => seatVoice(got.filter((_, i) => s.urls.includes(asked[i])), setKey)).filter(Boolean);
   const by = new Map();
   for (const a of answers) { const k = setKey(a); by.set(k, [...(by.get(k) || []), a]); }
   const best = [...by.values()].sort((x, y) => y.length - x.length)[0] || [];
-  const need = Math.min(needed, seats.length);
-  if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, asked: seats.length };
+  const need = Math.min(needed, seatsPossible(seats));   // kanban #7613
+  if (best.length < need || !best.length) return { ok: false, why: `only ${best.length} of ${seats.length} nodes agree on the fees${q ? ` at height ${height}` : ''}, and ${need} must`, checked, asked: seats.length };
   const a = best[0];
   const alike = (pick) => { const n = new Map(); for (const x of best) { let k; try { k = JSON.stringify(pick(x)); } catch { k = undefined; } if (k !== undefined) n.set(k, (n.get(k) || 0) + 1); }
     const top = [...n].sort((x, y) => y[1] - x[1])[0]; return top && top[1] >= need ? JSON.parse(top[0]) : undefined; };
@@ -18352,7 +18688,7 @@ async function fetchFees({ nodes, height = null, needed = 5, fetcher = (u, o) =>
   const held = new Map();
   for (const x of best) for (const k of new Set((Array.isArray(x.proposals) ? x.proposals : []).map((p) => { try { return JSON.stringify(p); } catch { return null; } }).filter(Boolean))) held.set(k, (held.get(k) || 0) + 1);
   const proposals = [...held].filter(([, c]) => c >= need).map(([k]) => JSON.parse(k));
-  return { ok: true, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
+  return { ok: true, checked, fees: Object.freeze({ ...(q ? a.atHeight : a.inForce) }), agreeing: best.length, asked: seats.length, tip, limits: alike((x) => x.limits),
     sums: alike((x) => x.sums), schedule: alike((x) => x.schedule), proposals };
 }
 
@@ -18938,7 +19274,7 @@ function verifyFederationRecord(bytes, { census, verify, inviteFederationId, net
   }
   const need = wanted ? thresholdOf(Math.max(r.nominal, wanted.size)) : thresholdOf(r.nominal);
   if (signers.size < need)
-    return { ok: false, why: `${signers.size} of its bonded guardians signed it, and a record needs ${need}${need > r.threshold ? ` (the federation's config names ${wanted.size} guardians, the record ${r.nominal})` : ''}` };
+    return { ok: false, short: true, why: `${signers.size} of its bonded guardians signed it, and a record needs ${need}${need > r.threshold ? ` (the federation's config names ${wanted.size} guardians, the record ${r.nominal})` : ''}` };
   return { ok: true, record: r, status: nameOf(FEDERATION_STATUS, r.status), signers: signers.size, id, keyed: !!wanted };
 }
 
@@ -19039,23 +19375,25 @@ const newestRecord = (verified) => verified.filter((v) => v && v.ok).sort((a, b)
 
 
 const seen = new Map();   // federation id hex -> Map(peer id -> url), the first url named for a peer kept
+const confirmed = new Map();   // federation id hex -> { urls: the same, nominal }, from the records its listed guardians signed: what else is noted, anybody may have written (kanban #7975)
 
-function noteInvite(invite) {
+function noteInvite(invite, { nominal = null } = {}) {
   let r; try { r = readInvite(invite); } catch { return false; }
   if (!r.federationId) return false;
-  const m = seen.get(r.federationId) || new Map();
-  for (const g of r.guardians) if (!m.has(g.peer)) m.set(g.peer, g.url);
-  seen.set(r.federationId, m);
+  const noteIn = (m) => { for (const g of r.guardians) if (!m.has(g.peer)) m.set(g.peer, g.url); return m; };
+  seen.set(r.federationId, noteIn(seen.get(r.federationId) || new Map()));
+  if (nominal !== null) { const had = confirmed.get(r.federationId); confirmed.set(r.federationId, { urls: noteIn(had ? had.urls : new Map()), nominal: Math.max(nominal, had ? had.nominal : 0) }); }
   return true;
 }
 
 const NOTED_RECORDS = new Set();
-function noteRecordInvite(recordHex) {
-  const k = String(recordHex);
+function noteRecordInvite(recordHex, { listed = false } = {}) {
+  const k = `${listed ? 'listed:' : ''}${recordHex}`;
   if (NOTED_RECORDS.has(k)) return true;
   try {
-    const bytes = Uint8Array.from(k.match(/../g).map((x) => parseInt(x, 16)));
-    const ok = noteInvite(splitSignedRecord(bytes).record.invite);
+    const bytes = Uint8Array.from(String(recordHex).match(/../g).map((x) => parseInt(x, 16)));
+    const { record } = splitSignedRecord(bytes);
+    const ok = noteInvite(record.invite, listed ? { nominal: Number(record.nominal) } : {});
     if (ok) { if (NOTED_RECORDS.size >= 2000) NOTED_RECORDS.clear(); NOTED_RECORDS.add(k); }
     return ok;
   } catch { return false; }
@@ -19073,7 +19411,12 @@ function wholeInvite(invite) {
   try { return inviteForGuardians(id, guardians); } catch { return null; }
 }
 
-const forgetGuardianInvites = () => { seen.clear(); NOTED_RECORDS.clear(); };   // tests
+function confirmedGuardians(federationIdHex) {
+  const c = confirmed.get(federationIdHex);
+  return c && c.nominal > 0 && c.urls.size >= c.nominal ? [...c.urls.values()].map(String) : null;
+}
+
+const forgetGuardianInvites = () => { seen.clear(); confirmed.clear(); NOTED_RECORDS.clear(); };   // tests
 
 // ---- arena-protocol/src/settled-list.js
 
@@ -19367,6 +19710,140 @@ function marketWindowOf(contract, manifest) {
   if (contract.entryCloseMs % period !== 0n)
     return { ok: false, why: `game "${manifest.gameName}" runs one round per ${period} ms on the UTC grid, and that round's entries close at ${contract.entryCloseMs}, off it` };
   return { ok: true, window: { startMs: contract.entryCloseMs - period, endMs: contract.entryCloseMs, periodMs: period } };
+}
+
+// ---- arena-client/src/stakes.js
+
+
+const STAKE_FIND_MS = 600000;
+
+function stakeOwner({ owner = null, order, frame = false, tab16 = null, kept16 = [] }) {
+  const wallet = (owner && owner.wallet) || null, framed = !!(owner && owner.framed), found = order !== undefined, here = !!wallet && wallet === tab16;
+  return { who: found || (here && !framed) ? 'tab' : !wallet ? 'away' : framed ? (frame ? 'tab' : 'frame') : kept16.includes(wallet) ? 'kept' : 'away',
+    order: Number(found ? order : owner && owner.order) || 0, ask: wallet ? here && framed === frame : !frame, unclear: !found && !wallet };
+}
+function stakesOf(storage, roundIdHex, { tab16 = null, kept16 = [], frame = false, nowMs = Date.now(), closeMs = 0, oneEntry = false, ownKeys = {} } = {}) {
+  const notes = collectNotes(storage, roundIdHex);
+  const all = keptLocks(storage, roundIdHex).map(({ key, player16, state, record }) => {
+    const press = record.press ? { ...record.press, sent: !!record.entry && idOf(record.press.entry) === record.entry } : null, at = record.outpoint ? `${record.outpoint.txid}:${record.outpoint.outIdx}` : null;
+    const { who, order, ask, unclear } = stakeOwner({ owner: record.owner || notes.find((n) => at && n.at === at), order: ownKeys[player16], frame, tab16, kept16 }), own = Number(press && press.own && press.own.orderExpiryMs) || 0;
+    const end = Number(closeMs) || Number(record.closeMs) || 0, roundClosed = end > 0 && nowMs > end, closed = roundClosed || (own > 0 && nowMs >= own);
+    const late = nowMs - (Number(record.pressedMs || record.atMs) || 0) > STAKE_FIND_MS;
+    const known = rowOf(state, record), stakeMsat = keptStakeMsat(record), row = (known <= 3 && state === 'intent' && late && !oneEntry) || (stakeMsat === null && state !== 'intent' && [3, 4, 5, 8].includes(known)) ? 9 : known, toldTo = unclear ? tab16 || 'none' : true, shut = state === 'intent' && !!record.closed, dead = (record.givenUp && String(record.givenUp.state || 'open')) || null;
+    return { key, player16, order, stakeMsat, row, ask, unclear, toldTo, told: record.told === true || record.told === toldTo || dead === 'back', closed, roundClosed, press, record, who, collect: who === 'tab' || who === 'kept', shut, doubt: state === 'intent' && !shut, dead, blocks: who === 'tab' && (!dead || dead === 'open') && (row <= 5 || row === 8) && !closed && (!late || oneEntry),
+      may: row === 6 ? 'none' : who !== 'tab' || dead ? 'wait' : row === 9 ? (roundClosed || oneEntry ? 'wait' : 'new') : state === 'intent' ? (shut ? 'wait' : 'find') : row === 7 ? 'wait'
+        : row === 8 ? (closed || record.entry ? 'wait' : 'choose') : !closed ? 'send' : row === 5 ? 'ask' : 'wait' };
+  }).sort((a, b) => RANK.indexOf(a.row) - RANK.indexOf(b.row));
+  const held = all.some((l) => l.blocks);
+  return all.map((l) => ({ ...l, second: !held && !l.roundClosed && (l.row !== 6 || (!oneEntry && !l.told)) && l.row !== 7 && l.dead !== 'back' && (l.who === 'tab' || l.unclear || l.row === 9) }));
+}
+const ENTRY_REFUSED = 'the seats refused your entry: ';
+const SECOND_STAKE = 'A new one is a second stake.';
+const STAKE_ELSEWHERE = 'Your stake was locked in another tab, and this tab cannot send your entry for it. If that tab is still open, go on there. If not, the stake comes back to your wallet once its lock has ended, while Arena is open here.';
+function stakeWait(stakes, nowMs = Date.now()) {
+  const all = stakes.filter((l) => l.blocks && l.may !== 'choose').map((l) => ({ press: l.press, shut: l.shut, doneMs: Math.max(0, nowMs - (Number(l.record.pressedMs || l.record.atMs) || 0)), ofMs: STAKE_FIND_MS }));
+  return all.sort((a, b) => a.doneMs - b.doneMs)[0] || null;
+}
+function takeKeptRun({ asked, rows, held = [], left, target, stakesAt, joinNow, ask, elsewhere, answered }) {
+  let there = null;
+  try { there = elsewhere ? elsewhere() : null; } catch (e) { console.warn('[arena] #8107 the round of the other tab could not be read: ' + (e && e.message ? e.message : e)); }
+  const last = () => (answered ? answered() : null);
+  const says = (a, id, codes) => !!a && a.round === id && codes.includes(a.code);
+  const kept = (id) => {
+    if (!id || id === there || (target && target !== id)) return false;
+    try { return stakesAt(id).some((l) => l.who === 'tab' && !!l.press && l.press.way === 'run' && !l.closed && !l.shut && ['send', 'find', 'ask', 'choose'].includes(l.may)); } catch (e) { console.warn('[arena] #8107 the kept stake of round ' + String(id).slice(0, 8) + ' could not be read: ' + (e && e.message ? e.message : e)); return false; }
+  };
+  const going = joinNow();
+  const gone = (id) => !!left && left.has(id);
+  if (going && /^(joining|joined|hosted)$/.test(going.state) && !(going.state === 'hosted' && gone(going.round)) && kept(going.round)) return { id: going.round, row: rows.find((r) => r.id === going.round) || null, running: true };
+  const soonest = (list) => [...list].sort((a, b) => Number(a.entryCloseMs) - Number(b.entryCloseMs)).filter((r) => kept(r.id));
+  const row = soonest(rows)[0];
+  if (!row) {
+    const off = soonest(held.filter((h) => !rows.some((r) => r.id === h.id))), untold = off.find((r) => !asked.has('held ' + r.id));
+    if (!untold) return off.length ? { failed: off[0].id } : null;
+    asked.set('held ' + untold.id, true);
+    return { waits: untold.id };
+  }
+  const had = asked.get(row.id), refused = (j) => !!j && j.round === row.id && j.state === 'refused';
+  if (had) {
+    if (had.busy) return { id: row.id, row, running: true };   // asked from inside its own join: not twice
+    if (had.failed || (!says(last(), row.id, ['elsewhere']) && (refused(had.join) || refused(going)))) { had.failed = true; return { failed: row.id }; }
+  }
+  const mine = { busy: true };
+  asked.set(row.id, mine);
+  const before = last(), took = ask(row.id, row), now = last();
+  if (now !== before && says(now, row.id, PASSING_NOES)) { asked.delete(row.id); return { id: row.id, row }; }
+  mine.busy = false; mine.failed = took === false; mine.join = joinNow();
+  return { id: row.id, row };
+}
+const PASSING_NOES = ['busy', 'elsewhere', 'still-placed', 'entry-waiting', 'move-hidden'];
+const idOf = (hex) => { try { return toHex(entryId(decodeEntryContract(fromHex(hex)))); } catch { return null; } };
+const RANK = [5, 4, 3, 8, 7, 6, 2, 9];
+const rowOf = (state, r) => (state === 'committed' && !r.givenUp ? 6 : state === 'orphan' ? 9 : state === 'intent' ? (r.txid ? 3 : 2) : !r.press ? 8 : r.press.over ? 7 : r.entry ? 5 : state === 'submitted' ? 3 : 4);
+function collectNotes(storage, roundIdHex) {
+  const start = `arena.collect.${String(roundIdHex).toLowerCase()}.`;
+  return storageKeys(storage).filter((k) => k.startsWith(start)).map((k) => {
+    try { const n = JSON.parse(storage.getItem(k)); return { at: n.stakeLock && n.stakeLock.outpoint, wallet: k.slice(start.length, start.length + 16), order: n.order || 0, framed: !!n.framed }; } catch { return {}; }
+  });
+}
+
+const DAY_BLOCKS = 144;
+const inAbout = (blocks) => (!(blocks > 0) ? '' : blocks >= 1.5 * DAY_BLOCKS ? `, in about ${Math.round(blocks / DAY_BLOCKS)} days` : blocks > DAY_BLOCKS / 2 ? ', in about a day' : `, in about ${Math.max(1, Math.round(blocks / 6))} h`);
+const dot = (s) => { const t = String(s).trim().replace(/\.+$/, ''); return t.charAt(0).toUpperCase() + t.slice(1) + '.'; };
+const ENDS = {
+  tab: (when) => `If the round does not take it, it comes back to your wallet while Arena is open in this browser, at the latest once its lock has expired${when}.`,
+  kept: (when) => `If the round does not take it, it comes back to the wallet you staked with while Arena is open in this browser, at the latest once its lock has expired${when}.`,
+  away: () => 'Only the wallet you staked with can collect it: sign in with it here.',
+  frame: () => 'It comes back once your wallet is connected here again.',
+};
+const KNOWN = {
+  2: (l) => (l.shut ? STAKE_UNFINISHED : l.who === 'tab' ? dot(STAKE_CHECKED) : 'This page closed while your stake was being locked, and nobody can tell whether it went through. No other stake was made now.'),
+  4: (l) => (!l.closed ? 'Your stake is locked, and your entry is going in.' : 'The entry closed before yours went in.'),
+  5: (l) => (!l.closed ? KNOWN[4](l) : 'Your entry was on its way, and this browser does not know whether it went in.'),
+  6: () => 'Your stake went in with your entry.',
+  7: (l) => dot(l.press.over),
+  8: () => 'Your stake is locked already.',
+  9: () => 'An earlier stake for this round may be locked, and this page could not find out.',
+};
+KNOWN[3] = (l) => (l.shut ? 'Your stake for this round went out, and this page can no longer enter it.' : l.may === 'find' ? 'Your stake was handed to the guardians, and this page does not know their answer yet.' : KNOWN[4](l));
+const DEAD = { open: 'Your earlier order was not placed, and it is being cancelled.', back: 'Your earlier order was not placed, and it is cancelled.', 'let go': 'Your earlier order was not placed, as far as this page knows.' };
+const stakeSaid = (l, height) => (l.dead && l.row !== 7 ? DEAD[l.dead] || DEAD.open : l.unclear && l.row !== 6 && l.row !== 7 ? KNOWN[9]() : KNOWN[l.row](l)) + (l.unclear || l.row === 9 || l.row === 2 ? '' : ' No other stake was made now.' + (l.row === 6 ? '' : ' ' + ENDS[l.who](Number(height) > 0 ? inAbout((Number(l.record.fields && l.record.fields.expiration) || 0) - Number(height)) : '')));
+
+const NOTHING = /(^|[\s.:;,-]*(?:\band\s+)?)\bnothing (?:new )?(?:was|is) (?:locked|staked|paid|taken)\b(?! for this one)[^.]*(?:\.|$)/gi;
+function stakeWords(stakes, said = '', { height = 0 } = {}) {
+  const text = String(said || ''); if (!stakes.length) return text; if (text && !text.match(NOTHING)) return noTapAgain(text);
+  if ([STAKE_CHECKED, STAKE_UNFINISHED].some((s) => text.toLowerCase().includes(s.toLowerCase()))) return noTapAgain(text);   // said of the earlier stake itself: nothing in it is replaced
+  const [first, ...rest] = stakes, unknown = rest.find((l) => l.row === 9 || l.row === 2);
+  const words = stakeSaid(first, height) + (unknown && first.row !== unknown.row ? ' ' + KNOWN[9]() : '') + (stakes.some((l) => l.second) ? ' ' + SECOND_STAKE : '');
+  let once = false;
+  return noTapAgain((text || 'Nothing was locked').replace(NOTHING, (_, before) => { if (once) return ''; once = true; return (before ? '. ' : '') + words; }).trim());
+}
+
+const ENTRY_NOT_FINISHED = 'This page could not finish your entry';
+function goneOnWords(l, why, { height = 0 } = {}) {
+  if (refusalParts(why).stake) return why;
+  const stake = stakeSaid(l, height); return l.row === 6 || l.row === 7 ? stake : dot(why) + ' ' + stake.replace(KNOWN[4]({ closed: false }), KNOWN[8]());
+}
+
+const roundClock = (ms) => new Date(Number(ms)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+const entryWentIn = ({ startMs = 0 } = {}, nowMs = Date.now()) => 'Your earlier entry went in. You are in that round.' + (startMs > 0 ? ` It start${startMs > nowMs ? 's' : 'ed'} at ${roundClock(startMs)}.` : '');
+
+const beginnings = () => [firstChoiceSaid(), firstChoiceSaid(' ').split(':')[0], STILL_PLACED, STAKE_CHECKED, STAKE_OUT, STAKE_ELSEWHERE, ...Object.values(DEAD), ...[true, false].flatMap((shut) => [true, false].flatMap((closed) => ['tab', 'away'].flatMap((who) => ['find', 'send']
+  .flatMap((may) => Object.values(KNOWN).map((said) => said({ shut, closed, who, may, press: { over: ENTRY_REFUSED } }))))))].map((s) => s.replace(/\.$/, '').toLowerCase());
+const ORDER_NOT_IN = 'This order did not go in.';
+function refusalParts(text) {
+  const t = String(text || ''), from = (sentences) => sentences.map((s) => t.toLowerCase().indexOf(s.replace(/\.$/, '').toLowerCase())).filter((i) => i >= 0), at = Math.min(...from(beginnings()));
+  if (at === Infinity) return { reason: t, stake: '' };
+  const ofThePress = from([firstChoiceSaid(), firstChoiceSaid(' ').split(':')[0], STILL_PLACED, STAKE_CHECKED, STAKE_OUT, STAKE_UNFINISHED]).includes(at);
+  return { reason: ofThePress ? '' : t.slice(0, at).replace(/[\s.:;,-]+$/, ''), stake: dot(t.slice(at).replace(TAP_AGAIN, '.')) };
+}
+const TAP_AGAIN = /[.\s]*\b(?:(?:Tap|Try)(?: PLAY)?|(?:Please|Tap to) try) again(?: to (?:play the next|sit at another) one)?(?:\.(?=\s|$)|$)/g;
+const noTapAgain = (text) => (refusalParts(text).stake ? text.replace(TAP_AGAIN, '.') : text);
+
+function lostWords(msat, { back = false, block = 0 } = {}) {
+  const sats = (BigInt(msat || 0) / 1000n).toLocaleString('en-US');
+  return `You lost this round: no payout, the stake went to the round\u2019s pool. Another stake of ${sats} sat, which the round did not take, `
+    + (back ? 'came back to your wallet.' : `comes back to your wallet${Number(block) > 0 ? `, at the latest from block ${block}` : ''}.`);
 }
 
 // ---- arena-client/src/lock-result.js
@@ -20373,9 +20850,63 @@ const TEST_FEDERATION_ID = sha256(new TextEncoder().encode('ARENA/v1/TEST_FEDERA
 
 
 const KNOWN_GOOD_FEDERATIONS = Object.freeze({
-  '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e': Object.freeze({ name: 'Arena testnet4', network: 'testnet4', nominal: 7, threshold: 5 }),
-  'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73': Object.freeze({ name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true }),
-  '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98': Object.freeze({ name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true }),
+  '337ae01ad1e9bb35b5628faad3457e62d69d036efe8a34bcfc20cb31b42bb75e': Object.freeze({ name: 'Arena testnet4', network: 'testnet4', nominal: 7, threshold: 5,
+    guardianNodes: Object.freeze([
+      '2fca10904ca38498e45f073f7d7d8bbcfe8d75ba797fdf381cd6ca9b49e0c528',
+      '438af56fb35ea4b0509ebd24359c647762cb263f2e99adf6afd3b65e1a1eb0fa',
+      '5549ca259d4cc2cfa758d37ac422195b722b99d6e18f038274c2b0824e410618',
+      'a63a3cd4fdfcd4766aafac59051c789081735f6dfc93e9dca7b0a46fb751a510',
+      'ba8f85d114b78e907e72f9379b49af8b841771723d849eccc33b7a0f40cf3827',
+      'f4bfe620527f1b8da832e9ec2ef8cafa2bee6742a6e1189559c7f8db0bcbe17c',
+      'fefa194553c5ccbd851be273a407bfd2d9d11655539f1c2c6d10c88e960be391',
+    ]),
+    configKeys: Object.freeze([
+      '027acbeac63a5e1e54cd4048b2372d9c05caa7c5ffca3d0d8b59b1fc0884cf812b',
+      '03610d2cdca659586689edc7de39aab459f21c5cc691d2cff2a4fb12446b2226df',
+      '0332875f35309d6ef7d3b1eb782d803189e42edd6f815c9a7931e99cff06e85ee8',
+      '03884c3aafcb6f2a68f4f0c2669532241dbcbb622fd5ff0c0845b758aa9894be7b',
+      '02f750bda3f62018f37cd45ac03ee6e539f53a8b145cf26cf5ef2bbe9e8090375e',
+      '03d5131f38a6105f69b08a393fefddec929eb16056a790647d18406035486526a8',
+      '03c864c9b73c4d9b7878798a25a52b5fd695b2ff707d994c5c9a5fc3baca5eb023',
+    ]) }),
+  'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73': Object.freeze({ name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true,
+    guardianNodes: Object.freeze([
+      '32efc70da2f6a77aa50cfcd6d0572132675405b08d6767e6ff8f56665544e410',
+      '58bc28e89cce04178f7147bf502ea61d06b07b702935150dd6a8616009893518',
+      '965da6c8b0b86dc2594e5ca76dd7f92329a53cafd4b43167b31f6f13394004ff',
+      'c6d5d34b071f72323dc6dd7df5aee33833602a17f8dbd41e3920b14e37817bfa',
+      'd5faf2946cc032c329438131c3266e9c5fe6c2ecee5df853c3a854265ad7022a',
+      'dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c',
+      'ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986',
+    ]),
+    configKeys: Object.freeze([
+      '020c1548922b6613cab43f15389aedb929bd82d639efadcabf92a94e2bcba8c1f0',
+      '022471a7207a644456b24f3fdeb46f5e8e3152d4c5b2f9cf70f0d3775fd45af2a1',
+      '023e91d0fba12fb648f06d1ed8b3c007e58767478b0f65e658472769adda925bbb',
+      '03d446be3eb279df4dbfa5372839899e7440180ef598debc916b1bdaf6c3a6ad75',
+      '03debc8eb5b4b40dd2901dd8d125aa3da0c11a78d3a556632bc70b1a3ee7d98201',
+      '02de4a995238260202f012f83c723f7399828a59ad8a48e89fc2cc7e9f6588519f',
+      '03356d3d4a29da40be1584c15f5d26288f064038f66f4cd65328cdc7503b73ea65',
+    ]) }),
+  '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98': Object.freeze({ name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true,
+    guardianNodes: Object.freeze([
+      '0656b934176f0920e057bfe68ba04feb0522990acc4c3f5d121d2b326492a0c6',
+      '32efc70da2f6a77aa50cfcd6d0572132675405b08d6767e6ff8f56665544e410',
+      '58bc28e89cce04178f7147bf502ea61d06b07b702935150dd6a8616009893518',
+      '965da6c8b0b86dc2594e5ca76dd7f92329a53cafd4b43167b31f6f13394004ff',
+      'c6d5d34b071f72323dc6dd7df5aee33833602a17f8dbd41e3920b14e37817bfa',
+      'dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c',
+      'ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986',
+    ]),
+    configKeys: Object.freeze([
+      '03f2a8d71441619e8a573a1ae51bacf5024b9cbc504d18c0b2266c78da536f7708',
+      '02a6c454e2b4d76e32021144b7655fc5ae484d2aedc5c9655cce989bd132baa0c1',
+      '03c33da74b2215be8527c584970aa1b97127427b3677e24e2951e99eed96c0dff7',
+      '033d8c8a8fab23cabd6be82950bea9bec00487f64fd90520d04417703d8a22d290',
+      '02de69959c4fd36bd1d33bebea4ed969c509b2d78c52af855d3c4c661a5bc99d72',
+      '02617d240c5b998f0eb7ae78de416136fa2d8c24b0d5354909f215569aae1ffcfa',
+      '03b1556402ad38ab9e1560a34a98b3bf91d47250df6169ba7dc29a4981085eba63',
+    ]) }),
   [toHex(TEST_FEDERATION_ID)]: Object.freeze({ name: 'regtest test federation', network: 'regtest', nominal: 4, threshold: 3 }),
 });
 
@@ -20390,6 +20921,31 @@ function takesDeposits(federationId) {
 function takesNewRounds(federationId) {
   const hex = federationId instanceof Uint8Array ? toHex(federationId) : String(federationId || '').toLowerCase();
   return !(KNOWN_GOOD_FEDERATIONS[hex] && KNOWN_GOOD_FEDERATIONS[hex].noNewRounds);
+}
+const guardianNodesOf = (federationId) => {
+  const known = knownFederation(federationId instanceof Uint8Array ? toHex(federationId) : federationId);
+  return (known && known.guardianNodes) || null;
+};
+const configKeysOf = (federationId) => {
+  const known = knownFederation(federationId instanceof Uint8Array ? toHex(federationId) : federationId);
+  return (known && known.configKeys) || null;
+};
+const otherThanPinned = (pinned, keys) => Array.isArray(keys) && keys.length > 0
+  && (keys.length !== pinned.length || keys.some((k, i) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase()) !== pinned[i]));
+function guardianCensus(federationId, census, nodesOf = guardianNodesOf) {
+  const nodes = nodesOf(federationId);
+  return nodes ? (census || []).filter((e) => e && e.pubkey && nodes.includes(toHex(e.pubkey))) : census;
+}
+function namesGuardian(entries, nodePubkey, federationId, peerKey) {
+  const hex = (x) => (typeof x === 'string' ? x.toLowerCase() : x ? toHex(x) : '');
+  return (entries || []).some((b) => b && hex(b.pubkey || (b.advert && b.advert.nodePubkey)) === hex(nodePubkey)
+    && ((b.advert && b.advert.guardianOf) || []).some((g) => hex(g.federationId) === hex(federationId) && hex(g.guardianKey) === hex(peerKey)));
+}
+function pinnedThreshold(federationId, nodesOf = guardianNodesOf) {
+  const nodes = nodesOf(federationId);
+  if (!nodes) return null;
+  const known = knownFederation(federationId instanceof Uint8Array ? toHex(federationId) : federationId);
+  return known && known.guardianNodes ? known.threshold : thresholdOf(nodes.length);
 }
 const knownFederation = (hex) => KNOWN_GOOD_FEDERATIONS[String(hex || '').toLowerCase()] || null;
 
@@ -20447,6 +21003,186 @@ function pointOf(b, bad = POINT_RULES_BAD) {
 const furtherPoint = (a, b) => (!a ? b || null : !b ? a : b.g > a.g || (b.g === a.g && b.n > a.n) ? b : a);
 const pointText = (p) => btoa(String.fromCharCode(...pointBytes(p)));
 const pointOfText = (t, bad = POINT_RULES_BAD) => { try { return t ? pointOf(Uint8Array.from(atob(String(t)), (c) => c.charCodeAt(0)), bad) : null; } catch { return null; } };
+
+// ---- arena-protocol/src/return-ask.js
+
+
+const RETURN_ASK_TAG = 'ARENA/v1/RefusedLockReturn';
+const asked32 = (b, what) => { if (!(b instanceof Uint8Array) || b.length !== 32) throw new Error(`the ask for a lock's return names ${what} in 32 bytes`); return b; };
+
+function returnAskDigest({ networkId, roundId, lockId, outpoint, fields }) {
+  const kind = ((fields || {}).paymentImage || {}).kind;
+  if (kind !== 'point' && kind !== 'hash') throw new Error('the ask for a lock\'s return is for a stake lock or a fee lock');
+  const index = new Uint8Array(8);
+  new DataView(index.buffer).setBigUint64(0, BigInt(outpoint.outIdx));
+  return taggedHash(RETURN_ASK_TAG, Uint8Array.from([...asked32(networkId, 'its network'), ...asked32(roundId, 'its round'), ...asked32(lockId, 'the lock'),
+    ...asked32(outpoint.txid, 'its transaction'), ...index, fields.arena ? 1 : 0, kind === 'hash' ? 1 : 0]));
+}
+
+// ---- arena-client/src/late-join.js
+
+
+const LATE_JOIN_SESSION_MS = 3000;
+const LATE_JOIN_JOIN_MS = 5000;
+
+const LATE_JOIN_WINDOW_MS = 45000n;
+const isLateJoinRound = (c) => !!c && c.seriesId instanceof Uint8Array
+  && c.entryCloseMs !== undefined && c.startTimeMs !== undefined && BigInt(c.entryCloseMs) - BigInt(c.startTimeMs) === LATE_JOIN_WINDOW_MS;
+
+const lateJoinLastEntryMs = (c) => Number(BigInt(c.startTimeMs) + LATE_JOIN_LAST_ENTRY_MS);
+
+function entryOpenUntilMs(c) {
+  const close = Number(c.entryCloseMs);
+  return isLateJoinRound(c) ? Math.min(close, lateJoinLastEntryMs(c) - LATE_JOIN_JOIN_MS) : close;
+}
+
+function lateJoinTick(c, nowMs = Date.now(), leadMs = LATE_JOIN_SESSION_MS) {
+  if (!isLateJoinRound(c)) return { joinTick: 0, atMs: null };
+  const start = BigInt(c.startTimeMs);
+  const gone = BigInt(Math.ceil(nowMs + leadMs)) - start;
+  if (gone <= 0n) return { joinTick: 0, atMs: null };
+  const t = ticksForMs(gone);
+  const j = t.ticks + (t.exact ? 0n : 1n);
+  const m = msForTicks(j);
+  return { joinTick: Number(j), atMs: Number(start + m.ms + (m.exact ? 0n : 1n)) };
+}
+
+// ---- arena-client/src/lock-return.js
+
+
+const LOCKS_TAKEN_GRACE_MS = 30000;
+const JOIN_NAMED_MS = 120000;
+
+const locksTakenUntilMs = (round) => (isLateJoinRound(round) ? lateJoinLastEntryMs(round) : Number(round.entryCloseMs)) + LOCKS_TAKEN_GRACE_MS;
+
+const joinNameOf = ({ roundId, playerPubkey }) => `arena.join.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
+const joinsHere = new Map();   // name -> the joins of this tab that run
+const tabLocks = () => { const l = typeof navigator !== 'undefined' && navigator ? navigator.locks : null; return l && typeof l.request === 'function' && typeof l.query === 'function' ? l : null; };
+
+function holdJoin(who, over, { everyMs = 500, locks = tabLocks() } = {}) {
+  const name = joinNameOf(who);
+  joinsHere.set(name, (joinsHere.get(name) || 0) + 1);
+  const ends = (async () => { while (!over()) await new Promise((r) => setTimeout(r, everyMs)); })().finally(() => {
+    const left = joinsHere.get(name) - 1;
+    if (left) joinsHere.set(name, left); else joinsHere.delete(name);
+  });
+  if (locks) locks.request(name, { mode: 'shared' }, () => ends).catch(() => { /* this tab's own mark stands */ });
+  return ends;
+}
+
+async function joinRuns(who, { locks = tabLocks() } = {}) {
+  const name = joinNameOf(who);
+  if (joinsHere.has(name)) return true;
+  if (!locks) return false;
+  const { held = [], pending = [] } = await locks.query();
+  return [...held, ...pending].some((l) => l.name === name);
+}
+
+function joinOver({ round, refused, entryOf, now = Date.now }) {
+  let namedMs = null;
+  return () => {
+    if (refused() || now() >= locksTakenUntilMs(round)) return true;
+    if (namedMs === null && entryOf()) namedMs = now();
+    return namedMs !== null && now() - namedMs >= JOIN_NAMED_MS;
+  };
+}
+
+function returnAsker({ round, roundId, player, curve, own, held, joining = false, now = Date.now, locks }) {
+  let time = null, mine = null;
+  const same = (a, b) => toHex(a.outpoint.txid) === toHex(b.outpoint.txid) && BigInt(a.outpoint.outIdx) === BigInt(b.outpoint.outIdx)
+    && JSON.stringify(lockFieldsToJson(a.fields)) === JSON.stringify(lockFieldsToJson(b.fields));
+  const closed = () => now() >= locksTakenUntilMs(round);
+  const may = () => (time = time || (async () => !joining && !(await joinRuns({ roundId, playerPubkey: player.pubkey }, locks === undefined ? {} : { locks }))
+    && (closed() || !(await held())))());
+  return {
+    closed,
+    may,
+    async sign(lockId, lock) {
+      if (!/^[0-9a-f]{64}$/i.test(String(lockId))) return null;
+      mine = mine || await own();
+      const kept = mine.find((l) => same(l, lock));
+      if (!kept || !(await may())) return null;
+      return toHex(curve.signSchnorr(returnAskDigest({ networkId: round.networkId, roundId, lockId: fromHex(lockId), outpoint: kept.outpoint, fields: kept.fields }), player.secret));
+    },
+  };
+}
+
+// ---- arena-client/src/recovery-turn.js
+const FIRST_BESIDE_MS = 60000;
+const ASK_AFTER_MS = FIRST_BESIDE_MS - 20000;   // so long without a slice and the guardians are asked: their answer is there before the time above
+
+function turnLeftMs(running, first, silentSince, now) {
+  const beside = first && [...running].length < 2 && ![...running].some((r) => r.federation === first.federation);
+  const sooner = (r) => beside && (r.gapMs !== undefined || r.answers === false);
+  let left = 0;
+  for (const r of running) left = Math.max(left, silentSince(r) + (sooner(r) ? Math.min(Math.max(FIRST_BESIDE_MS, 2 * (r.gapMs || 0)), r.stillMs) : r.stillMs) - now);
+  return left;
+}
+
+// ---- arena-client/src/federation-answers.js
+
+
+const ANSWERS_WAIT_MS = 15000;   // over before the read would count as silent (ASK_AFTER_MS)
+const OWN_ANSWER_MS = 5000;      // the player's own federation measures the line only when it answers this fast
+const ASK_AGAIN_MS = 20000;
+const ASK_SLEPT_MS = 5000;                  // a round that ends this much after its limit: the page slept through it
+
+function federationAnswers(invite, { WebSocketCtor, waitMs = ANSWERS_WAIT_MS, inDoubt = true } = {}) {
+  return new Promise((done) => {
+    const sockets = [];
+    let timer = null, over = false, answered = 0, failed = 0;
+    const end = (a) => {
+      if (over) return; over = true; clearTimeout(timer);
+      for (const ws of sockets) { try { ws.close(); } catch { /* not open */ } }
+      done(a);
+    };
+    try {
+      const urls = confirmedGuardians(readInvite(invite).federationId)
+        || [...new Map(readInvite(wholeInvite(invite) || invite).guardians.map((g) => [g.peer, String(g.url)])).values()];
+      if (!urls.length || typeof WebSocketCtor !== 'function') { end(inDoubt); return; }
+      const need = urls.length - Math.floor((urls.length - 1) / 3);
+      timer = setTimeout(() => end(false), waitMs);
+      for (const url of urls) {
+        const ws = new WebSocketCtor(url);
+        sockets.push(ws);
+        let said = false;   // each guardian counts once
+        const fail = () => { if (said) return; said = true; failed += 1; if (failed > urls.length - need) end(false); };
+        ws.onerror = fail; ws.onclose = fail;
+        ws.onopen = () => { try { ws.send(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'module_0_recovery_count', params: [{ auth: null, params: null }] })); } catch { fail(); } };
+        ws.onmessage = (e) => {
+          try {
+            const m = JSON.parse(typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data));
+            if (said || m.id !== 1 || (m.result === undefined && m.error === undefined)) return;
+            said = true; answered += 1; if (answered >= need) end(true);
+          } catch { /* not an answer */ }
+        };
+      }
+    } catch { end(inDoubt); }
+  });
+}
+
+function askThoseSilent(running, first, silentSince, now, heard) {
+  let left = Infinity;
+  for (const r of running) {
+    if (!first?.invite || r.answers !== undefined || r.gapMs !== undefined) continue;
+    const due = Math.max(silentSince(r) + ASK_AFTER_MS, (r.askedMs ?? -Infinity) + ASK_AGAIN_MS) - now;   // askedMs: when its last round ended, Infinity while one is out
+    if (due > 0) { left = Math.min(left, due); continue; }
+    r.askedMs = Infinity;
+    askBoth(r, first.invite).then(heard);
+  }
+  return left;
+}
+
+async function askBoth(r, ownInvite) {
+  const from = Date.now(), WebSocketCtor = globalThis.WebSocket;
+  const [other, own] = await Promise.all([
+    federationAnswers(r.invite, { WebSocketCtor }),
+    federationAnswers(ownInvite, { WebSocketCtor, waitMs: OWN_ANSWER_MS, inDoubt: false }).then((a) => a && Date.now() - from <= OWN_ANSWER_MS),   // by the clock: a timer may be late
+  ]);
+  r.askedMs = Date.now();
+  if (r.askedMs - from > ANSWERS_WAIT_MS + ASK_SLEPT_MS) return;
+  if (other) r.answers = true; else if (own) r.answers = false;
+}
 
 // ---- arena-client/src/page-lock.js
 
@@ -20703,24 +21439,50 @@ function phraseWalletEntries(storage, seedHex, federationIdHex = null, { ancesto
   return n;
 }
 
-function forgetPhrase(storage, seedHex) {
+function phraseStores(keys, seed, known = []) {
+  const named = (feds) => feds.flatMap((f) => [walletSecretFor, ancestorWalletSecretFor].map((make) => {
+    try { return `arena.walletdb.${f.slice(0, 16)}.${toHex(sha256(make(seed, fromHex(f)))).slice(0, 16)}.`; } catch { return null; } }).filter(Boolean));
+  const ids = new Set(named(keys.map(ledgerFedOfKey).filter(Boolean)));
+  const all = new Set([...ids, ...named([...known].map((f) => String(f).toLowerCase()).filter((f) => /^[0-9a-f]{64}$/.test(f)))]);
+  return { ids, kept: [...all].filter((p) => { const ks = keys.filter((k) => k.startsWith(p)); return ks.length && keptForPayment(p, ks); }) };
+}
+function phraseStoresHeld(storage, seedHex, federations = []) {
+  if (!storage || !/^[0-9a-f]{64}$/i.test(String(seedHex || ''))) return 0;
+  return phraseStores(storageKeys(storage), fromHex(String(seedHex).toLowerCase()), federations).kept.length;
+}
+
+function forgetArrivingRows(storage, seed) {
+  let all = null; try { all = JSON.parse(storage.getItem('arena.arriving') || 'null'); } catch { return 0; }
+  const own = Object.keys(all || {}).filter((k) => /^[0-9a-f]{16}\./.test(k) && k === phraseRowName(seed, k.slice(0, 16)));
+  for (const k of own) delete all[k];
+  if (own.length) try { storage.setItem('arena.arriving', JSON.stringify(all)); } catch { return 0; }
+  return own.length;
+}
+
+function forgetPhrase(storage, seedHex, said = null, federations = []) {
   if (!storage || !/^[0-9a-f]{64}$/i.test(String(seedHex || ''))) return 0;
   const seed = fromHex(String(seedHex).toLowerCase());
   const keys = storageKeys(storage);
-  const ids = new Set();
-  for (const f of keys.map(ledgerFedOfKey).filter(Boolean))
-    for (const make of [walletSecretFor, ancestorWalletSecretFor]) {
-      try { ids.add(`arena.walletdb.${f.slice(0, 16)}.${toHex(sha256(make(seed, fromHex(f)))).slice(0, 16)}.`); } catch { /* not this kind */ }
-    }
+  const { ids, kept } = phraseStores(keys, seed, federations);
   let n = 0;
+  for (const p of kept) ids.delete(p);
+  if (said) said.held = kept.length;
   for (const k of keys) if ([...ids].some((p) => k.startsWith(p))) { storage.removeItem(k); n++; }
+  for (const p of ids) if (p.startsWith('arena.walletdb.') && keys.some((k) => k.startsWith(p))) { try { countReadBack(storage, p.slice('arena.walletdb.'.length, -1)); } catch { /* no room */ } }
   if (storage.getItem(recoverMarkKey(seed)) !== null) { storage.removeItem(recoverMarkKey(seed)); n++; }
+  n += forgetArrivingRows(storage, seed);
+  for (const p of ids) for (const row of ['arena.walletnotes.', 'arena.walletnotes.told.']) {
+    const k = row + p.slice('arena.walletdb.'.length, -1);
+    if (storage.getItem(k) !== null) { storage.removeItem(k); n++; }
+  }
   for (const k of keys) if ([...ids].some((p) => POINT_ROWS.some((name) => k === `arena.wallet.${name}.${p.slice('arena.walletdb.'.length, -1)}`))) { storage.removeItem(k); n++; }
   return n;
 }
 
+const keptForPayment = (prefix, ks) => { try { const rows = ks.map((k) => unpackHex(k.slice(prefix.length)).toLowerCase()); return paySteps(rows) || rows.some((k) => /^a1[0-9a-f]{64}fdffff/.test(k)); } catch { return true; } };
+
 function tidyStorage(storage, { seeds = [], current = null, federations = [], held = () => false, now = () => Date.now(), pressureChars = 0, archive = null } = {}) {
-  if (!storage) return { removed: 0, bytes: 0, wallets: 0 };
+  if (!storage) return { removed: 0, bytes: 0, wallets: 0, held: 0 };
   const keys = storageKeys(storage);
   const feds = new Set([...federations.map((f) => String(f).toLowerCase()),
     ...keys.map(ledgerFedOfKey).filter(Boolean)].filter((f) => /^[0-9a-f]{64}$/.test(f)));
@@ -20754,6 +21516,8 @@ function tidyStorage(storage, { seeds = [], current = null, federations = [], he
     if (!rs || !rs.length || unmapped.has(prefix.slice('arena.lockdb.'.length, 'arena.lockdb.'.length + 16))) return false;
     return rs.every((r) => r.done && r.done.tabMsat === '0' && now() - Number(r.savedMs || 0) > ageMs);
   };
+  const forPayment = new Map();   // kanban #7958: prefix -> kept for its payment, each store read once a pass
+  const paymentHolds = (prefix, ks) => { if (!forPayment.has(prefix)) forPayment.set(prefix, keptForPayment(prefix, ks)); return forPayment.get(prefix); };
   const doneRounds = new Set();
   for (const k of keys) {
     if (!k.startsWith('arena.collect.')) continue;
@@ -20764,18 +21528,18 @@ function tidyStorage(storage, { seeds = [], current = null, federations = [], he
     const m = /^(arena\.lockdb\.([0-9a-f]{16})\.[0-9a-f]{16}\.)/.exec(k);
     if (m && doneRounds.has(m[2]) && emptyWallet(m[1])) { if (!lockGroups.has(m[1])) lockGroups.set(m[1], []); lockGroups.get(m[1]).push(k); }
   }
-  for (const [, ks] of lockGroups) { for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; } wallets++; }
+  for (const [prefix, ks] of lockGroups) { if (paymentHolds(prefix, ks)) continue; for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; } wallets++; }
   { const c = compactDoneCollects(storage, { now }); removed += c.removed; bytes += c.bytes; }
   for (const f of feds) { const c = compactLedger(storage, f); removed += c.removed; bytes += c.bytes; }
   for (const [prefix, ks] of groups) {
     const o = owned.get(prefix);
-    let go = !o;
+    let go = !o, mark = null;
     if (o && o.hex !== cur && !held(o.hex)) {
-      const mark = 'arena.wallet.empty.' + (o.ancestor ? 'blwp.' : '') + o.fed.slice(0, 16) + '.' + o.hex.slice(0, 16);
+      mark = 'arena.wallet.empty.' + (o.ancestor ? 'blwp.' : '') + o.fed.slice(0, 16) + '.' + o.hex.slice(0, 16);
       go = storage.getItem(mark) !== null && storage.getItem(mark) === String(phraseWalletEntries(storage, o.hex, o.fed, { ancestor: o.ancestor }));
-      if (go) { storage.removeItem(mark); markSeedRecover(storage, o.hex); }
     }
-    if (!go) continue;
+    if (!go || paymentHolds(prefix, ks)) continue;
+    if (mark) { storage.removeItem(mark); markSeedRecover(storage, o.hex); }
     for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; }
     wallets++;
   }
@@ -20791,7 +21555,7 @@ function tidyStorage(storage, { seeds = [], current = null, federations = [], he
       }
       const byDb = new Map();
       for (const k of storageKeys(storage)) { const m = /^(arena\.lockdb\.([0-9a-f]{16})\.[0-9a-f]{16}\.)/.exec(k); if (m && done.has(m[2]) && emptyWallet(m[1], { ageMs: -1 })) { if (!byDb.has(m[1])) byDb.set(m[1], []); byDb.get(m[1]).push(k); } }   // kanban #1265
-      for (const [, ks] of byDb) { if (now_ <= pressureChars) break; take(ks); }
+      for (const [prefix, ks] of byDb) { if (now_ <= pressureChars) break; if (!paymentHolds(prefix, ks)) take(ks); }
     }
     if (now_ > pressureChars && archive) {
       const recent = new Set();
@@ -20801,8 +21565,9 @@ function tidyStorage(storage, { seeds = [], current = null, federations = [], he
       }
       const byDb = new Map();
       for (const k of storageKeys(storage)) { const m = /^(arena\.lockdb\.([0-9a-f]{16})\.[0-9a-f]{16}\.)/.exec(k); if (m && !recent.has(m[2]) && !liveLockDbs.has(m[1]) && !(recordsOfWallet.get(m[1]) || []).some((r) => !(r.done && r.done.tabMsat === '0')) && !unmapped.has(m[2])) { if (!byDb.has(m[1])) byDb.set(m[1], []); byDb.get(m[1]).push(k); } }   // kanban #1265: no wallet with a record still open
-      for (const [, ks] of byDb) {
+      for (const [prefix, ks] of byDb) {
         if (now_ <= pressureChars) break;
+        if (paymentHolds(prefix, ks)) continue;   // nothing reads the archive back
         archive(ks.map((k) => [k, storage.getItem(k)]));
         take(ks);
       }
@@ -20819,12 +21584,12 @@ function tidyStorage(storage, { seeds = [], current = null, federations = [], he
         let known = 0n; try { known = BigInt(storage.getItem(`arena.wallet.known.${o.fed.slice(0, 16)}.${o.hex.slice(0, 16)}`) || 0); } catch { known = 1n; }
         if (known > 0n) continue;
         const ks = storageKeys(storage).filter((k) => k.startsWith(prefix));
-        if (!ks.length || ks.some((k) => { const tail = unpackHex(k.slice(prefix.length)).toLowerCase(); return waitingOps.some((op) => tail.includes(op)); })) continue;
+        if (!ks.length || paymentHolds(prefix, ks) || ks.some((k) => { const tail = unpackHex(k.slice(prefix.length)).toLowerCase(); return waitingOps.some((op) => tail.includes(op)); })) continue;
         take(ks); markSeedRecover(storage, o.hex);
       }
     }
   }
-  return { removed, bytes, wallets };
+  return { removed, bytes, wallets, held: [...forPayment.values()].filter(Boolean).length };
 }
 
 const WALLET_GEN_PREFIX = 'arena.walletgen.';
@@ -20834,7 +21599,10 @@ let storesShut = null;
 function shutWalletStores(why) { storesShut = why || null; }
 const storeOpen = () => { if (storesShut) throw new Error(storesShut); };
 function walletStoreFor(storage, federationId, secret) {
-  const prefix = `arena.walletdb.${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.`;
+  return walletStoreNamed(storage, `${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`);
+}
+function walletStoreNamed(storage, name) {
+  const prefix = `arena.walletdb.${name}.`;
   const genKey = WALLET_GEN_PREFIX + prefix.slice('arena.walletdb.'.length, -1);
   let seen = null;
   const readGen = () => { try { return storage.getItem(genKey); } catch { return null; } };
@@ -20856,7 +21624,7 @@ function walletStoreFor(storage, federationId, secret) {
 }
 
 const FRESH_SPENDS = new Set(['sendEcash', 'sendAllEcash', 'withdraw', 'lock', 'lockBoth', 'lockHash', 'lockWithDonations', 'lockSubmit', 'paySubmit',
-  'balanceMsat', 'withdrawableMsat', 'refund', 'redeem', 'lockKeptUnder', 'locksByRefundKey']);
+  'balanceMsat', 'withdrawableMsat', 'refund', 'redeem', 'lockKeptUnder', 'locksByRefundKey', 'paySubmittedFor']);   // kanban #7968: an outdated copy says 'not submitted' for a payment made
 const ISSUES_NOTES = new Set(['refund', 'redeem']);
 const HELD_ISSUERS = 16;
 const REFUSED_BEHIND = new Set(['lockAccepted']);
@@ -20871,10 +21639,13 @@ let elsewhereSettleMs = 3000;
 function setElsewhereSettleMs(ms) { elsewhereSettleMs = Math.max(0, Number(ms) || 0); }
 let elsewherePaysMs = 3000;   // how long a payment out that was itself refused is given to end its step (kanban #6019: gone within 0.4 s on the test network)
 function setElsewherePaysMs(ms) { elsewherePaysMs = Math.max(0, Number(ms) || 0); }
-const payingOut = (keys) => !keys.some((k) => /^ff002[01]/.test(k)) && keys.some((k) => { const m = /^a1([0-9a-f]{64})0000(?:fd[0-9a-f]{4}|[0-9a-f]{2})([0-9a-f]{64})/.exec(k); return !!m && m[1] === m[2]; });
+const paySteps = (keys) => keys.some((k) => { const m = /^a1([0-9a-f]{64})0000(?:fd[0-9a-f]{4}|[0-9a-f]{2})([0-9a-f]{64})/.exec(k); return !!m && m[1] === m[2]; });
+const payingOut = (keys) => !keys.some((k) => /^ff002[01]/.test(k)) && paySteps(keys);
+const refunding = (keys) => keys.some((k) => { const m = /^a1([0-9a-f]{64})fdffff/.exec(k); return !!m && keys.some((s) => (s.startsWith(`a1${m[1]}0000`) || s.startsWith(`a2${m[1]}0000`))); });
+const moneyOut = (keys) => payingOut(keys) || refunding(keys);   // a read-back waits for either, and no copy holding either is written over
 const isShort = (e) => /insufficient (funds|balance)/i.test(String((e && e.message) || e));
 const READS_ONLY = new Set(['balanceMsat', 'withdrawableMsat', 'issuingMsat', 'issuingDetail', 'pendingOutputs', 'gateways', 'gatewayFees', 'feeRule', 'guardians', 'lockStatus', 'sendLog', 'sentEcash', 'warmBlockCount', 'paySubmittedFor', 'lockKeptUnder', 'locksByRefundKey']);
-function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = null, putOff = false) {
+function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = null, putOff = false, readBacks = null) {
   if (!client || typeof client !== 'object' || !store || typeof store.stale !== 'function') return client;
   let inner = client, st = store, reopening = null, forced = false, elsewhere = putOff && typeof recoverAfresh === 'function';
   const madeBy = new Map();   // kanban #3781: operation -> the client that made the receive
@@ -20909,6 +21680,8 @@ function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = n
   const wrapped = new Proxy(client, {
     get(_t, p) {
       if (p === FRESH_INNER) return inner;
+      if (p === 'reopening') return reopening;   // kanban #7924: whoever gives the wallet up keeps its phrase until this has ended (left-locks.js)
+      if (p === 'readBacks' && readBacks) return readBacks;   // kanban #7968: a write-ahead keeps it (paid-records.js)
       if (p === 'recoverAfresh') return canAfresh ? async (ask = {}) => { let begun = false; const heal = { asked: true, idle: () => true, now: () => Date.now(), ...(ask || {}), begun: () => { begun = true; if (ask && ask.begun) ask.begun(); } }; await again(heal.asked && !heal.look ? AFRESH_STEP : HEAL_WORDS, 'heal', heal); if (!begun) throw notReadNow('it was just being opened again'); await new Promise((r) => setTimeout(r, elsewhereSettleMs)); await again('the recovered wallet is opened', 'stale'); } : undefined;
       const v = inner[p];
       if (typeof v !== 'function') return v;
@@ -21017,7 +21790,7 @@ function useRestorePoints(b) { restoreRelay = b && typeof b.load === 'function' 
 const POINT_ROWS = Object.freeze(['point', 'pointasked', 'pointread', 'pointbegan', 'fullread']);
 const pointRow = (name, federationId, secret) => `arena.wallet.${name}.${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
 const heardOf = (named) => restoreRelay.load(named).catch(() => ({ heard: false, point: null }));
-const readRow = (t) => { try { const j = JSON.parse(t); return j && Number.isSafeInteger(j.g) && Number.isSafeInteger(j.rules) ? { full: j.full === true, g: j.g, rules: j.rules } : null; } catch { return null; } };
+const readRow = (t) => { try { const j = JSON.parse(t); return j && Number.isSafeInteger(j.g) && Number.isSafeInteger(j.rules) ? { full: j.full === true, g: j.g, rules: j.rules, n: Number.isSafeInteger(j.n) ? j.n : 0 } : null; } catch { return null; } };
 const pointEnds = new Map();   // the reads that ended and are still being written down, by the wallet's row
 function askFullRead(storage, seed, federationId) { storage.setItem(pointRow('fullread', federationId, walletSecretFor(seed, federationId)), '1'); }
 async function readAgainDue(storage, seed, federationId, { now = () => Date.now(), bad = undefined } = {}) {
@@ -21058,7 +21831,7 @@ function untilStandstill(p, stillMs, progress) {
 }
 const percentOf = (r) => (r && r.total > 0 ? Math.floor(100 * r.done / r.total) : null);
 function recoveryNow() {
-  const r = [...recoveries.values()].filter((x) => x.running).sort((a, b) => b.atMs - a.atMs)[0];
+  const r = [...recoveries.values()].filter((x) => x.running).sort((a, b) => (b.federation === recoveryFirst) - (a.federation === recoveryFirst) || b.atMs - a.atMs)[0];
   return r ? { federation: r.federation, done: r.done, total: r.total, percent: percentOf(r), still: standsStill(r) } : null;
 }
 function walletRestoring(storage, seed, federationId) {
@@ -21079,6 +21852,9 @@ const restoringWords = (r) => r && r.heal ? HEAL_WORDS + (r.percent !== null && 
 const FRESH_WALLET = new Set(['01020000', '00020000']);   // complete, and still being set up; a recovered one: 0003010100, then 01020100
 const HEAL_AGAIN_MS = 86_400_000, HEAL_WORDS = 'We are checking your wallet again, this can take some minutes; your balance may go up';
 const walletName = (federationId, secret) => `${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`, healRow = (name, federationId, secret) => `arena.wallet.${name}.${walletName(federationId, secret)}`;
+const phraseRowName = (seed, fed16) => walletName(fromHex(fed16), walletSecretFor(seed, fromHex(fed16 + '0'.repeat(48))));
+const readBacksOf = (storage, name) => Number(storage.getItem(`arena.wallet.readbacks.${name}`) || 0);
+const countReadBack = (storage, name) => putRoomy(storage, `arena.wallet.readbacks.${name}`, String(readBacksOf(storage, name) + 1));
 const walletRows = (storage, federationId, secret) => new Map(JSON.parse(walletStoreFor(storage, federationId, secret).entries()).map(([k, v]) => [String(k).toLowerCase(), String(v).toLowerCase()]));
 const joinedEmpty = (storage, federationId, secret) => {
   if (storage.getItem(`arena.walletstale.${walletName(federationId, secret)}`) === null) return false;
@@ -21092,7 +21868,7 @@ const ecashOut = (storage, fed16) => storageKeys(storage).some((k) => {
   const of = r ? [r.fed, ...(kind === 'exchange' ? [r.from, r.to] : [])].filter((x) => /^[0-9a-f]{16,}$/i.test(String(x))).map((x) => String(x).toLowerCase().slice(0, 16)) : [];
   return !of.length || of.includes(fed16);
 });
-const HEAL_ROUND_MS = 2 * 86_400_000, HEAL_SAY_MS = 3 * 86_400_000;
+const HEAL_ROUND_MS = 2 * 86_400_000, HEAL_SAY_MS = 3 * 86_400_000, UNWITNESSED_HOLD_MS = 14 * 86_400_000;
 const POCKET_USED_KEY = 'arena.pocket.used';
 const pocketMark = (storage) => storage.getItem(POCKET_USED_KEY) || (storage.getItem('arena.wallet.frame') !== null ? 'frame' : null);
 const notePocketRead = (storage, federationId, secret) => { try { const m = pocketMark(storage); if (m !== null) storage.setItem(healRow('pocketread', federationId, secret), m); } catch { /* no room: read once more */ } };
@@ -21103,8 +21879,28 @@ const pocketReadOwed = (storage, seed, federationId) => {
   const m = seedRecovers(storage, seed) ? pocketMark(storage) : null;
   return m !== null && storage.getItem(healRow('pocketread', federationId, walletSecretFor(seed, federationId))) !== m;
 };
-const lockUnanswered = (storage, now) => storageKeys(storage).some((k) => { if (!k.startsWith('arena.lock.intent.')) return false; const r = readJson(storage, k); return !r || (!r.failed && !r.txid && !(now() - Number(r.atMs) > HEAL_ROUND_MS)); });
-const pocketWaits = (storage, seed, federationId, { now = () => Date.now(), invoices = true } = {}) => notNow(storage, seed, federationId, { now, invoices, rounds: false }) || (lockUnanswered(storage, now) ? 'a stake of it is still being locked' : null);
+const lockUnanswered = (storage, seed, federationId, now) => {
+  let until = 0, old = 0, unasked = false;
+  const mayName = (r) => {
+    if (!LOG_ROW.test(String(r.log || ''))) return now() - Number(r.atMs) <= UNWITNESSED_HOLD_MS;
+    try { return storeKeysOf(storage, federationId, seed).includes(r.log); } catch { return true; }
+  };
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith('arena.lock.intent.')) continue;
+    const r = readJson(storage, k);
+    if (r && ((r.failed && !oldFailed(r)) || r.txid)) continue;   // an old "failed" may stand over a stake that is out
+    if (oldFailed(r) && r.lookedMs) continue;   // until the wallet's list was asked about it (markLooked)
+    if (r && now() - Number(r.atMs) > HEAL_ROUND_MS) { unasked = unasked || (oldFailed(r) && !r.askedMs && mayName(r)); continue; }
+    if (!r || !(r.closed || oldFailed(r)) || !Number.isFinite(Number(r.atMs))) return 'a stake of it is still being locked';
+    if (oldFailed(r) && !r.closed) old = Math.max(old, Number(r.atMs) + HEAL_ROUND_MS);
+    else until = Math.max(until, Number(r.atMs) + HEAL_ROUND_MS);
+  }
+  const at = (ms) => new Date(Math.ceil(ms / 60000) * 60000).toISOString().slice(0, 16).replace('T', ' ');
+  if (unasked) return 'A stake of an earlier round could not be checked yet. Open the lobby with your wallet online, then try again.';
+  if (old) return `A stake of an earlier round could not be checked yet. The whole wallet can be read again after ${at(Math.max(old, until))} UTC.`;
+  return until ? `A stake of an earlier round could not be checked. The whole wallet can be read again after ${at(until)} UTC.` : null;
+};
+const pocketWaits = (storage, seed, federationId, { now = () => Date.now(), invoices = true } = {}) => notNow(storage, seed, federationId, { now, invoices, rounds: false }) || lockUnanswered(storage, seed, federationId, now);
 const ownPoint = (rows) => { const found = [...rows].map(([k, v]) => (RECOVERY_ROW.test(k) ? checkpointRow(k, v) : undefined)).filter((c) => c !== undefined), c = found.length === 1 ? found[0] : null; return c && c.n > 0 && c.open.length <= POINT_NOTES_MAX ? { n: c.n, open: c.open, g: 0, rules: POINT_RULE } : null; };
 const pocketPoint = (storage, seed, federationId) => (pocketReadOwed(storage, seed, federationId) ? ownPoint(walletRows(storage, federationId, walletSecretFor(seed, federationId))) : null);
 const pocketReadNow = (storage, seed, federationId) => pocketPoint(storage, seed, federationId) !== null && !pocketWaits(storage, seed, federationId);
@@ -21146,7 +21942,8 @@ function healDue(storage, seed, federationId, o = {}) { try { const s = healStat
 function healNote(storage, seed, federationId, { now = () => Date.now(), idle = true, ...o } = {}) {
   try {
     const s = healState(storage, seed, federationId, { now, ...o }); if (!s.empty || (!s.pocket && now() - Number(storage.getItem(healRow('healsince', federationId, walletSecretFor(seed, federationId))) || now()) < HEAL_SAY_MS)) return null;
-    return `your wallet still has to be checked again, your balance may ${s.pocket ? 'change' : 'go up'}: ${s.why ? `it waits because ${s.why}` : idle ? 'it starts in a moment' : 'leave this page open and untouched for a few minutes'}`;
+    const then = !s.why ? `: ${idle ? 'it starts in a moment' : 'leave this page open and untouched for a few minutes'}` : /^[A-Z]/.test(s.why) ? `. ${s.why}` : `: it waits because ${s.why}`;   // a reason that is whole sentences stands for itself
+    return `your wallet still has to be checked again, your balance may ${s.pocket ? 'change' : 'go up'}${then}`;
   } catch { return null; }
 }
 async function healWallet(client, { storage, seed, federationId, idle = () => true, now = () => Date.now(), invoices = true } = {}) {
@@ -21198,16 +21995,15 @@ function leavesFirstMs(w, now) {
 function nextRecovery() {
   clearTimeout(recoveryLook); recoveryLook = null; awake();
   if (!recoveriesWait.length) return;
-  const now = Date.now();
-  let left = 0, next = null;
-  for (const r of recoveriesRun) left = Math.max(left, silentSince(r) + r.stillMs - now);
+  const now = Date.now(), own = () => (recoveriesWait.find((w) => isFirst(w).first) || {}).progress;
+  let left = turnLeftMs(recoveriesRun, own(), silentSince, now), next = null;
   if (left <= 0) {
     next = recoveriesWait.find((w) => isFirst(w).first) || recoveriesWait.find((w) => leavesFirstMs(w, now) <= 0);
     if (next) { recoveriesWait.splice(recoveriesWait.indexOf(next), 1); next.start(); }
     if (!recoveriesWait.length) return;
     left = next ? next.progress.stillMs : Math.min(...recoveriesWait.map((w) => leavesFirstMs(w, now)));
   }
-  recoveryLook = setTimeout(nextRecovery, left);
+  recoveryLook = setTimeout(nextRecovery, recoveriesWait.length ? Math.min(left, askThoseSilent(recoveriesRun, own(), silentSince, Date.now(), nextRecovery)) : left);
 }
 function oneRecoveryAtATime(fn, progress, storage, seed) {
   let begun = null; progress.turn = new Promise((r) => { begun = r; });
@@ -21291,10 +22087,13 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   const recoveredKey = `arena.wallet.recovered.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
   const marked = !ancestor && !!storage && typeof LockClient.recover === 'function' && seedRecovers(storage, seed);
   let again = false;
-  if (kept && marked && storage.getItem(recoveredKey) === null && !pendingDeposits(storage, round.federationId).length) {
+  const readBack = () => countReadBack(storage, walletName(round.federationId, secret));
+  const dbPrefix = `arena.walletdb.${walletName(round.federationId, secret)}.`;
+  const paying = () => keptForPayment(dbPrefix, storageKeys(storage).filter((k) => k.startsWith(dbPrefix)));
+  if (kept && marked && storage.getItem(recoveredKey) === null && !pendingDeposits(storage, round.federationId).length && !paying()) {
     const rows = JSON.parse(store.entries());
     let keptAside = false;
-    try { putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.joined`, JSON.stringify({ atMs: Date.now(), rows })); keptAside = true; } catch { /* no room for the copy: reopened as kept */ }
+    try { putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.joined`, JSON.stringify({ atMs: Date.now(), rows })); readBack(); keptAside = true; } catch { /* no room for the copy: reopened as kept */ }
     if (keptAside) { for (const [k] of rows) store.remove(k); kept = 0; again = true; }
   }
   const recoveringMark = healRow('recovering', round.federationId, secret);
@@ -21305,7 +22104,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     try {
       storage.setItem(pointFrom, pointText(pocketPoint(storage, seed, round.federationId)));
       putRoomy(storage, `arena.walletstale.${walletName(round.federationId, secret)}.pocket`, JSON.stringify({ atMs: Date.now(), rows }));
-      storage.setItem(recoveringMark, '1'); pocketRead = true;
+      readBack(); storage.setItem(recoveringMark, '1'); pocketRead = true;
     } catch { storage.removeItem(recoveringMark); storage.removeItem(pointFrom); }   // no room: opened as kept, and asked again
     if (pocketRead) { store.remove('2f'); for (const [k] of rows) store.remove(k); storage.removeItem(healRow('elsewhere', round.federationId, secret)); kept = 0; }
   }
@@ -21319,13 +22118,16 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   if (kept && owed()) { clear(store); kept = 0; }
   if (!kept) lookAnew();
   const recover = !kept && (marked || owed());
-  if (recover) { try { storage.setItem(recoveredKey, '1'); storage.setItem(recoveringKey, '1'); } catch { /* no room: the next open may recover again */ } }
+  if (recover) {
+    try { readBack(); } catch (e) { throw new Error(`your browser's storage is full: your wallet is not recovered yet. Press "Fix it" in the notice about the storage, then open it again; do not clear this site's data (${(e && e.message) || e})`); }
+    try { storage.setItem(recoveredKey, '1'); storage.setItem(recoveringKey, '1'); } catch { /* no room: the next open may recover again */ }
+  }
   const heavy = recover || (!!storage && storage.getItem(recoveringKey) === '1');
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
     : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : pocketRead ? 'a pocket paid from this wallet since it was opened here - reading what the federation did since then, once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
-  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now(), stillMs: joinWaitMs };
+  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now(), stillMs: joinWaitMs, invite };
   let saidAt = -5;
   const keeps = !!storage && !ancestor && !!restoreRelay, named = { secret, federation: toHex(round.federationId) }, rowOf = (name) => pointRow(name, round.federationId, secret), modules = new Set();
   let at = null, planned = null;
@@ -21337,7 +22139,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   const plan = async () => {
     const full = storage.getItem(rowOf('fullread')) !== null, best = furtherPoint(pointOfText(storage.getItem(rowOf('point'))), (await heardOf(named)).point);
     const from = !full && !restoreRelay.learnOnly && best && best.n > 0 && typeof LockClient.recoverFromPoint === 'function' ? best : null;
-    return { from, began: { full, g: best ? best.g : 0, rules: from ? from.rules : 0 } };
+    return { from, began: { full, g: best ? best.g : 0, rules: from ? from.rules : 0, n: from ? from.n : 0 } };
   };
   const readEnded = async (b, c, one) => {
     const was = furtherPoint(pointOfText(storage.getItem(rowOf('point'))), (await heardOf(named)).point);
@@ -21354,9 +22156,14 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     const p = readEnded(began, at, modules.size === 1).catch(() => { /* no room, or no relay: the next read is as long as this one */ }).finally(() => { if (pointEnds.get(row) === p) pointEnds.delete(row); });
     began = null; pointEnds.set(row, p);
   };
-  const moves = (p, c) => { if (c.done > p.done || !p.total) p.atMs = Date.now(); Object.assign(p, c); };
+  const moves = (p, c) => { if (c.done > p.done || !p.total) { if (c.done > 0 && c.done !== p.from) p.gapMs = Math.max(p.gapMs || 0, Date.now() - p.atMs); p.atMs = Date.now(); } Object.assign(p, c); };   // gapMs: recovery-turn.js, from the slice before - a waking is no slice
   const ownProgress = () => ({ turn: Promise.resolve(), done: 0, total: 0, atMs: Date.now() });
-  const movedBy = (st, p) => ({ ...st, put(k, v) { st.put(k, v); const c = recoveryCheckpoint(k, v); if (c) moves(p, c); } });
+  const movedBy = (st, p) => ({ ...st, readsFrom: (n) => { p.from = n; }, put(k, v) { st.put(k, v); const c = recoveryCheckpoint(k, v); if (c) moves(p, c); } });
+  const beginsAt = (st, n) => {
+    const from = JSON.parse(st.entries()).reduce((max, [k, v]) => Math.max(max, recoveryCheckpoint(k, v)?.done || 0), 0) || n
+      || (storage && (readRow(storage.getItem(rowOf('pointbegan')))?.n || pointOfText(storage.getItem(pointFrom))?.n)) || 0;
+    progress.from = from; st.readsFrom?.(from);
+  };
   const watched = (st) => (heavy || again ? { ...st, put(k, v) {
     st.put(k, v);
     const c = recoveryCheckpoint(k, v);
@@ -21372,10 +22179,12 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     const p = how === LockClient.recover && !ancestor && storage && typeof LockClient.recoverFromPoint === 'function' ? pointOfText(storage.getItem(pointFrom)) : null;   // kanban #7593: also begun again on a later page
     if (how !== LockClient.recover || !keeps || p) {
       if (p) { began = null; tellBegan(); }   // its own point goes before the ones kept for other places (a lobby only learns those), and what it reads is no full read: nothing is learned
+      beginsAt(st, p ? p.n : 0);
       const c = await (p ? LockClient.recoverFromPoint(...args, p.n, p.open.join('')) : how.apply(LockClient, args)); if (p) console.log(`[arena] #7593 the wallet was read from its own point, item ${p.n}`); ended(); return c;
     }
     const { from, began: b } = planned || await plan(); at = null; modules.clear(); began = b; tellBegan();
     try { storage.setItem(rowOf('pointread'), JSON.stringify({ g: b.g, rules: b.rules })); } catch { /* no room: said at its end */ }   // what this copy is from here on, also when the page closes before its end is written down
+    beginsAt(st, from ? from.n : 0);
     const c = await (from ? LockClient.recoverFromPoint(...args, from.n, from.open.join('')) : how.apply(LockClient, args));
     console.log(`[arena] #6019 the wallet was read from item ${from ? from.n : 0}${at ? ` of ${at.total}` : ''}`);
     ended();
@@ -21390,7 +22199,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   const reopen = async () => {
     for (let r; (r = storeRead(storage, key));) await r.ended;   // another client's read of this store: never beside it
     const st = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
-    const due = owed(); if (due) clear(st);
+    const due = owed(); if (due) { readBack(); clear(st); }
     const mine = ownProgress(), reading = joinOnce(movedBy(st, mine), due ? LockClient.recover : LockClient.join);
     if (due || (storage && storage.getItem(recoveringKey) === '1')) holdStore(storage, key, reading, mine);
     const c = await reading;
@@ -21400,7 +22209,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
   };
   const elsewhereKey = `arena.wallet.elsewhere.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
   const recoverAfresh = storage && typeof LockClient.recover === 'function' ? async (stale, heal = null, { pays: paying = () => false, waitMs = 0 } = {}) => {
-    const pays = () => paying() || payingOut([...walletRows(storage, round.federationId, secret).keys()]), putOff = () => {
+    const pays = () => paying() || moneyOut([...walletRows(storage, round.federationId, secret).keys()]), putOff = () => {
       try { storage.setItem(elsewhereKey, '1'); } catch { /* this page only */ }
       return Object.assign(new Error('your wallet was used on another device or page and has to be read again first; that waits because a Lightning payment out of it is still running. Nothing was paid now: try again when that payment is through'), { waits: 'a Lightning payment out of it is still running' });
     };
@@ -21418,13 +22227,14 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     if (storeRead(storage, key)) throw notReadNow('it is being read already');   // by another client of this tab
     const st = walletStoreFor(storage, round.federationId, secret), rows = JSON.parse(st.entries()), had = storage.getItem(recoveringKey), healing = healRow('healing', round.federationId, secret);
     if (heal && !asked) storage.setItem(healRow('healtry', round.federationId, secret), String(now()));
-    const own = heal && !asked && !empty ? ownPoint(rows) : null;   // kanban #7593: a quiet read after a pocket
+    const own = !asked && !empty && (heal || !keeps || restoreRelay.learnOnly) ? ownPoint(rows) : null;
     storage.setItem(recoveringKey, '1');
     try {
-      if (own) storage.setItem(pointFrom, pointText(own)); else storage.removeItem(pointFrom);
+      if (own) { try { putRoomy(storage, pointFrom, pointText(own)); } catch { storage.removeItem(pointFrom); } } else storage.removeItem(pointFrom);
       if (heal && (!heal.asked || heal.look)) storage.setItem(healing, '1');
-      const copy = `arena.walletstale.${walletName(round.federationId, secret)}`, held = (k) => { const c = readJson(storage, k); return !!c && Array.isArray(c.rows) && payingOut(c.rows.map(([x]) => String(x))); };
+      const copy = `arena.walletstale.${walletName(round.federationId, secret)}`, held = (k) => { const c = readJson(storage, k); return !!c && Array.isArray(c.rows) && moneyOut(c.rows.map(([x]) => String(x))); };
       putRoomy(storage, empty ? `${copy}.empty${now()}` : !held(copy) ? copy : !held(`${copy}.after`) ? `${copy}.after` : `${copy}.after${now()}`, JSON.stringify({ atMs: Date.now(), rows }));
+      readBack();   // kanban #7968: the last step before the store is emptied - not written, the read-back does not begin
     } catch (e) { if (had === null) storage.removeItem(recoveringKey); storage.removeItem(healing); storage.removeItem(pointFrom); throw e; }
     if (heal && heal.begun) heal.begun();
     lookAnew(); for (const [k] of rows) st.remove(k);
@@ -21435,7 +22245,7 @@ async function openPlayerWallet({ federationId, invite, seed, LockClient, storag
     return { client: c, store: st };
   } : null;
   noteInvite(invite);
-  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce(), progress, storage, seed) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh, storage.getItem(elsewhereKey) !== null) : c));
+  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce(), progress, storage, seed) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh, storage.getItem(elsewhereKey) !== null, () => readBacksOf(storage, walletName(round.federationId, secret))) : c));
   if (heavy && storage) opening.then(() => { try { noLongerOwed(); } catch { /* opened as a recovery again: cheap once it is done */ } }, () => {});
   if (heavy) holdStore(storage, key, opening, progress);
   const joining = heavy ? untilStandstill(opening, joinWaitMs, progress) : Promise.race([
@@ -22147,7 +22957,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   onRelocking = () => {}, relockUntilMs = undefined } = {}) {
   paysIntoALock(round, invite, LockClient);
   if (!stake || namesNothing(stake.stakePoint)) throw new Error('a lock is to the stake\'s point, and this stake names none');
-  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, onSubmitting });
+  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, onSubmitting, submitTag });
   if (!claimKey || !claimKey.ok || namesNothing(claimKey.claimPk))
     throw new Error('no claim key has its seats\' attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
@@ -22298,7 +23108,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
 }
 
 async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat = 0n,
-  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {} } = {}) {
+  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {}, submitTag = '' } = {}) {
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
     throw new Error('a lock refunds to the player\'s key, and that is 32 bytes');
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('an Arena lock names its round, and this one names none');
@@ -22333,9 +23143,10 @@ async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubke
   }
   const asJson = (f) => { const j = arenaLockFieldsToJson({ ...f, expiration: 0, fallbackAfter: 0 }); delete j.expiration; delete j.fallbackAfter; j.stallBlocks = stallBlocks; return JSON.stringify(j); };
   onStep(`locking the stake${feeGate.pays ? ', the node fee' : ''}${donationShares.length ? ' and the donation' : ''} to the round's ${seatKeys.length} settlement seats, ${threshold} named signers (submitted, accepted behind)`);
-  onSubmitting();   // kanban #7782: marked as handed on, as the stock lock is; this submission carries no tag yet
+  const tagged = !!submitTag && typeof client.arenaLockKeptUnder === 'function';
+  onSubmitting(tagged ? client : null);
   const submitted = JSON.parse(await client.arenaLockSubmit(asJson(stakeFields), feeFields ? asJson(feeFields) : '', delta,
-    JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) })))));
+    JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) }))), ...(tagged ? [submitTag] : [])));
   onSubmitted(submitted);
   if (submitted.arena !== true) throw new Error('the lock client answered a stock lock for a round that locks to an Arena lock');
   const outs = submitted.outputs || [];
@@ -22618,6 +23429,7 @@ function lockRecordStep(from, to) {
 const lockStateOf = (j) => (j && j.state === 'refused' && j.readFrom === 'lockStatus' ? 'submitted'
   : j && j.state && j.state !== 'none' && LOCK_RECORD_EDGES[j.state] ? j.state : j && j.committedTo ? 'committed' : 'submitted');
 const readJson = (storage, key) => { try { const raw = storage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; } };
+const lockIntentOf = (storage, { roundId, playerPubkey }) => (storage ? readJson(storage, lockIntentKey(roundId, playerPubkey)) : null);
 function lockRecordOf(storage, { roundId, playerPubkey }) {
   const saved = storage ? readJson(storage, savedLockKey(roundId, playerPubkey)) : null;
   if (saved) return { state: lockStateOf(saved), record: saved, key: savedLockKey(roundId, playerPubkey) };
@@ -22625,21 +23437,67 @@ function lockRecordOf(storage, { roundId, playerPubkey }) {
   if (intent) return { state: 'intent', record: intent, key: lockIntentKey(roundId, playerPubkey) };
   return { state: 'none', record: null, key: null };
 }
-function stepLockRecord(storage, who, to, patch = {}, { expect = null } = {}) {
+function keptLocks(storage, roundIdHex) {
+  const round = String(roundIdHex).toLowerCase(), keys = storageKeys(storage), out = [];
+  for (const k of keys) {
+    const m = /^arena\.lock\.(saved|intent|orphan)\.([0-9a-f]{64})\.([0-9a-f]{16})(?=\.|$)/.exec(k);
+    if (!m || m[2] !== round) continue;
+    const record = readJson(storage, k), intent = m[1] === 'intent';
+    if (!record || (record.failed && !(intent && oldFailed(record))) || record.gone || (intent && Number(record.v) >= 4 && !record.submitting && !record.txid) || (record.state === 'refused' && record.readFrom !== 'lockStatus')) continue;
+    const tx = String((record.outpoint && record.outpoint.txid) || record.txid || '').toLowerCase();
+    if (m[1] === 'orphan' && !tx && record.submitting) continue;   // an older page's: its wallet said that nothing was handed on
+    if (keys.some((x) => x.startsWith(`${STAKE_NOTE}${round}.02${m[3].slice(0, 14)}`)) || (tx && keys.some((x) => x.endsWith(`.refused-${tx}`)))) continue;
+    out.push({ key: k, player16: m[3], state: m[1] === 'saved' ? lockStateOf(record) : m[1], record });
+  }
+  return out;
+}
+function onLockRecord({ roundId }, step, { wait = true } = {}) {
+  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null;
+  return locks && typeof locks.request === 'function' ? locks.request(lockName(roundId), { ifAvailable: !wait }, async (held) => (held ? step() : undefined)) : Promise.resolve().then(step);
+}
+const lockName = (roundId) => `arena.lock.${toHex(roundId)}`;
+const orderKeyLeft = ({ press, orderKey }) => ({ press: undefined, orderKey: orderKey || (press && press.own && press.own.limitPrice && press.key ? { key: press.key, untilMs: press.untilMs } : undefined) });
+function changeKeptPress(storage, roundIdHex, change) {
+  let any = false;
+  for (const { key, player16, record, state } of keptLocks(storage, roundIdHex)) {
+    if (!record.press) continue;
+    const press = change(record.press, { player16, state, entry: record.entry || null });
+    if (press === record.press) continue;
+    any = true;
+    try { storage.setItem(key, JSON.stringify({ ...record, press })); } catch { /* as it was */ }
+  }
+  return any;
+}
+
+function stepLockRecord(storage, who, to, patch = {}) {
   const now = lockRecordOf(storage, who);
-  if (expect && !expect.includes(now.state)) throw new Error(`the stake lock is ${now.state} here, not ${expect.join(' or ')}`);
   lockRecordStep(now.state, to);
-  const next = { ...(now.record || {}), ...patch, state: to, stateMs: Date.now() };
+  const next = { ...(now.record || {}), ...patch, state: to, stateMs: Date.now(), ...(to === 'refused' ? { press: undefined } : {}) };   // nothing is entered on it: no key or salt lies there
   putRoomy(storage, savedLockKey(who.roundId, who.playerPubkey), JSON.stringify(next));
   return next;
 }
 
 const LOG_ROW = /^2c[0-9a-f]{64}$/;   // Fedimint's operation log: 2c <operation id>
 const lockLogRow = (tag) => `2c${toHex(sha256(new TextEncoder().encode(`blwp-lock-submit:${tag}`)))}`;   // lib.rs lock_operation_of
-const logRowsOf = (storage, federationId, seed) => {
-  const rows = JSON.parse(walletStoreFor(storage, federationId, walletSecretFor(seed, federationId)).entries()).map(([k]) => String(k).toLowerCase());
-  return new Set(rows.filter((k) => LOG_ROW.test(k)));
-};
+const storeKeysOf = (storage, federationId, seed) => JSON.parse(walletStoreFor(storage, federationId, walletSecretFor(seed, federationId)).entries()).map(([k]) => String(k).toLowerCase());
+const logRowsOf = (storage, federationId, seed) => new Set(storeKeysOf(storage, federationId, seed).filter((k) => LOG_ROW.test(k)));
+function loggedMs(key) {
+  let at = 2;
+  const take = (n) => { const h = key.slice(at, at + n); at += n; return h.length === n ? parseInt(h, 16) : NaN; };
+  const number = () => { const head = take(2); return head < 0xfd ? head : take(4 << (head - 0xfd)); };
+  const secs = number(), nanos = number();
+  return key.length === at + 64 ? secs * 1000 + nanos / 1e6 : NaN;
+}
+function witnessHolds(storage, federationId, seed, intent) {
+  const row = String((intent && intent.log) || '');
+  const now = Date.now();
+  if (!LOG_ROW.test(row) || Number(intent.atMs) > now) return false;
+  try {
+    const keys = storeKeysOf(storage, federationId, seed), rows = keys.filter((k) => k.startsWith('2d'));
+    const times = rows.filter((k) => k.endsWith(row.slice(2))).map(loggedMs);
+    return keys.includes(row) && times.length > 0 && times.every((t) => t < Number(intent.atMs)) && rows.every((k) => loggedMs(k) <= now + 20000);
+  } catch { return false; }
+}
 const keepsLockTags = (wallet) => !!wallet && typeof wallet.lockKeptUnder === 'function';
 function logWitness(storage, federationId, seed, wallet) {
   try { return keepsLockTags(wallet) ? [...logRowsOf(storage, federationId, seed)].sort()[0] || '' : ''; } catch { return ''; }
@@ -22660,96 +23518,217 @@ async function lockWentOut(storage, { wallet, federationId, seed, intent, before
     return all.every((x) => (!witness || x.has(witness)) && !x.has(lockLogRow(tag))) ? null : undefined;
   } catch { return undefined; }
 }
+const arenaOutputOf = (o) => ({ contractId: String(o.computed_contract_id || '').toLowerCase(), fallbackAfter: Number(o.computed_fallback_after) });
+async function noneListed(storage, { wallet, tag, refundPk }) {
+  try {
+    const list = JSON.parse(await wallet.locksByRefundKey(refundPk)), known = txidsOf(recordsOf(storage, tag));
+    return Array.isArray(list) && list.every((x) => known.has(String(x && x.txid).toLowerCase()));
+  } catch { return false; }
+}
 function foundLock(said) {
   if (!/^[0-9a-f]{64}$/i.test(String((said && said.txid) || ''))) return undefined;
   const outs = (Array.isArray(said.outputs) ? said.outputs : []).filter((o) => o && (o.role === 'stake' || o.role === 'fee'));
   const claimPk = String(said.claim_pk || (outs[0] && outs[0].claim_pk) || '').toLowerCase();
+  const arena = said.arena === true;
   return { txid: String(said.txid).toLowerCase(), operation: String(said.operation || ''), submitted: lockSubmissionOf(said), claimPk: /^0[23][0-9a-f]{64}$/.test(claimPk) ? claimPk : null,
-    outputs: outs.map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration) })) };
+    ...(arena && Array.isArray(said.claim_keys) && said.claim_keys.length && said.threshold ? { arena: { claimKeys: said.claim_keys, threshold: said.threshold } } : {}),
+    outputs: outs.map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration), ...(arena ? arenaOutputOf(o) : {}) })) };
 }
 
-async function nameByWallet(storage, { roundId, playerPubkey, federationId, seed, wallet, tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, refundPk = null }) {
+const recordsOf = (storage, tag) => {
   const mine = [];
   for (const k of storageKeys(storage)) if (k === `arena.lock.intent.${tag}` || k === `arena.lock.saved.${tag}` || k.startsWith(`arena.lock.orphan.${tag}.`)) { const r = readJson(storage, k); if (r) mine.push([k, r]); }
-  const whole = (r) => !!(r.claimPk && Array.isArray(r.outputs) && r.outputs.length);
-  const open = mine.filter(([, r]) => r.state === 'intent' && lockInDoubt(r) && !(r.txid && whole(r))).sort((a, b) => Number(b[1].atMs || 0) - Number(a[1].atMs || 0));
+  return mine;
+};
+const wholeRecord = (r) => !!(Array.isArray(r.outputs) && r.outputs.length
+  && (r.arena || (r.submitted && r.submitted.arena === true) ? r.arena && r.arena.claimKeys && r.outputs.every((o) => o.contractId) : r.claimPk));
+const txidsOf = (records) => new Set(records.flatMap(([, r]) => [r.txid, r.outpoint && r.outpoint.txid, ...(r.refused || []).map((x) => x && x.txid)]).filter(Boolean).map((t) => String(t).toLowerCase()));
+const overTxids = (records) => txidsOf(records.map(([k, r]) => [k, r.gone || lockStateOf(r) === 'refused' ? r : { refused: r.refused }]));
+function keepFind(storage, tag, r, f) {
+  const key = `arena.lock.orphan.${tag}.${f.txid.slice(0, 16)}`;
+  if (storage.getItem(key) !== null) return;
+  putRoomy(storage, key, JSON.stringify({ body: r.body, refundPk: r.refundPk, arena: f.arena || r.arena, submitTag: r.submitTag, atMs: r.atMs, v: r.v, state: r.state, txid: f.txid, outputs: f.outputs, claimPk: f.claimPk }));
+}
+async function nameByWallet(storage, { roundId, playerPubkey, federationId, seed, wallet, tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, refundPk = null, marks = true, roundRead = true }) {
+  const mine = recordsOf(storage, tag);
+  const open = mine.filter(([, r]) => r.state === 'intent' && lockLooked(r) && !(r.txid && wholeRecord(r))).sort((a, b) => Number(b[1].atMs || 0) - Number(a[1].atMs || 0));
   if (!open.length || !wallet) return { open: open.length, asked: false };
-  const write = (k, r, found) => {
+  const write = (k, r, found) => onLockRecord({ roundId }, () => {
     const j = readJson(storage, k);   // the wallet was asked meanwhile: another try's intent is left as it is
-    if (sameTry(j, r) && (j.txid || null) === (r.txid || null) && !j.failed && !j.gone) putRoomy(storage, k, JSON.stringify({ ...j, ...found, foundMs: Date.now(), closed: 0, room: '' }));
-  };
-  const known = new Set(), rest = [];
-  for (const [, r] of mine) for (const t of [r.txid, r.outpoint && r.outpoint.txid, ...(r.refused || []).map((x) => x && x.txid)]) if (t) known.add(String(t).toLowerCase());
+    const own = !found.submitted && j && j.submitted && j.submitted.arena === true ? { submitted: j.submitted } : {};
+    if (!sameTry(j, r) || (j.txid || null) !== (r.txid || null) || (j.failed && !oldFailed(j)) || j.gone) return;
+    const { failed, ...was } = j;   // an old "failed" over a transaction the wallet names was wrong
+    putRoomy(storage, k, JSON.stringify({ ...was, ...found, ...own, foundMs: Date.now(), closed: 0, room: '' }));
+  });
+  const takes = (r, found) => !(oldFailed(r) && known.has(found.txid));
+  const known = txidsOf(mine), rest = [], names = [];
   for (const [k, r] of open) {
     const found = r.txid ? null : await lockWentOut(storage, { wallet, federationId, seed, intent: r });
-    if (found) { known.add(found.txid); write(k, r, found); } else rest.push([k, r]);
+    if (found && takes(r, found)) { known.add(found.txid); names.push([k, r, found]); } else rest.push([k, r]);
   }
-  if (!rest.length) return { open: open.length, asked: true };
-  if (typeof wallet.locksByRefundKey !== 'function') return { open: open.length, asked: false };
-  let list; try { list = JSON.parse(await wallet.locksByRefundKey(refundPk || toHex(refundKeyOf(playerPubkey)))); } catch { return { open: open.length, asked: false }; }
-  const named = (Array.isArray(list) ? list : []).map(foundLock).filter((f) => f && f.claimPk && f.outputs.some((o) => o.role === 'stake')).map((f) => ({ ...f, submitted: null }));
-  const free = named.filter((f) => !known.has(f.txid));
-  for (const [k, r] of rest) {
-    const found = r.txid ? named.find((f) => f.txid === String(r.txid).toLowerCase()) : free.shift();
-    if (found) write(k, r, found);
+  const lists = typeof wallet.locksByRefundKey === 'function';
+  let listed = null;   // every transaction the wallet's list names, when it answered with a list
+  if (lists) {   // asked even when the tag named one: it names the last try's transaction only
+    let list; try { list = JSON.parse(await wallet.locksByRefundKey(refundPk || toHex(refundKeyOf(playerPubkey)))); } catch { return { open: open.length, asked: false }; }
+    if (Array.isArray(list)) listed = list.map((x) => String(x && x.txid).toLowerCase());
+    const named = (Array.isArray(list) ? list : []).map(foundLock).filter((f) => f && (f.claimPk || f.submitted.arena === true) && f.outputs.some((o) => o.role === 'stake'))
+      .map((f) => ({ ...f, submitted: f.submitted.arena === true ? f.submitted : null }));
+    const free = named.filter((f) => !known.has(f.txid));
+    for (const [k, r] of rest) {
+      const found = r.txid ? named.find((f) => f.txid === String(r.txid).toLowerCase()) : free.shift();
+      if (found && takes(r, found)) names.push([k, r, found]);
+    }
+    const [, base] = open.find(([k]) => k === `arena.lock.intent.${tag}`) || open[0];
+    try { for (const f of free) keepFind(storage, tag, base, f); } catch { return { open: open.length, asked: false }; }
   }
-  return { open: open.length, asked: true };
+  for (const [k, r, found] of names) await write(k, r, found);
+  const main = readJson(storage, `arena.lock.intent.${tag}`);
+  if (marks && listed && main && listsKind(wallet, main)) {
+    await onLockRecord({ roundId }, () => {
+      markLooked(storage, { tag, federationId, seed, listed });
+      markAsked(storage, { tag, federationId, seed, roundRead });
+    });
+  }
+  return { open: open.length, asked: lists || !rest.length };
 }
 
 const STAKE_CHECKED = 'your earlier stake for this round is still being checked: no second stake is sent and nothing is paid now. Try again in a moment';
-const STAKE_IS_OUT = 'your stake for this round already went out: no second stake is sent, and it comes back by itself if the round does not take it';
-const STAKE_UNFINISHED = 'An earlier try to pay for this round did not finish, so this browser does not pay for it again. Nothing new was paid. Every other round is open to you.';
+const STAKE_OUT = 'your stake for this round already went out';
+const STAKE_IS_OUT = STAKE_OUT + ': no second stake is sent, and it comes back by itself if the round does not take it';
+const STAKE_UNFINISHED = 'This page got no answer about an earlier payment for this round, so it cannot tell whether your stake went out. To be safe, it pays nothing more for this round now. Other rounds are not affected by this.';
 const LOCK_ANSWER_MS = 10000;
 async function guardiansWord(wallet, sub) {
   const ask = sub && sub.arena === true ? wallet.arenaLockAccepted : wallet && wallet.lockAccepted;
   if (!sub || !sub.operation || typeof ask !== 'function') return 'open';
   try { await ask.call(wallet, JSON.stringify(sub)); return 'held'; } catch (e) { return lockRefusedByFederation(e) ? 'refused' : 'open'; }
 }
-const lockInDoubt = (r) => !!r && !r.failed && !r.gone && !!(r.txid || r.submitting || !(Number(r.v) >= 3));
+const lockInDoubt = (r) => !!r && !r.failed && !r.gone && !!(r.txid || r.submitting || !(Number(r.v) >= 4));   // an older page did not mark every hand-over
+const oldFailed = (r) => !!r && !!r.failed && !r.gone && !!r.submitting && r.failedRule !== 2 && !isShort(r.failed);
+const lockLooked = (r) => lockInDoubt(r) || oldFailed(r);
+const listsKind = (wallet, r) => typeof wallet.locksByRefundKey === 'function' && (!(r.arena || (r.submitted && r.submitted.arena === true)) || typeof wallet.arenaLockKeptUnder === 'function');
+function markLooked(storage, { tag, federationId, seed, listed }) {
+  const known = overTxids(recordsOf(storage, tag)), iKey = `arena.lock.intent.${tag}`, j = readJson(storage, iKey);
+  if (!oldFailed(j) || j.lookedMs || !listed.every((t) => known.has(t)) || !witnessHolds(storage, federationId, seed, j)) return;
+  try { storage.setItem(iKey, JSON.stringify({ ...j, lookedMs: Date.now() })); } catch { /* the read waits the 2 days */ }
+}
+function markAsked(storage, { tag, federationId, seed, roundRead }) {
+  const iKey = `arena.lock.intent.${tag}`, j = readJson(storage, iKey);
+  if (!oldFailed(j) || j.askedMs) return;
+  if (LOG_ROW.test(String(j.log || ''))) {
+    try { if (!storeKeysOf(storage, federationId, seed).includes(j.log)) return; } catch { return; }
+  } else if (j.federationId ? String(j.federationId).toLowerCase() !== toHex(federationId) : !roundRead) return;
+  try { storage.setItem(iKey, JSON.stringify({ ...j, askedMs: Date.now() })); } catch { /* asked again at the next look */ }
+}
+async function askOldFailed(storage, { who, iKey, intent, wallet, round, seed }) {
+  const refundPk = intent.refundPk || toHex(refundKeyOf(who.playerPubkey));
+  let list = null, went, timer = null;
+  const ask = async () => [JSON.parse(await wallet.locksByRefundKey(refundPk)), await lockWentOut(storage, { wallet, federationId: round.federationId, seed, intent })];
+  try {
+    if (typeof wallet.locksByRefundKey === 'function' && (!namedClaims(round) || typeof wallet.arenaLockKeptUnder === 'function'))
+      [list, went] = await Promise.race([ask(), new Promise((go) => { timer = setTimeout(() => go([null]), LOCK_ANSWER_MS); })]);
+  } catch { /* not answered */ } finally { clearTimeout(timer); }
+  return onLockRecord(who, () => {
+    const j = readJson(storage, iKey);
+    if (!Array.isArray(list) || !sameTry(j, intent)) throw new Error(STAKE_CHECKED);
+    if (!oldFailed(j)) return lockInDoubt(j) ? j : null;   // another tab asked meanwhile
+    const known = overTxids(recordsOf(storage, iKey.slice('arena.lock.intent.'.length)));   // one only named, not over, may be held
+    let proof = false;
+    if (list.every((x) => known.has(String(x && x.txid).toLowerCase())) && !(went && !known.has(went.txid))) proof = witnessHolds(storage, round.federationId, seed, j);
+    if (proof && went === undefined) throw new Error(STAKE_CHECKED);   // the tag did not say
+    if (proof) {
+      try { storage.setItem(iKey, JSON.stringify({ ...j, failedRule: 2, room: '' })); } catch { /* asked again the next time */ }
+      return null;
+    }
+    const { failed, ...open } = { ...j, refundPk, room: '' };
+    try { storage.setItem(iKey, JSON.stringify(open)); } catch { throw new Error(STAKE_CHECKED); }
+    return open;
+  });
+}
 async function askTheFederation(storage, ask) {
   let timer = null;
   const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(STAKE_CHECKED)), KEPT_LOCK_WAIT_MS); });
   try {
-    const at = await Promise.race([earlierStakeAt(storage, ask), late]);
-    if (!sameTry(readJson(storage, ask.iKey), ask.intent)) throw new Error(STAKE_CHECKED);   // the caller writes over this try's intent only
-    return at;
+    return await Promise.race([earlierStakeAt(storage, ask), late]);
   } finally { clearTimeout(timer); }
 }
 const sameTry = (j, r) => !!j && j.submitTag === r.submitTag && j.atMs === r.atMs;
-async function earlierStakeAt(storage, { iKey, intent, wallet, federationId, seed }) {
+async function earlierStakeAt(storage, { who, iKey, intent, wallet, federationId, seed }) {
   let r = intent, sub = r.submitted || null;
   if (!r.txid) {
     const found = await lockWentOut(storage, { wallet, federationId, seed, intent: r });
-    if (!found) return unnamedStake(storage, { iKey, intent, wallet, federationId, seed });
+    if (!found) return unnamedStake(storage, { who, iKey, intent, wallet, federationId, seed });
     r = { ...r, ...found, foundMs: Date.now() }; sub = found.submitted;
-    const j = readJson(storage, iKey);
-    if (sameTry(j, intent) && !j.txid && !j.failed && !j.gone) try { storage.setItem(iKey, JSON.stringify({ ...j, ...found, foundMs: r.foundMs, room: '' })); } catch { /* asked again the next time */ }
+    await onLockRecord(who, () => {
+      const j = readJson(storage, iKey);
+      if (sameTry(j, intent) && !j.txid && !j.failed && !j.gone) try { storage.setItem(iKey, JSON.stringify({ ...j, ...found, foundMs: r.foundMs, room: '' })); } catch { /* asked again the next time */ }
+    });
   } else if (!sub && r.submitTag && keepsLockTags(wallet)) {
     try { const said = JSON.parse(await wallet.lockKeptUnder(r.submitTag)); if (said && String(said.txid).toLowerCase() === String(r.txid).toLowerCase()) sub = lockSubmissionOf(said); } catch { /* the federation is asked all the same */ }
   }
-  const arena = !!sub && sub.arena === true;
+  const arena = !!r.arena || (!!sub && sub.arena === true);   // a find by refund key has no submission
   const at = (r.outputs || []).find((o) => o && o.role === 'stake'), outIdx = at ? Number(at.outIdx) : 0;
   let st;
   try { st = JSON.parse(await (arena ? wallet.arenaLockStatus(String(r.txid), outIdx) : wallet.lockStatus(String(r.txid), outIdx))); } catch { throw new Error(STAKE_CHECKED); }
   if (st && st.stored) return { state: 'held', intent: r, submitted: sub };
   let timer = null;
-  const said = await Promise.race([guardiansWord(wallet, sub), new Promise((go) => { timer = setTimeout(() => go('open'), LOCK_ANSWER_MS); })]);
+  const asked = (async () => guardiansWord(wallet, sub || (arena ? null : await listedSubmission(storage, { iKey, r, wallet }))))();
+  const said = await Promise.race([asked, new Promise((go) => { timer = setTimeout(() => go('open'), LOCK_ANSWER_MS); })]);
   clearTimeout(timer);
+  if (said !== 'held') await onlyRefusedBesides(storage, { iKey, intent, r, wallet });
   if (said !== 'open') return { state: said, intent: r, submitted: sub };
   throw new Error(STAKE_CHECKED);
 }
-async function unnamedStake(storage, { iKey, intent, wallet, federationId, seed }) {
-  const [, , , id, player] = iKey.split('.');
+const stockSubmission = (storage, iKey, f) => recordsOf(storage, iKey.slice('arena.lock.intent.'.length)).map(([, x]) => x.submitted)
+  .find((x) => !!x && String(x.txid).toLowerCase() === f.txid) || { ...f.submitted, block_count_at_lock: 0, expiry_delta: 0 };
+async function listedSubmission(storage, { iKey, r, wallet }) {
+  try {
+    const f = JSON.parse(await wallet.locksByRefundKey(r.refundPk)).map(foundLock).find((x) => x && x.txid === String(r.txid).toLowerCase());
+    return f && f.submitted.arena !== true ? stockSubmission(storage, iKey, f) : null;
+  } catch { return null; }
+}
+async function onlyRefusedBesides(storage, { iKey, intent, r, wallet }) {
+  if (typeof wallet.locksByRefundKey !== 'function') return;
+  let others;
+  try {
+    others = JSON.parse(await wallet.locksByRefundKey(r.refundPk)).map(foundLock).filter((f) => f && f.txid !== String(r.txid).toLowerCase() && f.outputs.some((o) => o.role === 'stake'));
+  } catch { throw new Error(STAKE_CHECKED); }
+  const mine = recordsOf(storage, iKey.slice('arena.lock.intent.'.length)).map(([, x]) => x);
+  const words = await Promise.all(others.map(async (f) => {
+    const arena = !!r.arena || f.submitted.arena === true, outIdx = f.outputs.find((o) => o.role === 'stake').outIdx;
+    const same = (x) => !!x && String(x.txid).toLowerCase() === f.txid;
+    if (!arena && mine.some((x) => (x.refused || []).some(same))) return 'refused';
+    const sub = arena ? f.submitted : stockSubmission(storage, iKey, f);
+    let timer = null;
+    const word = (async () => {
+      try { if (JSON.parse(await (arena ? wallet.arenaLockStatus(f.txid, outIdx) : wallet.lockStatus(f.txid, outIdx))).stored) return 'held'; } catch { return 'open'; }
+      return guardiansWord(wallet, sub);
+    })();
+    try { return await Promise.race([word, new Promise((go) => { timer = setTimeout(() => go('open'), LOCK_ANSWER_MS); })]); } finally { clearTimeout(timer); }
+  }));
+  const held = others.find((f, i) => words[i] === 'held');
+  if (held) {
+    const tag = iKey.slice('arena.lock.intent.'.length), j = readJson(storage, iKey);
+    if (!sameTry(j, intent)) throw new Error(STAKE_CHECKED);
+    try { if (!txidsOf(recordsOf(storage, tag)).has(held.txid)) keepFind(storage, tag, r, held); } catch { throw new Error(STAKE_CHECKED); }
+    closeStake(storage, iKey, j);
+    throw new Error(STAKE_IS_OUT);
+  }
+  if (words.includes('open')) throw new Error(STAKE_CHECKED);
+}
+async function unnamedStake(storage, { who, iKey, intent, wallet, federationId, seed }) {
   try {
     if (intent.submitTag && keepsLockTags(wallet)) JSON.parse(await wallet.lockKeptUnder(intent.submitTag));
-    const got = await nameByWallet(storage, { roundId: fromHex(id), tag: `${id}.${player}`, refundPk: intent.refundPk, federationId, seed, wallet });
+    const got = await nameByWallet(storage, { ...who, refundPk: intent.refundPk, federationId, seed, wallet });
     if (!got.asked && typeof wallet.locksByRefundKey === 'function') throw new Error('no answer');
   } catch { throw new Error(STAKE_CHECKED); }
-  const j = readJson(storage, iKey);
-  if (!sameTry(j, intent)) throw new Error(STAKE_CHECKED);
-  if (j.txid) return earlierStakeAt(storage, { iKey, intent: j, wallet, federationId, seed });
-  closeStake(storage, iKey, j);
-  throw new Error(STAKE_UNFINISHED);
+  const j = await onLockRecord(who, () => {
+    const now = readJson(storage, iKey);
+    if (!sameTry(now, intent)) throw new Error(STAKE_CHECKED);
+    if (!now.txid) closeStake(storage, iKey, now);
+    return now;
+  });
+  if (!j.txid) throw new Error(STAKE_UNFINISHED);
+  return earlierStakeAt(storage, { who, iKey, intent: j, wallet, federationId, seed });
 }
 function closeStake(storage, iKey, j) { try { storage.setItem(iKey, JSON.stringify({ ...j, room: '', closed: Date.now() })); } catch { /* said again at the next PLAY */ } }
 function roundsNotPaidAgain(storage, { seed, curve }) {
@@ -22776,40 +23755,65 @@ function keepHeldLock(storage, { roundId, playerPubkey, federationId, seed, inte
   if (old && lockStateOf(old) === 'refused')
     putRoomy(storage, `arena.lock.orphan.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}.${Number(old.refusedMs || old.stateMs || Date.now())}`, JSON.stringify(old));
   storage.removeItem(iKey);
-  try { saveLock(storage, { roundId, playerPubkey, stake: { preimage, body }, lock, federationId, state: 'accepted', stakeMsat: intent.stakeMsat }); }
+  try { saveLock(storage, { roundId, playerPubkey, stake: { preimage, body }, lock, federationId, state: 'accepted', press: intent.press || null, owner: intent.owner || null, pressedMs: intent.pressedMs || 0, closeMs: intent.closeMs || 0, stakeMsat: intent.stakeMsat }); }
   catch (e) { try { storage.setItem(iKey, was); } catch { /* nothing left to write it to */ } throw e; }
 }
 const stakeInDoubt = (storage, { roundId, playerPubkey }) => !['submitted', 'accepted', 'committed'].includes(lockRecordOf(storage, { roundId, playerPubkey }).state)
-  && lockInDoubt(readJson(storage, lockIntentKey(roundId, playerPubkey)));
+  && [lockInDoubt, oldFailed].some((is) => is(readJson(storage, lockIntentKey(roundId, playerPubkey))));
 async function takeUpStake(storage, { round, roundId, playerPubkey, seed, client }) {
-  const iKey = lockIntentKey(roundId, playerPubkey);
-  return exclusively(`arena.lock.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, async () => {
-    if (!stakeInDoubt(storage, { roundId, playerPubkey })) return 'none';
-    const intent = readJson(storage, iKey);
-    if (!hasLocks() && Date.now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) throw new Error(STAKE_CHECKED);
-    const at = await askTheFederation(storage, { iKey, intent, wallet: client, federationId: round.federationId, seed });
-    if (at.state === 'held') keepHeldLock(storage, { roundId, playerPubkey, federationId: round.federationId, seed, ...at });
-    else storage.setItem(iKey, JSON.stringify({ ...at.intent, room: '', gone: Date.now() }));
+  const who = { roundId, playerPubkey }, iKey = lockIntentKey(roundId, playerPubkey);
+  let intent = await exclusively(lockName(roundId), async () => (stakeInDoubt(storage, who) ? readJson(storage, iKey) : null));
+  if (oldFailed(intent)) intent = await askOldFailed(storage, { who, iKey, intent, wallet: client, round, seed });
+  if (!intent) return 'none';
+  if (!hasLocks() && Date.now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) throw new Error(STAKE_CHECKED);
+  const unsent = Number(intent.v) === 3 && !intent.submitting && !intent.txid && !namedClaims(round);
+  const at = unsent ? { state: 'refused', intent } : await askTheFederation(storage, { who, iKey, intent, wallet: client, federationId: round.federationId, seed });
+  return onLockRecord(who, () => {
+    if (!sameTry(readJson(storage, iKey), intent)) {
+      if (['accepted', 'committed'].includes(lockRecordOf(storage, who).state)) return 'held';   // another tab took it up meanwhile
+      throw new Error(STAKE_CHECKED);
+    }
+    if (at.state === 'held') keepHeldLock(storage, { ...who, federationId: round.federationId, seed, ...at });
+    else storage.setItem(iKey, JSON.stringify({ ...at.intent, press: undefined, room: '', gone: Date.now() }));
     return at.state;
   });
 }
 
+const STILL_PLACED = 'Your earlier choice for this round is still being placed. Nothing was locked for this one; try again in a moment';
+const firstChoiceSaid = (words = '') => `Your stake for this round belongs to ${words ? `your first choice: ${words}. That one is sent.` : 'the choice you made first in the game, and that one is sent.'} Nothing was locked for this one.`;
 const LOCK_INTENT_LIVE_MS = 120000;
+const settleLock = (storage, who, { txid }, to, patch) => onLockRecord(who, () => {
+  const { state, record } = lockRecordOf(storage, who);
+  if (state === 'submitted' && record.outpoint && record.outpoint.txid === toHex(txid)) stepLockRecord(storage, who, to, patch);
+  return savedLock(storage, who);
+});
 const LOCK_RECORD_ROOM = 2400;
-const exclusively = (name, fn) => {
-  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null;
+const exclusively = async (name, fn) => {
+  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null, BUSY = {};
   if (!locks || typeof locks.request !== 'function') return fn();
-  return locks.request(name, { ifAvailable: true }, (held) => (held ? fn()
-    : Promise.reject(new Error('another tab is locking this round\'s stake for this player right now: no second lock is made'))));
+  for (let n = 0; n < 4; n++) {
+    if (n) await new Promise((r) => setTimeout(r, 150));
+    const got = await locks.request(name, { ifAvailable: true }, (held) => (held ? fn() : BUSY));
+    if (got !== BUSY) return got;
+  }
+  throw new Error('another tab is locking this round\'s stake right now: no second lock is made');
 };
 
 async function keptLockStake(ask) {
-  const { storage, roundId, playerPubkey, stake, federationId = null } = ask;
+  const { storage, roundId, playerPubkey, stake, federationId = null, oneEntry = false } = ask;
+  const owner = ask.owner || { wallet: ask.seed instanceof Uint8Array ? toHex(ask.seed).slice(0, 16) : null, order: Number(ask.order) || 0, framed: false };
+  const closeMs = Number(ask.closeMs) || Number(ask.round && ask.round.entryCloseMs) || 0;   // the last moment an entry can go in
   if (!storage || !(roundId instanceof Uint8Array) || !(playerPubkey instanceof Uint8Array)) return lockStakeNow(ask);
   const who = { roundId, playerPubkey };
   const tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
+  const before = readJson(storage, lockIntentKey(roundId, playerPubkey));
+  if (stakeInDoubt(storage, who) && (oldFailed(before) || Date.now() - Number(before.atMs || 0) >= LOCK_INTENT_LIVE_MS)) {
+    const client = await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) });
+    if (await takeUpStake(storage, { round: ask.round, ...who, seed: ask.seed, client }) === 'held')
+      throw new Error(STAKE_OUT + ' and the federation holds it: no second stake is sent. Tap PLAY again to go on with it');
+  }
   let noted = false;   // kanban #7781: this call wrote the round's unanswered collect record
-  return exclusively(`arena.lock.${tag}`, async () => {
+  return exclusively(lockName(roundId), async () => {
     const now = lockRecordOf(storage, who);
     if (['submitted', 'accepted', 'committed'].includes(now.state))
       throw new Error(`no second lock is made for this round: this player's stake lock for it is already ${now.state}`);
@@ -22820,31 +23824,27 @@ async function keptLockStake(ask) {
       let kept = r;
       if (!r.failed && !r.gone && Date.now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS)
         throw new Error('another tab is locking this round\'s stake for this player right now: no second lock is made');
-      if (lockInDoubt(r)) {
-        const wallet = await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) });
-        const at = await askTheFederation(storage, { iKey, intent: r, wallet, federationId: ask.round.federationId, seed: ask.seed });
-        if (at.state === 'held') {
-          keepHeldLock(storage, { roundId, playerPubkey, federationId: ask.round.federationId, seed: ask.seed, ...at });
-          throw new Error('your stake for this round already went out and the federation holds it: no second stake is sent. Tap PLAY again to go on with it');
-        }
-        kept = { ...at.intent, gone: Date.now() };
-      }
+      if (lockLooked(r)) throw new Error(STAKE_CHECKED);   // began, or came back, since it was asked above
       if (!r.failed || (r.refused && r.refused.length)) {   // one that failed in a relock still names the refused transaction
-        const o = kept;
+        const o = { ...kept, press: undefined };   // no entry goes out under it any more, so no key or salt lies there (kanban #7814)
         try { putRoomy(storage, `arena.lock.orphan.${tag}.${Number(o.atMs || 0)}`, JSON.stringify(o)); } catch { /* the next intent is refused for room below */ }
         console.warn(`[arena] #1162 an earlier stake lock for this round did not finish (${o.txid ? `transaction ${String(o.txid).slice(0, 16)}… submitted` : 'nothing answered'}): kept as arena.lock.orphan.${tag}.*`);
       }
     }
     if (now.state === 'refused') {
       const r = now.record;
-      putRoomy(storage, `arena.lock.orphan.${tag}.${Number(r.refusedMs || r.stateMs || Date.now())}`, JSON.stringify(r));
+      putRoomy(storage, `arena.lock.orphan.${tag}.${Number(r.refusedMs || r.stateMs || Date.now())}`, JSON.stringify({ ...r, press: undefined }));
       console.warn(`[arena] #1584 an earlier stake lock for this round was refused by the guardians (transaction ${String((r.outpoint && r.outpoint.txid) || '').slice(0, 16)}…): kept as arena.lock.orphan.${tag}.*`);
     }
+    if (stakesOf(storage, toHex(roundId), { tab16: owner.wallet, frame: owner.framed, closeMs, oneEntry }).some((l) => (l.blocks || (l.row === 6 && l.second)) && l.player16 !== toHex(playerPubkey).slice(0, 16)))
+      throw new Error(STILL_PLACED);
     lockRecordStep(now.state, 'intent');
-    const atMs = Date.now();
+    const atMs = Date.now(), pressedMs = Number(ask.pressedMs) || atMs;
     const submitTag = `arena.lock.${tag}.${atMs}`;
-    putRoomy(storage, iKey, JSON.stringify({ v: 3, state: 'intent', atMs, submitTag, log: '', preimage: toHex(stake.preimage), body: toHex(stake.body || new Uint8Array(0)),
-      amountMsat: String(lockAmountMsat(ask.round, ask.donationMsat || 0n)), stakeMsat: String(stakeOf(ask.round)), refundPk: toHex(refundKeyOf(playerPubkey)), txid: null, room: '-'.repeat(LOCK_RECORD_ROOM) }));
+    const keys = namedClaims(ask.round) ? namedClaimKeys(ask.round) : null;
+    const arenaKeys = keys ? { arena: { claimKeys: keys.seatKeys.map((k) => toHex(k)), threshold: keys.threshold } } : {};
+    putRoomy(storage, iKey, JSON.stringify({ v: 4, state: 'intent', atMs, pressedMs, closeMs, owner, submitTag, log: '', press: ask.press || null, preimage: toHex(stake.preimage), body: toHex(stake.body || new Uint8Array(0)),
+      amountMsat: String(lockAmountMsat(ask.round, ask.donationMsat || 0n)), stakeMsat: String(stakeOf(ask.round)), refundPk: toHex(refundKeyOf(playerPubkey)), txid: null, ...arenaKeys, room: '-'.repeat(LOCK_RECORD_ROOM) }));
     let made, asked = null;
     try {
       made = await lockStakeNow({ ...ask, submitTag, onSubmitting: (client = null) => {
@@ -22857,8 +23857,8 @@ async function keptLockStake(ask) {
         try {
           const r = readJson(storage, iKey) || {};
           const outputs = ((sub && sub.outputs) || []).filter((o) => o && (o.role === 'stake' || o.role === 'fee'))
-            .map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration) }));
-          const more = { txid: String((sub && sub.txid) || ''), operation: String((sub && sub.operation) || ''), outputs, claimPk: ask.claimKey && ask.claimKey.claimPk ? toHex(ask.claimKey.claimPk) : null };
+            .map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration), ...(sub.arena === true ? arenaOutputOf(o) : {}) }));
+          const more = { txid: String((sub && sub.txid) || ''), operation: String((sub && sub.operation) || ''), outputs, claimPk: !(sub && sub.arena === true) && ask.claimKey && ask.claimKey.claimPk ? toHex(ask.claimKey.claimPk) : null };
           const roomed = (x) => JSON.stringify({ ...r, room: '-'.repeat(Math.max(0, LOCK_RECORD_ROOM - 200 - JSON.stringify(x).length - JSON.stringify(r.refused || []).length)), ...x });
           try { storage.setItem(iKey, roomed({ ...more, submitted: lockSubmissionOf(sub) })); } catch { storage.setItem(iKey, roomed(more)); }
         } catch { /* the intent without it */ }
@@ -22873,16 +23873,18 @@ async function keptLockStake(ask) {
       let r = readJson(storage, iKey), before = null, never = false;
       try { before = logRowsOf(storage, ask.round.federationId, ask.seed); } catch { /* the wallet's answer is no proof then */ }   // before any await
       if (r && r.submitTag !== submitTag && !String(r.submitTag || '').startsWith(`${submitTag}.r`)) throw e;   // another try's
+      if (r && !r.txid && r.submitting && !keepsLockTags(asked) && !isShort(e)) throw e;
       if (r && !r.txid && r.submitting && keepsLockTags(asked)) {
         let timer = null;
-        const went = await Promise.race([before ? lockWentOut(storage, { wallet: asked, federationId: ask.round.federationId, seed: ask.seed, intent: r, before }) : undefined,
+        const went = await Promise.race([before ? lockWentOut(storage, { wallet: asked, federationId: ask.round.federationId, seed: ask.seed, intent: r, before })
+          .then(async (w) => (w === null && namedClaims(ask.round) && !(await noneListed(storage, { wallet: asked, tag, refundPk: r.refundPk })) ? undefined : w)) : undefined,
           new Promise((go) => { timer = setTimeout(() => go(undefined), LOCK_ANSWER_MS); })]);
         clearTimeout(timer);
         if (went === undefined || !sameTry(readJson(storage, iKey), r)) throw e;
         never = went === null;
         if (went) { r = { ...r, ...went, foundMs: Date.now() }; try { storage.setItem(iKey, JSON.stringify({ ...r, room: '' })); } catch { /* found again by its tag */ } }
       }
-      if (r && !r.txid && (never || !(r.refused && r.refused.length))) { try { storage.setItem(iKey, JSON.stringify({ ...r, failed: String((e && e.message) || e).slice(0, 200) })); } catch { storage.removeItem(iKey); }
+      if (r && !r.txid && (never || !(r.refused && r.refused.length))) { try { storage.setItem(iKey, JSON.stringify({ ...r, press: undefined, failed: String((e && e.message) || e).slice(0, 200), failedRule: 2 })); } catch { storage.removeItem(iKey); }
         if (noted) dropUnanswered(storage, ask);   // kanban #7781: nothing went out, so nothing is looked for
       } else if (r && r.txid && lockRefusedByFederation(e)) {
         try { storage.setItem(iKey, JSON.stringify({ ...r, room: '', gone: Date.now() })); if (noted) dropUnanswered(storage, ask); } catch { /* the looks settle it */ }
@@ -22893,14 +23895,14 @@ async function keptLockStake(ask) {
     const intentNow = storage.getItem(iKey);
     storage.removeItem(iKey);
     try {
-      saveLock(storage, { ...who, stake, lock: made, federationId, state: made.accepted ? 'submitted' : 'accepted', stakeMsat: stakeOf(ask.round) });
+      saveLock(storage, { ...who, stake, lock: made, federationId, press: ask.press || null, owner, pressedMs, closeMs, state: made.accepted ? 'submitted' : 'accepted', stakeMsat: stakeOf(ask.round) });
     } catch (e) {
       kept = false;
       try { if (intentNow) storage.setItem(iKey, intentNow); } catch { /* nothing left to write it to */ }
       console.error(`[arena] #1162 the stake lock is made and could not be kept in this browser (${e && e.message}): the entry still names it; the intent keeps its transaction`);
     }
     if (made.accepted && kept) {
-      made.accepted.then(() => { try { stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now() }, { expect: ['submitted'] }); } catch { /* committed already */ } }, (e) => {
+      made.accepted.then(() => settleLock(storage, who, made.outpoint, 'accepted', { acceptedMs: Date.now() }).catch(() => { /* read again at the next load */ }), (e) => {
         if (federationId && lockRefusedByFederation(e)) {
           try { recordRefusedLock(storage, federationId, { roundId, playerPubkey, txid: toHex(made.outpoint.txid), msat: lockRowMsat(made) }); } catch { /* no row, the money is not touched */ }
         }
@@ -22929,7 +23931,7 @@ function recordRefusedLock(storage, federationId, { roundId, playerPubkey, txid,
 
 const lockSubmissionOf = (s) => { const o = { ...s }; delete o.timing; return o; };   // the lock client's timings are not kept
 
-function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted', stakeMsat = null }) {
+function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted', press = null, owner = null, pressedMs = 0, closeMs = 0, stakeMsat = null }) {
   const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
     + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
   const was = lockRecordOf(storage, { roundId, playerPubkey }).state;
@@ -22941,7 +23943,7 @@ function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = 
     ...(stakeMsat ? { stakeMsat: String(stakeMsat) } : {}),   // what the entry stakes (kanban #7545): the lock itself holds it less the fee and the donation
     preimage: toHex(stake.preimage), body: toHex(stake.body),
     outpoint: { txid: toHex(lock.outpoint.txid), outIdx: String(lock.outpoint.outIdx) },
-    fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null,
+    fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null, ...(press ? { press } : {}), ...(owner ? { owner } : {}), ...(pressedMs ? { pressedMs, closeMs } : {}),   // kanban #7814
     feeLock: lock.feeLock ? { preimage: toHex(lock.feeLock.preimage),
       outpoint: { txid: toHex(lock.feeLock.outpoint.txid), outIdx: String(lock.feeLock.outpoint.outIdx) },
       fields: lockFieldsToJson(lock.feeLock.fields) } : null,
@@ -22954,7 +23956,7 @@ function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = 
   if (federationId && donated > 0n) ledgerAppend(storage, federationId, { kind: 'donation', msat: String(donated), round: toHex(roundId) });
 }
 
-const savedLockRaw = (storage, { roundId, playerPubkey }) => { try { return storage.getItem(savedLockKey(roundId, playerPubkey)); } catch { return null; } };
+const savedLockRaw = (storage, { roundId, playerPubkey }) => { const r = readJson(storage, savedLockKey(roundId, playerPubkey)); return r ? JSON.stringify({ ...r, press: undefined }) : null; };
 function takeSavedLock(storage, { roundId, playerPubkey, raw, aside = false }) {
   try {
     if (typeof raw !== 'string' || raw.length > 16384) return false;
@@ -22968,6 +23970,13 @@ function takeSavedLock(storage, { roundId, playerPubkey, raw, aside = false }) {
     if (!l || [l.lock, l.lock.feeLock].some((x) => x && toHex(x.fields.refundPk) !== mine)) return false;
     storage.setItem(savedLockKey(roundId, playerPubkey), raw); return true;
   } catch { return false; }
+}
+function keptStakeMsat(r) {
+  try {
+    if (!r.stakeMsat && (!r.outpoint || !r.fields || !r.fields.amountMsat)) return null;
+    const msat = r.stakeMsat ? BigInt(r.stakeMsat) : BigInt(r.fields.amountMsat) + BigInt((r.feeLock && r.feeLock.fields.amountMsat) || 0) + (r.donations || []).reduce((t, d) => t + BigInt(d.amountMsat || 0), 0n);
+    return msat > 0n ? msat : null;
+  } catch { return null; }
 }
 function savedLock(storage, { roundId, playerPubkey }) {
   let raw = null;
@@ -22987,7 +23996,7 @@ function savedLock(storage, { roundId, playerPubkey }) {
         fields: lockFieldsFromJson(j.feeLock.fields) } : null,
       donations: (j.donations || []).map((d) => ({ txid: fromHex(d.txid), outIdx: BigInt(d.outIdx), recipientPk: fromHex(d.recipientPk), amountMsat: BigInt(d.amountMsat) })) },
     committedTo: j.committedTo || null,
-    state: lockStateOf(j), entry: j.entry || j.committedTo || null, stakeMsat: j.stakeMsat ? BigInt(j.stakeMsat) : null,
+    state: lockStateOf(j), entry: j.entry || j.committedTo || null, stakeMsat: keptStakeMsat(j),
   };
 }
 
@@ -23003,11 +24012,7 @@ async function reconcileKeptLock(storage, { roundId, playerPubkey, client, waitM
   try {
     for (let i = 0; ; i++) {
       const at = await Promise.race([(async () => JSON.parse(await lockStatusOf(client, kept.lock.fields, txid, outIdx)))(), settled, limit]);
-      if (at && at.stored) {
-        const now = savedLock(storage, who);
-        if (now && now.state === 'submitted' && toHex(now.lock.outpoint.txid) === txid) stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now(), readFrom: 'lockStatus' }, { expect: ['submitted'] });
-        return savedLock(storage, who);
-      }
+      if (at && at.stored) return settleLock(storage, who, kept.lock.outpoint, 'accepted', { acceptedMs: Date.now(), readFrom: 'lockStatus' });
       const next = at === 'held' || at === 'refused' || at === 'late' ? at : open && i >= 2 ? 'late' : await Promise.race([after(waitMs, null), settled, limit]);
       if (next === 'late') throw new Error(STAKE_CHECKED);
       if (next) return savedLock(storage, who);
@@ -23025,16 +24030,17 @@ async function settleKeptLock(storage, { roundId, playerPubkey, client } = {}) {
   const kept = savedLock(storage, who);
   if (!kept || toHex(kept.lock.outpoint.txid) !== String(sub.txid).toLowerCase()) return { said: 'open', booked: false };
   const booked = said === 'refused' && recordRefusedLock(storage, j.federationId, { roundId, playerPubkey, txid: String(sub.txid), msat: lockRowMsat(kept.lock) });
-  if (kept.state === 'submitted') stepLockRecord(storage, who, said === 'held' ? 'accepted' : 'refused', { [said === 'held' ? 'acceptedMs' : 'refusedMs']: Date.now(), readFrom: 'lockAccepted' }, { expect: ['submitted'] });
+  await settleLock(storage, who, kept.lock.outpoint, said === 'held' ? 'accepted' : 'refused', { [said === 'held' ? 'acceptedMs' : 'refusedMs']: Date.now(), readFrom: 'lockAccepted' });
   return { said, booked };
 }
 
 function keptLockUse(kept, { entry = null, beforeStart = false, beforeClose = false, orderMsat = null } = {}) {
   const said = keptLockSaid(kept, { entry, beforeStart, beforeClose });
-  const held = said.use === 'reuse' ? kept.stakeMsat : null;
-  if (!held || orderMsat === null || orderMsat === undefined || BigInt(held) === BigInt(orderMsat)) return said;
+  const held = said.use === 'reuse' ? kept.stakeMsat : undefined, none = 'Nothing was locked for this one: tap again for it.';
+  if (held === undefined || orderMsat === null || orderMsat === undefined || (held !== null && BigInt(held) === BigInt(orderMsat))) return said;
+  if (held === null) return { use: 'other', kept, why: `An earlier order in this round was locked and not placed, and its amount cannot be read. ${none} It comes back when that lock ends` };
   const sat = String(BigInt(held) / 1000n);
-  return { use: 'other', kept, why: `An earlier order of ${sat} sat in this round was locked and not placed. Nothing was locked for this one: tap again for it. The ${sat} sat come back when that lock ends` };
+  return { use: 'other', kept, why: `An earlier order of ${sat} sat in this round was locked and not placed. ${none} The ${sat} sat come back when that lock ends` };
 }
 
 function keptLockSaid(kept, { entry, beforeStart, beforeClose }) {
@@ -23054,32 +24060,20 @@ function keptLockSaid(kept, { entry, beforeStart, beforeClose }) {
       + 'no second deposit - the run cannot be resumed after a reload, and its payout and stake are collected after the window' };
 }
 
-function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid }) {
+function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid, outpoint = null, press = null }) {
   const now = lockRecordOf(storage, { roundId, playerPubkey });
   if (now.state === 'none' || now.state === 'intent') return false;
   const id = toHex(eid);
   const named = now.record.entry || now.record.committedTo || null;
   if (named && named !== id) throw new Error(`this stake lock is named in entry ${named.slice(0, 16)}…, and one lock is one entry: entry ${id.slice(0, 16)}… is not sent with it`);
   if (now.state === 'refused') throw new Error('this stake lock was refused by the guardians: no entry is sent with it');
+  const at = now.record.outpoint;
+  if (outpoint && at && (toHex(outpoint.txid) !== at.txid || String(outpoint.outIdx) !== at.outIdx)) throw new Error('this entry was made for an earlier stake lock of this round, and a newer one is kept: it is not sent');
   if (named === id) return true;
-  putRoomy(storage, now.key, JSON.stringify({ ...now.record, entry: id }));
+  putRoomy(storage, now.key, JSON.stringify({ ...now.record, entry: id, ...(press ? { press } : {}) }));
   return true;
 }
-
-function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null }) {
-  const now = lockRecordOf(storage, { roundId, playerPubkey });
-  if (now.state === 'none' || now.state === 'intent' || now.record.committedTo || !now.record.entry) return false;
-  if (!locks || !(locks.asked > 0) || locks.answered !== locks.asked) return false;
-  if (!entries || String(entries.entryId || '').toLowerCase() !== String(now.record.entry).toLowerCase()
-    || !(entries.asked > 0) || entries.answered !== entries.asked || entries.heldBy.length) return false;
-  const at = now.record.outpoint ? `${String(now.record.outpoint.txid)}:${String(now.record.outpoint.outIdx)}` : null;
-  const named = (locks || []).some((l) => String(l.entryId || '').toLowerCase() === String(now.record.entry).toLowerCase()
-    || (at && l.outpoint && `${toHex(l.outpoint.txid)}:${String(l.outpoint.outIdx)}` === at));
-  if (named) return false;
-  const { entry: _gone, ...rest } = now.record;
-  putRoomy(storage, now.key, JSON.stringify(rest));
-  return true;
-}
+const nameLockEntry = (storage, said) => onLockRecord(said, () => bindLockEntry(storage, said));
 
 async function entryHeldAt({ entryId, nodes, fetcher = fetch } = {}) {
   const id = typeof entryId === 'string' ? entryId.toLowerCase() : toHex(entryId);
@@ -23109,15 +24103,18 @@ async function ownEntrySeated({ entryIds, nodes, fetcher = fetch } = {}) {
   return null;
 }
 
-function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
+function markLockCommitted(storage, { roundId, playerPubkey, entryId, outpoint = null }) {
   const who = { roundId, playerPubkey };
   const now = lockRecordOf(storage, who);
   if (now.state === 'none' || now.state === 'intent') return;
+  const at = now.record.outpoint;
+  if (outpoint && at && (toHex(outpoint.txid) !== at.txid || String(outpoint.outIdx) !== String(at.outIdx))) { console.warn('[arena] #7814 a seat committed an earlier stake lock of this round: the newer one stays as it is'); return; }
   const id = toHex(entryId);
   const named = now.state === 'committed' ? now.record.committedTo : now.record.entry;
   if (named && named !== id) { console.error(`[arena] #1162 the stake lock is ${now.state === 'committed' ? 'committed to' : 'named in'} entry ${String(named).slice(0, 16)}…; a commit to ${id.slice(0, 16)}… is not written`); return; }
   if (now.state === 'committed') return;
-  try { stepLockRecord(storage, who, 'committed', { committedTo: id, entry: id }); } catch (e) { console.error(`[arena] #1162 ${e.message}`); return; }
+  if (now.record.givenUp) { console.log(`[arena] #7814 entry ${id.slice(0, 16)}… was given up: the seats' yes is not noted`); return; }
+  try { stepLockRecord(storage, who, 'committed', { committedTo: id, entry: id, ...orderKeyLeft(now.record) }); } catch (e) { console.error(`[arena] #1162 ${e.message}`); return; }
   const round = toHex(roundId), player = toHex(playerPubkey).slice(0, 16);
   for (const k of storageKeys(storage)) {
     if (!k.startsWith(LEDGER_PREFIX) || k.startsWith(LEDGER_READ_PREFIX)) continue;
@@ -23127,6 +24124,10 @@ function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
     for (const r of rows) if (r.kind === 'stake' && r.round === round && r.player === player && !r.entry) { r.entry = toHex(entryId); changed = true; }
     if (changed) { try { storage.setItem(k, JSON.stringify(rows)); } catch { /* kept as it was */ } }
   }
+}
+
+function seatCommittedLock(storage, said) {
+  return onLockRecord(said, () => markLockCommitted(storage, said)).catch((e) => console.error(`[arena] #7814 the commit is not noted on the stake lock: ${e && e.message}`));
 }
 
 const LOCKS_PER_SEAT = 8;
@@ -23162,7 +24163,7 @@ async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch } = {}) 
         const [txid, outIdx] = l.outpoint.split(':');
         let lock, key;
         try {
-          lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId };
+          lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId, ...(l.refused === true ? { refused: true } : {}) };
           key = `${l.outpoint}|${JSON.stringify(l.fields)}|${(l.entryId || '').toLowerCase()}`;
         } catch { continue; }
         if (toHex(lock.fields.refundPk) !== refund) continue;
@@ -23187,6 +24188,7 @@ async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch } = {}) 
       const { key, lock } = a.got[i];
       if (!keys.includes(key)) { if (keys.length >= LOCKS_PER_SEAT) continue; keys.push(key); }
       if (!named.has(key)) named.set(key, { lock, origins: new Set(), seats: new Set(), rank: Infinity });
+      if (lock.refused) named.get(key).lock.refused = true;
       named.get(key).origins.add(origin); named.get(key).seats.add(a.base);
     }
     perOrigin.push(keys);
@@ -23251,13 +24253,14 @@ async function storedIdAt(client, l) {
 const contractIdVia = (LockClient) => (LockClient && typeof LockClient.outgoingContractId === 'function'
   ? (f) => LockClient.outgoingContractId(JSON.stringify(lockFieldsToJson(f))) : null);
 async function heldByGuardians(client, locks, contractIdOf = null) {
-  if (!client) return [...(locks || [])];
-  const out = [];
+  if (!client) return Object.assign([...(locks || [])], { unread: 0 });
+  const out = Object.assign([], { unread: 0 });
   for (const l of locks || []) {
     if (!l || !l.outpoint || !l.fields) continue;
     if (typeof (isArenaLock(l.fields) ? client.arenaLockStatus : client.lockStatus) !== 'function') { out.push(l); continue; }
-    let st; try { st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx))); } catch { continue; }
-    if (!st || !st.stored) continue;
+    let st = null; try { st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx))); } catch { st = null; }
+    if (!st || st.block_count == null || !Number.isFinite(Number(st.block_count))) { out.unread++; continue; }
+    if (!st.stored) continue;
     if (typeof contractIdOf === 'function' && !isArenaLock(l.fields)) {
       let c = null; try { c = String(contractIdOf(l.fields) || '').toLowerCase(); } catch { c = null; }
       const stored = String(st.stored.contract_id || '').toLowerCase();
@@ -23298,7 +24301,7 @@ async function refundStake({ round, roundId, invite, seed, curve, LockClient, st
   return { client, refunds };
 }
 
-async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'stake', named = false, check = null } = {}) {
+async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'stake', named = false, check = null, sig = null } = {}) {
   const verified = async (j) => { if (typeof check !== 'function') return true; const v = await check(j); return v !== false; };
   const done = new AbortController();
   const signal = () => (AbortSignal.any ? AbortSignal.any([done.signal, AbortSignal.timeout(SEAT_READ_MS)]) : AbortSignal.timeout(SEAT_READ_MS));
@@ -23308,7 +24311,7 @@ async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'sta
   const first = new Promise((ok) => { settle = ok; });
   const asks = seats.map(async (node) => {
     try {
-      const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}`, { signal: signal() });
+      const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}${sig ? `&sig=${sig}` : ''}`, { signal: signal() });
       if (!r.ok) return { said: `${node}: ${r.status} ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: its reason read to a bound
       const j = await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX);   // kanban #3834
       if (!/^[0-9a-f]{128}$/.test(String(j.signature))) return { said: `${node}: answered no signature` };
@@ -23341,14 +24344,15 @@ async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'sta
 }
 
 async function redeemStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher = fetch,
-  client: given = null, onStep = () => {}, order = 0 } = {}) {
+  client: given = null, onStep = () => {}, order = 0, joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
   onStep('asking the seats where this seed\'s lock is');
   const named = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher });
   if (!named.length) throw new Error('no seat knows a stake lock that refunds to this seed\'s key in this round');
   onStep('asking the seats for the forfeit of the lock');
-  const asked = await Promise.all(named.map(async (l) => ({ lock: l, forfeit: await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+  const ask = askerOf({ round, roundId, player, curve, storage, nodes, fetcher, joining });
+  const asked = await Promise.all(named.map(async (l) => ({ lock: l, forfeit: await returnOf({ ask, lock: l, roundId, nodes, fetcher,
     check: forfeitCheck({ curve, fields: l.fields, contractIdOf: contractIdVia(LockClient) }) }) })));
   if (!asked.some((a) => a.forfeit.ok)) throw new Error(asked[0].forfeit.why);
   const secret = lockSecretFor(seed, roundId);
@@ -23357,7 +24361,7 @@ async function redeemStake({ round, roundId, invite, seed, curve, LockClient, st
   const client = given || await LockClient.join(invite, toHex(round.federationId), toHex(secret), store);
   const cid = contractIdVia(LockClient || (client && client.constructor));
   const locks = await heldByGuardians(client, named, cid);
-  if (!locks.length) throw new Error('the federation holds none of the locks the seats name for this seed in this round');
+  if (!locks.length) throw new Error(locks.unread > 0 ? 'the federation could not be read, try again' : 'the federation holds none of the locks the seats name for this seed in this round');
   const at = (l) => `${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`;
   const byOutpoint = new Map();
   for (const l of locks) { if (!byOutpoint.has(at(l))) byOutpoint.set(at(l), []); byOutpoint.get(at(l)).push(l); }
@@ -23378,11 +24382,15 @@ async function redeemStake({ round, roundId, invite, seed, curve, LockClient, st
   }
   if (!forfeits.length) throw new Error(waiting.length ? waiting[0].why : 'no lock the federation holds has a forfeit');
   const kept = storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null;
-  const fee = kept && kept.lock && kept.lock.feeLock;
-  const feeEntry = forfeits.map((x) => x.lock).find((l) => l.entryId) || null;
+  let fee = kept && kept.lock && kept.lock.feeLock;
+  let feeEntry = forfeits.map((x) => x.lock).find((l) => l.entryId) || null;
+  if (!fee) {   // no record of it here: the seats name it, under an entry that is this player's (kanban #7978)
+    const named = await namedFeeLock({ roundId, player, nodes, fetcher, client, contractIdOf: cid, hint: feeEntry && feeEntry.entryId });
+    if (named.fee) { fee = named.fee; feeEntry = { entryId: named.entryId }; }
+  }
   if (fee && feeEntry) {
     onStep('asking the seats for the forfeit of the fee lock');
-    const f = await forfeitOf({ roundId, entryId: feeEntry.entryId, nodes, fetcher, lock: 'fee', named: isArenaLock(fee.fields),
+    const f = await feeReturnOf({ ask, entryId: feeEntry.entryId, fee, roundId, nodes, fetcher,
       check: forfeitCheck({ curve, fields: fee.fields, contractIdOf: contractIdVia(LockClient) }) });
     if (f.ok) forfeits.push({ lock: { outpoint: fee.outpoint, fields: fee.fields, entryId: feeEntry.entryId, fee: true }, forfeit: f });
   }
@@ -23395,7 +24403,7 @@ async function redeemStake({ round, roundId, invite, seed, curve, LockClient, st
         JSON.stringify(lockFieldsToJson(l.fields)), f.signature, toHex(player.secret)));
     redeems.push({ outpoint: l.outpoint, forfeitFrom: f.from, ...(l.fee ? { fee: true } : {}), ...said });
   }
-  return { client, redeems, waiting };
+  return { client, redeems, waiting, unread: locks.unread };
 }
 
 const wellFormedPayouts = (payouts) => Array.isArray(payouts) && payouts.every((p) => p && typeof p === 'object'
@@ -23417,6 +24425,10 @@ const seatWeigher = (seats, keys) => {
   const proven = seats.filter((s) => s.key).length, unproven = seats.length - proven;
   const beyond = n ? Math.max(0, unproven - Math.max(0, n - proven)) : 0;
   return (g, isProven) => { const p = g.filter(isProven).length; return p + Math.max(0, g.length - p - beyond); };
+};
+const agreementAmong = (seats, nodes, needed) => {
+  const need = Number(needed) || 1;
+  return Math.max(1, seats.length < distinctSeats(nodes).length ? Math.min(need, seatsPossible(seats)) : need);
 };
 async function settlementOf({ roundId, nodes, fetcher = fetch, needed = 1, payee = null, keys = [], verify = null, advertised, bound = false } = {}) {
   const seats = await seatsOf(nodes, { keys, verify, fetcher, advertised, bound, ask: askProofs(nodes, keys) });   // kanban #4542
@@ -23447,8 +24459,7 @@ async function settlementOf({ roundId, nodes, fetcher = fetch, needed = 1, payee
   const groups = new Map();
   for (const a of accepted) { const k = a.key; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
   const ranked = [...groups.values()].sort((x, y) => y.length - x.length);
-  const urls = distinctSeats(nodes).length;
-  const need = Math.max(1, seats.length < urls ? Math.min(Number(needed) || 1, seats.length) : Number(needed) || 1);
+  const need = agreementAmong(seats, nodes, needed);
   const pays = (a) => !!payee && a.moved.payouts.some((p) => isQualifierTo(p, payee));
   const weigh = seatWeigher(seats, keys);
   const agreed = ranked.find((g) => weigh(g, (a) => provenAnswers.has(a)) >= need) || null;
@@ -23557,8 +24568,7 @@ async function federationSettlementsOf({ roundId, nodes, fetcher = fetch, needed
   for (const [seat, said] of bySeat) { const v = seatVoice(said, (a) => (a.ok ? a.key : null)); if (v) { voices.push(v); if (seat.key) provenVoices.add(v); } }
   const said = answers.filter((a) => !a.ok).map((a) => a.said);
   if (!voices.length) return { ok: false, why: `no seat holds every federation's settlement of this round accepted yet (${said.join('; ')})` };
-  const urls = distinctSeats(nodes).length;
-  const need = Math.max(1, seats.length < urls ? Math.min(Number(needed) || 1, seats.length) : Number(needed) || 1);
+  const need = agreementAmong(seats, nodes, needed);
   const byFed = new Map();
   for (const v of voices) for (const f of v.federations) {
     if (!byFed.has(f.federation)) byFed.set(f.federation, new Map());
@@ -23668,7 +24678,7 @@ async function collectSlashPayout({ round, roundId, invite, seed, curve, LockCli
 }
 
 async function returnStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher = fetch,
-  client = null, onStep = () => {}, refused = false, forfeited = false, order = 0 } = {}) {
+  client = null, onStep = () => {}, refused = false, forfeited = false, lostBeside = false, order = 0, joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   const noted = noteKeyOf(STAKE_NOTE, roundId, toHex(refundKeyOf(playerFor({ ...round, id: roundId }, { seed, curve, order }).pubkey)), order);
   try {
@@ -23681,7 +24691,7 @@ async function returnStake({ round, roundId, invite, seed, curve, LockClient, st
   }
   let got;
   try {
-    got = await redeemStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher, client, onStep, order });
+    got = await redeemStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher, client, onStep, order, joining });
   } catch (e) {
     const lost = /that run is \S+ with score/.test(e.message)
       && !/not ACCEPTED at this signer node|still inside its window|keeps no record of what its settlement moved/.test(e.message);
@@ -23692,14 +24702,15 @@ async function returnStake({ round, roundId, invite, seed, curve, LockClient, st
   const ok = rs.length > 0 && rs.every((r) => r.accepted === true);
   const spent = !ok && rs.length > 0 && rs.every((r) => r.accepted !== true && (r.stored_before === null || r.stored_before === undefined));
   const held = Array.isArray(got.waiting) ? got.waiting : [];
-  const res = { ok, final: (ok || spent) && !held.length, spent, ...(held.length ? { waiting: held } : {}), amountMsat: BigInt(rs.reduce((t, r) => t + Number(r.amount_msat || 0), 0)),
+  const unread = got.unread || 0;
+  const res = { ok, final: (ok || spent) && !held.length && !unread, spent, ...(held.length ? { waiting: held } : {}), ...(unread ? { unread } : {}), amountMsat: BigInt(rs.reduce((t, r) => t + Number(r.amount_msat || 0), 0)),
     broughtMsat: rs.filter((r) => r.accepted === true).reduce((t, r) => t + broughtOf(r.amount_msat, r.balance_before, r.balance_after), 0n),
     balance_before: rs.length ? rs[0].balance_before : undefined, balance_after: rs.length ? rs[rs.length - 1].balance_after : undefined,
     txid: rs.length ? rs[0].txid : undefined, txids: rs.filter((r) => r.accepted === true).map((r) => r.txid).filter(Boolean), forfeitFrom: rs.length ? rs[0].forfeitFrom : undefined,
     why: ok ? undefined : spent ? 'the stake lock is already spent - back to this seed\'s key, the only key that can after the seats\' forfeit'
       : (rs.find((r) => r.error) || {}).error || 'the federation did not accept the redeem' };
-  if (ok && !held.length && storage) {
-    try { storage.setItem(noted, JSON.stringify({ ...res, amountMsat: String(res.amountMsat), broughtMsat: String(res.broughtMsat) })); } catch { /* unkept: a reload asks again */ }
+  if (ok && !held.length && !unread && storage) {
+    try { storage.setItem(noted, JSON.stringify({ ...res, amountMsat: String(res.amountMsat), broughtMsat: String(res.broughtMsat), ...(lostBeside ? { lostBeside } : {}) })); } catch { /* unkept: a reload asks again */ }
   }
   return { ...res, client: got.client };
 }
@@ -23731,6 +24742,11 @@ function dropUnanswered(storage, { roundId, playerPubkey, collect }) {
   if (j && j.unanswered) storage.removeItem(key);
 }
 const UNANSWERED_GONE_MS = 24 * 3600000;
+function arenaFieldsMissing(storage, tag, refusedTx) {
+  const saved = readJson(storage, `arena.lock.saved.${tag}`), kept = saved && saved.outpoint && saved.fields ? String(saved.outpoint.txid) : '';
+  return recordsOf(storage, tag).some(([, r]) => r.state === 'intent' && lockInDoubt(r) && !!r.txid && !!(r.arena || (r.submitted && r.submitted.arena === true))
+    && !wholeRecord(r) && String(r.txid) !== kept && !refusedTx.has(String(r.txid)));
+}
 async function settleUnanswered(storage, { rec, client, ownWallet = null, curve, federation = null, now = () => Date.now() } = {}) {
   const at = String(federation || (client && typeof client === 'object' && federationOfClient.get(client)) || '').toLowerCase();
   if (at && at !== toHex(rec.round.federationId)) return 'other';
@@ -23740,12 +24756,15 @@ async function settleUnanswered(storage, { rec, client, ownWallet = null, curve,
   if (!still()) return 'settled';
   const playerPubkey = playerFor({ ...rec.round, id: roundId }, { seed: rec.seed, curve, order }).pubkey;
   let intent = readJson(storage, lockIntentKey(roundId, playerPubkey));
-  if (intent && !intent.failed && !intent.gone && now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) return 'live';
-  if (!(now() - Number(still().askedMs || 0) < UNANSWERED_GONE_MS)) {
+  if (intent && (!intent.failed || oldFailed(intent)) && !intent.gone && now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) return 'live';
+  const refusedTx = new Set();
+  try { for (const r of ledgerRowsKept(storage, toHex(rec.round.federationId))) if (r && r.kind === 'returned' && r.refusedTx) refusedTx.add(String(r.refusedTx)); } catch { /* none read */ }
+  const short = () => arenaFieldsMissing(storage, `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, refusedTx);
+  if (short() || !(now() - Number(still().askedMs || 0) < UNANSWERED_GONE_MS)) {
     const ask = { roundId, playerPubkey, federationId: rec.round.federationId, seed: rec.seed };
     let own = null;
     if ((await nameByWallet(storage, ask)).open) own = ownWallet ? await ownWallet() : client;
-    if (own && (await nameByWallet(storage, { ...ask, wallet: own })).asked && ownWallet) {
+    if (own && (await nameByWallet(storage, { ...ask, wallet: own, marks: !!ownWallet })).asked && ownWallet) {
       const j = still();
       if (!j) return 'settled';
       try { storage.setItem(key, JSON.stringify({ ...j, askedMs: now() })); } catch { /* asked again at the next look */ }
@@ -23753,11 +24772,9 @@ async function settleUnanswered(storage, { rec, client, ownWallet = null, curve,
     intent = readJson(storage, lockIntentKey(roundId, playerPubkey));
   }
   const saved = readJson(storage, savedLockKey(roundId, playerPubkey));
-  const refusedTx = new Set();
-  try { for (const r of ledgerRowsKept(storage, toHex(rec.round.federationId))) if (r && r.kind === 'returned' && r.refusedTx) refusedTx.add(String(r.refusedTx)); } catch { /* none read */ }
   const all = orphanLocksOf(storage, { roundId, playerPubkey, seed: rec.seed, saved });
   const locks = all.filter((l) => !l.gone && !refusedTx.has(toHex(l.outpoint.txid)));
-  const drop = () => {
+  const drop = () => onLockRecord({ roundId }, () => {
     const tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
     try {
       for (const k of storageKeys(storage)) {
@@ -23768,22 +24785,24 @@ async function settleUnanswered(storage, { rec, client, ownWallet = null, curve,
       storage.removeItem(key);
       return 'gone';
     } catch { return 'absent'; }
-  };
+  });
   if (!locks.length) return all.length && !(intent && intent.submitting && !intent.txid) ? drop() : 'unnamed';
-  let height = null;
+  let height = null, lacking = false;
   for (const l of locks) {
-    const st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx)));
+    const st = JSON.parse(await orphanStatus(client, l));
     if (st && st.stored) {
       const j = still();
       if (!j) return 'settled';
+      if (!l.fields && short()) { lacking = true; continue; }   // a stored one whose fields are here is taken up all the same: a dead try beside it holds nothing back
       delete j.unanswered; delete j.absentMs;
       j.done = null;   // stored: nothing was collected yet, whatever an older page of this browser wrote
       storage.setItem(key, JSON.stringify(j));
       return 'held';
     }
     height = st && Number(st.block_count) > 0 ? Number(st.block_count) : null;
-    if (height === null) return 'absent';
+    if (height === null) return lacking ? 'short' : 'absent';
   }
+  if (lacking) return 'short';
   const j = still();
   if (!j) return 'settled';
   if (!at || !locks.every((l) => l.fields && height > Number(l.fields.expiration))) return 'absent';
@@ -23795,8 +24814,8 @@ async function noteStrayStakes(storage, { seeds, curve, invite, federationId, no
   for (const k of storageKeys(storage)) {
     const m = /^arena\.lock\.(?:saved|intent|orphan)\.([0-9a-f]{64})\.[0-9a-f]{16}(?:\.|$)/.exec(k);
     const r = m && readJson(storage, k);
-    if (!r || r.gone || !(/^[0-9a-f]{64}$/i.test(String(r.txid || (r.outpoint && r.outpoint.txid) || '')) || (r.state === 'intent' && lockInDoubt(r)))) continue;
-    if (r.state === 'intent' && !r.failed && now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS) continue;
+    if (!r || r.gone || !(/^[0-9a-f]{64}$/i.test(String(r.txid || (r.outpoint && r.outpoint.txid) || '')) || (r.state === 'intent' && lockLooked(r)))) continue;
+    if (r.state === 'intent' && (!r.failed || oldFailed(r)) && now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS) continue;
     const refundPk = String(r.refundPk || (r.fields && r.fields.refundPk) || '').toLowerCase();
     if (refundPk) strays.set(m[1] + refundPk, { id: m[1], refundPk });
   }
@@ -23823,7 +24842,7 @@ async function takeStrayBack(storage, { roundIdHex, seed, order = 0, curve, invi
   const id = fromHex(roundIdHex), playerPubkey = playerFor({ id }, { seed, curve, order }).pubkey;
   const kept = readJson(storage, savedLockKey(id, playerPubkey));
   if (kept && kept.federationId && String(kept.federationId).toLowerCase() !== toHex(federationId)) return { state: 'not here', msat: 0n };
-  const ask = { roundId: id, playerPubkey, federationId, seed };
+  const ask = { roundId: id, playerPubkey, federationId, seed, roundRead: !!(kept && kept.federationId) };   // a round nobody hands: only a kept record says whose it is
   if ((await nameByWallet(storage, ask)).open)   // kanban #7782
     await nameByWallet(storage, { ...ask, wallet: await openPlayerWallet({ federationId, invite, seed, LockClient, storage }) });
   const locks = new Map();
@@ -23833,7 +24852,7 @@ async function takeStrayBack(storage, { roundIdHex, seed, order = 0, curve, invi
   const client = await collectWallet({ round, invite, seed, LockClient, storage });
   const due = []; let held = 0;
   for (const l of locks.values()) {
-    const st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx)));
+    const st = JSON.parse(await orphanStatus(client, l));
     if (!st.stored) continue;
     held++;
     if (Number(st.stored.blocks_left) <= 0) due.push({ outpoint: l.outpoint, fields: l.fields });
@@ -23945,7 +24964,7 @@ function savedCollects(storage, { seed = null } = {}) {
         const [txid, outIdx] = r.stakeLock ? String(r.stakeLock.outpoint).split(':') : [null, null];
         out.push({ roundIdHex: r.roundIdHex, round: decodeRoundContract(fromHex(r.round)), contractHex: r.round, invite: r.invite, nodes: r.nodes, seed: fromHex(r.seed),
           stakeLock: r.stakeLock ? { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(r.stakeLock.fields) } : null,
-          done: r.done || null, savedMs: Number(r.savedMs) || 0, order: Number(r.order) || 0, ...(r.unanswered ? { unanswered: true } : {}), ...(r.framed ? { framed: true } : {}), ...(Number(r.refusedCloseMs) > 0 ? { refusedCloseMs: Number(r.refusedCloseMs) } : {}) });
+          done: r.done || null, savedMs: Number(r.savedMs) || 0, order: Number(r.order) || 0, ...(r.unanswered ? { unanswered: true } : {}), ...(r.framed ? { framed: true } : {}), ...(r.stakeLock ? { lockAt: String(r.stakeLock.outpoint) } : {}), ...(Number(r.refusedCloseMs) > 0 ? { refusedCloseMs: Number(r.refusedCloseMs) } : {}) });
       } catch { /* an unreadable record is no record */ }
     }
   } catch { /* no storage: nothing kept */ }
@@ -24021,6 +25040,7 @@ function collectState(look, co = null) {
   if (got.stake && Array.isArray(got.stake.waiting) && got.stake.waiting.length) return { state: 'open', why: 'a lock under this seed\'s refund key has no forfeit yet and is still in the federation' };
   if (got.feeHeld) return { state: 'open', why: 'this tab\'s fee lock is still in the federation' };
   if (got.keptHeld) return { state: 'open', why: 'a lock this tab made is still in the federation' };
+  if ([look, got.stake, got.refund].some((x) => !!x && x.unread > 0)) return { state: 'open', why: 'a lock could not be read at the federation' };
   const tabEmpty = look.inTabMsat === undefined || (look.inTabMsat !== null && BigInt(look.inTabMsat) === 0n);   // null: not read (kanban #1265)
   if (payoutDone && stakeDone && tabEmpty) return { state: 'done' };
   return { state: 'open', why: [!payoutDone && `payout ${look.payout.state}`, !stakeDone && `stake ${look.stake.state}`, !tabEmpty && 'this tab\'s round wallet holds money'].filter(Boolean).join(', ') };
@@ -24071,11 +25091,11 @@ function markCollectDone(storage, roundIdHex, done, seed = null, order = 0, { lo
   } catch { return false; }
 }
 const COLLECT_NOTE = 'arena.collect.';
-function markCollectRefused(storage, roundIdHex, order, closeMs) {
+function markCollectRefused(storage, roundIdHex, order, closeMs, { at = null } = {}) {
   try {
     for (const k of Array.from({ length: storage.length }, (_, i) => storage.key(i))) {
       if (!k || (k !== `${COLLECT_NOTE}${roundIdHex}` && !k.startsWith(`${COLLECT_NOTE}${roundIdHex}.`))) continue;
-      const r = JSON.parse(storage.getItem(k)); if (r && !r.done && (Number(r.order) || 0) === (Number(order) || 0)) { const { refusedCloseMs: _was, ...rest } = r; storage.setItem(k, JSON.stringify(Number(closeMs) > 0 ? { ...rest, refusedCloseMs: Number(closeMs) } : rest)); }
+      const r = JSON.parse(storage.getItem(k)); if (r && !r.done && (at ? !!r.stakeLock && r.stakeLock.outpoint === at : !(Number(closeMs) > 0) && (Number(r.order) || 0) === (Number(order) || 0))) { const { refusedCloseMs: _was, ...rest } = r; storage.setItem(k, JSON.stringify(Number(closeMs) > 0 ? { ...rest, refusedCloseMs: Number(closeMs) } : rest)); }
     }
   } catch { /* said later then, never wrongly */ }
 }
@@ -24239,11 +25259,11 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
   const order = nodes.slice();
   const slow = (node) => { const k = order.indexOf(node); if (k >= 0 && k < order.length - 1) { order.splice(k, 1); order.push(node); } };
   const good = (node) => { const k = order.indexOf(node); if (k > 0) { order.splice(k, 1); order.unshift(node); } };
-  const agreedContract = (id, template) => {
+  const agreedContract = (id, template, sure = () => {}) => {
     const asked = [...new Map([...signerAt].map(([n, key]) => [key, n])).values()], least = owedLeast(nodes.length);
     const votes = new Map(); let answers = 0, open = asked.length;
     return new Promise((resolve) => {
-      const top = (end) => { const [a] = [...votes.values()].sort((x, y) => y.length - x.length); if (a && a.length >= least && a.length * 2 > (end ? answers : asked.length)) resolve(a[0]); else if (end) resolve(null); };
+      const top = (end) => { const [a] = [...votes.values()].sort((x, y) => y.length - x.length); if (a && a.length >= least && a.length * 2 > asked.length) sure(a[0]); if (a && a.length >= least && a.length * 2 > (end ? answers : asked.length)) resolve(a[0]); else if (end) resolve(null); };
       if (!open) resolve(null);
       for (const node of asked) owedRead(async (signal) => { const r = await fetcher(`${base(node)}/round?id=${id}`, { signal }); if (!r.ok) return null; const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX)); return toHex(roundId(c)) === id && roundLocks(c) ? c : null; })
         .then((c) => { open -= 1; if (c && template) { if (seriesRoundCheck(c, [template]).ok) resolve(c); } else if (c) { answers += 1; const k = toHex(encodeRoundContract(idBodyOf(c))); if (!votes.has(k)) votes.set(k, []); votes.get(k).push(c); } top(open === 0); });
@@ -24252,8 +25272,11 @@ async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fetcher =
   const readContract = async (id) => {
     const c = await readOneContract(id);
     if (!c || cachedOwed(id) === c || c.seriesId === undefined || c.seriesId === null) return c;
-    const t = await seriesTemplateHashed(toHex(c.seriesId), nodes, fetcher);
-    const good = t && seriesRoundCheck(c, [t]).ok ? c : await agreedContract(id, t);
+    const sid = toHex(c.seriesId), template = seriesTemplateHashed(sid, nodes, fetcher);
+    let votes = null;
+    const early = bondedSet ? seriesOnlySilent(sid).then(() => new Promise((sure) => { votes = agreedContract(id, null, sure); })) : new Promise(() => {});
+    let good = await Promise.race([template.then(() => null), early]);
+    if (!good) { const t = await template; good = t ? (seriesRoundCheck(c, [t]).ok ? c : await agreedContract(id, t)) : bondedSet ? await (votes || agreedContract(id, null)) : null; }
     if (good) keepRoundContract(id, good, 'the owed scan');
     return good;
   };
@@ -24460,7 +25483,7 @@ function waitingForfeit(locks, msat, why) {
   return { state: 'waiting', how: 'forfeit', refused: true, msat, why, ...(at.length ? { expiration: Math.max(...at) } : {}) };
 }
 
-async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, client, handoutBody = null, curve = null, contractIdOf = null }) {
+async function refusedReturn({ ask, roundId, playerPubkey, locks, nodes, fetcher, client, handoutBody = null, curve = null, contractIdOf = null }) {
   const still = [];
   for (const lock of (locks || []).filter((l) => l && l.outpoint)) {
     const st = JSON.parse(await lockStatusOf(client, lock.fields, toHex(lock.outpoint.txid), Number(lock.outpoint.outIdx)));
@@ -24468,6 +25491,7 @@ async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, cli
   }
   if (!still.length) return null;
   { const back = await expiredBack(client, still); if (back) return back; }
+  if (!(await ask.may())) return null;   // its entry may still go in: not handed over as refused either (kanban #7819)
   const handKey = `${toHex(roundId)}:${toHex(playerPubkey)}`;
   if (handoutBody && !HANDOUT_HANDED.has(handKey)) {
     HANDOUT_HANDED.add(handKey);
@@ -24490,7 +25514,7 @@ async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, cli
   for (const v of versions) {
     let f = null;
     for (const l of v) {
-      f = await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+      f = await returnOf({ ask, lock: l, roundId, nodes, fetcher,
         check: forfeitCheck({ curve, fields: l.fields, storedId: await storedIdAt(client, l), contractIdOf }) });
       if (f.ok) break;
     }
@@ -24500,61 +25524,139 @@ async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, cli
   return { state: 'owed', how: 'forfeit', refused: true, msat: owed };
 }
 
-async function keptFeeLock({ kept, storage, roundId, player }) {
+async function namedFeeLock({ roundId, player, nodes, fetcher = fetch, client, contractIdOf, hint = null }) {
+  try {
+    const locks = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher });
+    const ids = [...new Set([hint, ...locks.filter((l) => !l.refused).map((l) => l.entryId)].filter((x) => typeof x === 'string' && /^[0-9a-f]{64}$/i.test(x)).map((x) => x.toLowerCase()))].slice(0, LOCKS_PER_SEAT);
+    if (!ids.length) return locks.answered * 2 > locks.asked ? { none: true } : { unknown: 'no seat names this seed\'s entry, so its fee lock is not known yet' };
+    const bases = [...new Set((nodes || []).map((n) => seatBaseOf(n).base))];
+    const refund = toHex(refundKeyOf(player.pubkey)), round = toHex(roundId), mine = toHex(player.pubkey);
+    const entryAt = async (base, id) => {
+      try {
+        const r = await fetcher(`${base}/entry?id=${id}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
+        if (!r.ok) return null;
+        const e = decodeEntryContract(await bytesUpTo(r, SEAT_ANSWER_BYTES_MAX));
+        return toHex(entryId(e)) === id && toHex(e.roundId) === round && toHex(e.playerPubkey) === mine ? e : null;
+      } catch { return null; }
+    };
+    const firstOf = (reads) => Promise.any(reads.map(async (r) => { const v = await r; if (!v) throw new Error('none'); return v; })).catch(() => null);
+    const entries = (await Promise.all(ids.map(async (id) => ({ id, e: await firstOf(bases.map((b) => entryAt(b, id))) })))).filter((x) => x.e);
+    if (!entries.length) return { unknown: 'no seat gave this seed\'s entry, so its fee lock is not known yet' };
+    let unknown = null;
+    for (const { id, e } of entries) {
+      const outpoint = e.feeLockOutpoint;
+      if (outpoint.txid.every((b) => b === 0)) continue;   // this entry has no fee lock
+      const versions = (await Promise.all(bases.map(async (base) => {
+        try {
+          const r = await fetcher(`${base}/order-locks?entry=${id}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
+          if (!r.ok) return null;
+          const fields = lockFieldsFromJson((await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX)).fee);
+          return toHex(fields.refundPk) === refund ? fields : null;
+        } catch { return null; }
+      }))).filter(Boolean);
+      if (!versions.length) { unknown = 'no seat gave the fields of this seed\'s fee lock'; continue; }
+      const read = async (arena) => {
+        if (!client || typeof (arena ? client.arenaLockStatus : client.lockStatus) !== 'function') return null;
+        try { return JSON.parse(await lockStatusOf(client, { arena }, toHex(outpoint.txid), Number(outpoint.outIdx))); } catch { return null; }
+      };
+      const st = { false: await read(false), true: await read(true) };
+      const stored = [st.false, st.true].some((x) => x && x.stored);
+      const fields = versions.find((f) => {
+        const s = st[isArenaLock(f)]; let c = null;
+        try { c = String(isArenaLock(f) ? toHex(arenaLockContractId(f)) : contractIdOf(f)).toLowerCase(); } catch { c = null; }
+        return !!(s && s.stored) && c === String(s.stored.contract_id || '').toLowerCase();
+      });
+      if (fields) return { fee: { outpoint, fields }, entryId: id };
+      if (stored || !versions.some((f) => st[isArenaLock(f)])) unknown = 'the federation did not confirm the fee lock the seats name';
+    }
+    return unknown ? { unknown } : { none: true };
+  } catch (e) { return { unknown: `the fee lock was not looked up: ${String((e && e.message) || e).slice(0, 80)}` }; }
+}
+
+async function keptFeeLock({ kept, storage, roundId, player, seek = null }) {
   let k = null;
   try { k = kept && kept.lock && kept.lock.feeLock ? kept : (storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null); } catch { k = null; }
   const fee = k && k.lock && k.lock.feeLock;
-  return fee && fee.outpoint && fee.fields ? fee : null;
+  if (fee && fee.outpoint && fee.fields) return { fee };
+  if (!seek) return { fee: null };
+  const named = await namedFeeLock({ ...seek, roundId, player });
+  return { fee: named.fee || null, ...(named.unknown && !(kept && kept.lock) && !(k && k.lock) ? { unknown: named.unknown } : {}) };
 }
 
-async function keptLocksOf({ kept, storage, roundId, player }) {
+async function keptLocksOf({ kept, storage, roundId, player, seek = null }) {
   const out = [];
   const add = (l, fee) => { if (l && l.outpoint && l.fields && !out.some((o) => lockAt(o) === lockAt(l))) out.push({ outpoint: l.outpoint, fields: l.fields, fee }); };
   let k = null;
   try { k = kept && kept.lock ? kept : (storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null); } catch { k = null; }
   if (k && k.lock) add(k.lock, false);
-  add((k && k.lock && k.lock.feeLock) || await keptFeeLock({ kept: null, storage, roundId, player }), true);
+  const own = k && k.lock && k.lock.feeLock ? { fee: k.lock.feeLock } : await keptFeeLock({ kept, storage, roundId, player, seek });
+  add(own.fee, true);
+  if (own.unknown) out.feeUnknown = own.unknown;
   return out;
 }
 const lockAt = (l) => `${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`;
 
-async function keptFeeHeld({ round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf }) {
+function askerOf({ round, roundId, player, curve, kept = null, storage, nodes, fetcher, joining = false }) {
+  const who = { roundId, playerPubkey: player.pubkey };
+  const entry = () => { const r = lockRecordOf(storage, who).record || kept; return (r && (r.entry || r.committedTo)) || null; };
+  return returnAsker({ round, roundId, player, curve, joining,
+    own: async () => [...await keptLocksOf({ kept, storage, roundId, player }), ...orphanLocksOf(storage, { ...who, seed: player.seed }).filter((l) => l.fields)],
+    held: async () => { const id = entry(); return !!id && (await entryHeldAt({ entryId: id, nodes, fetcher })).heldBy.length > 0; } });
+}
+async function returnOf({ ask, lock, ...rest }) {
+  const sig = lock.refused || ask.closed() ? await ask.sign(lock.entryId, lock) : null;
+  if (lock.refused && !sig) return { ok: false, why: 'the seats keep that lock as refused, and this page does not ask for it back now: it is not in its record, or its entry may still go in' };
+  return forfeitOf({ ...rest, entryId: lock.entryId, named: isArenaLock(lock.fields), sig });
+}
+const feeReturnOf = async ({ ask, entryId, fee, ...rest }) => forfeitOf({ ...rest, entryId, lock: 'fee', named: isArenaLock(fee.fields), sig: await ask.sign(entryId, fee) });
+
+async function keptFeeHeld({ ask, round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf, settled = false }) {
   let k = null;
   try {
     k = kept && kept.lock && kept.lock.feeLock ? kept : savedLock(storage, { roundId, playerPubkey: player.pubkey });
   } catch { k = null; }
-  const fee = k && k.lock && k.lock.feeLock;
+  let fee = k && k.lock && k.lock.feeLock, namedUnder = null;
+  if (!fee && !settled) {
+    const named = await namedFeeLock({ roundId, player, nodes, fetcher, client, contractIdOf });
+    if (named.unknown && !(kept && kept.lock) && !(k && k.lock)) return { state: 'waiting', fee: true, why: named.unknown };
+    fee = named.fee; namedUnder = named.entryId;
+  }
   if (!fee || !fee.outpoint || !fee.fields) return null;
   let st; try { st = JSON.parse(await lockStatusOf(client, fee.fields, toHex(fee.outpoint.txid), Number(fee.outpoint.outIdx))); } catch { return { state: 'waiting', fee: true, msat: BigInt(fee.fields.amountMsat), why: 'the federation was not read for the fee lock' }; }
   if (!st || !st.stored) return null;
   const msat = BigInt(fee.fields.amountMsat);
   const left = Number(st.stored.blocks_left);
   if (!(left > 0)) return { state: 'owed', how: 'refund', fee: true, msat, locks: [{ outpoint: fee.outpoint, fields: fee.fields }] };
-  let entryId = (k && k.entry) || null;
+  let entryId = namedUnder || (k && k.entry) || null;
   if (!entryId) { try { const named = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher }); entryId = (named.find((l) => l.entryId) || {}).entryId || null; } catch { entryId = null; } }
   const waiting = { state: 'waiting', how: 'forfeit', fee: true, msat, blocksLeft: left, blockCount: Number(st.block_count), expiration: Number(fee.fields.expiration) };
   if (!entryId) return { ...waiting, why: 'no seat names this seed\'s entry, so the fee lock\'s forfeit cannot be asked yet' };
-  const f = await forfeitOf({ roundId, entryId, nodes, fetcher, lock: 'fee', named: isArenaLock(fee.fields),
+  const f = await feeReturnOf({ ask, entryId, fee, roundId, nodes, fetcher,
     check: forfeitCheck({ curve, fields: fee.fields, storedId: st.stored.contract_id || null, contractIdOf }) });
   if (f.ok) return { state: 'owed', how: 'forfeit', fee: true, msat, entryId };
   return { ...waiting, why: f.why };
 }
 
 async function redeemFee({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher = fetch, client: given = null,
-  entryId = null, kept = null, onStep = () => {}, order = 0 } = {}) {
+  entryId = null, kept = null, onStep = () => {}, order = 0, joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its fee is not a lock');
   const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
   const k = kept && kept.lock && kept.lock.feeLock ? kept : (storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null);
-  const fee = k && k.lock && k.lock.feeLock;
-  if (!fee) return { ok: false, final: false, why: 'this tab keeps no fee lock for this round' };
-  let eid = entryId || (k && k.entry) || null;
+  let fee = k && k.lock && k.lock.feeLock, eid = entryId || (k && k.entry) || null, joined = given;
+  if (!fee) {
+    joined = joined || await LockClient.join(invite, toHex(round.federationId), toHex(lockSecretFor(seed, roundId)),
+      storage ? lockStoreFor(storage, roundId, lockSecretFor(seed, roundId)) : unkeptLockStore());
+    const named = await namedFeeLock({ roundId, player, nodes, fetcher, client: joined, contractIdOf: contractIdVia(LockClient || (joined && joined.constructor)), hint: eid });
+    if (!named.fee) return { ok: false, final: false, why: named.unknown || 'this tab keeps no fee lock for this round', client: joined };
+    fee = named.fee; eid = named.entryId;
+  }
   if (!eid) { const named = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher }); eid = (named.find((l) => l.entryId) || {}).entryId || null; }
   if (!eid) return { ok: false, final: false, why: 'no seat names this seed\'s entry, so the fee lock\'s forfeit cannot be asked yet' };
   onStep('asking the seats for the forfeit of the fee lock');
-  const client = given || await LockClient.join(invite, toHex(round.federationId), toHex(lockSecretFor(seed, roundId)),
+  const client = joined || await LockClient.join(invite, toHex(round.federationId), toHex(lockSecretFor(seed, roundId)),
     storage ? lockStoreFor(storage, roundId, lockSecretFor(seed, roundId)) : unkeptLockStore());
   const cid = contractIdVia(LockClient || (client && client.constructor));
-  const f = await forfeitOf({ roundId, entryId: eid, nodes, fetcher, lock: 'fee', named: isArenaLock(fee.fields),
+  const f = await feeReturnOf({ ask: askerOf({ round, roundId, player, curve, kept, storage, nodes, fetcher, joining }), entryId: eid, fee, roundId, nodes, fetcher,
     check: forfeitCheck({ curve, fields: fee.fields, storedId: await storedIdAt(client, fee), contractIdOf: cid }) });
   if (!f.ok) return { ok: false, final: false, why: f.why, client };
   onStep('redeeming the fee lock');
@@ -24589,19 +25691,33 @@ function orphanLocksOf(storage, { roundId, playerPubkey, seed, saved = null }) {
       }
       if (!r.txid) continue;
       const outs = Array.isArray(r.outputs) && r.outputs.length ? r.outputs : [{ role: 'stake', outIdx: 0 }];
+      const arena = !!(r.arena || (r.submitted && r.submitted.arena === true));
       for (const o of outs) {
         let fields = null;
-        if (r.claimPk && r.refundPk && o.amountMsat !== undefined && Number.isFinite(o.expiration)) {
+        if (arena) fields = arenaOrphanFields(r, o, { roundId, seed });
+        else if (r.claimPk && r.refundPk && o.amountMsat !== undefined && Number.isFinite(o.expiration)) {
           const paymentImage = o.role === 'fee' ? { kind: 'hash', bytes: sha256(feeSecretFor(seed, roundId)) }
             : { kind: 'point', bytes: decodeHandout(fromHex(r.body)).commitments[0] };
           fields = { paymentImage, amountMsat: BigInt(o.amountMsat), claimPk: fromHex(r.claimPk), refundPk: fromHex(r.refundPk), expiration: o.expiration };
         }
-        locks.push({ outpoint: { txid: fromHex(r.txid), outIdx: BigInt(o.outIdx) }, fields, ...(r.gone ? { gone: true } : {}) });
+        locks.push({ outpoint: { txid: fromHex(r.txid), outIdx: BigInt(o.outIdx) }, fields, ...(arena ? { arena: true } : {}), ...(r.gone ? { gone: true } : {}) });
       }
     } catch { /* a record that does not read is left as it is */ }
   }
   return locks;
 }
+function arenaOrphanFields(r, o, { roundId, seed }) {
+  try {
+    const { claimKeys, threshold } = r.arena || {};
+    if (!claimKeys || !r.refundPk || !o.contractId || !Number.isFinite(o.expiration) || !Number.isFinite(o.fallbackAfter)) return null;
+    const paymentImage = o.role === 'fee' ? { kind: 'hash', bytes: sha256(feeSecretFor(seed, roundId)) }
+      : { kind: 'point', bytes: decodeHandout(fromHex(r.body)).commitments[0] };
+    const fields = { paymentImage, amountMsat: BigInt(o.amountMsat), roundId, claimKeys: claimKeys.map((k) => fromHex(k)), threshold,
+      refundPk: fromHex(r.refundPk), expiration: o.expiration, fallbackAfter: o.fallbackAfter, arena: true };
+    return toHex(arenaLockContractId(fields)) === String(o.contractId).toLowerCase() ? fields : null;
+  } catch { return null; }
+}
+const orphanStatus = (client, l) => lockStatusOf(client, l.fields || (l.arena ? { arena: true } : null), toHex(l.outpoint.txid), Number(l.outpoint.outIdx));
 function landedMsat(storage, { roundId, seed, curve, order = 0 } = {}) {
   const sum = { stake: 0n, payout: 0n };
   if (!storage) return sum;
@@ -24623,7 +25739,7 @@ async function orphansHeld(client, locks, except = new Set()) {
   for (const l of locks) {
     if (seen.has(at(l))) continue;
     seen.add(at(l));
-    const st = JSON.parse(await client.lockStatus(toHex(l.outpoint.txid), Number(l.outpoint.outIdx)));
+    const st = JSON.parse(await orphanStatus(client, l));
     if (!st || !st.stored) continue;
     if (l.fields) msat += BigInt(l.fields.amountMsat);
     if (Number(st.stored.blocks_left) > 0 || !l.fields) {
@@ -24638,19 +25754,23 @@ async function orphansHeld(client, locks, except = new Set()) {
   return { state: 'owed', how: 'refund', orphan: true, msat, locks: back };
 }
 
-async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, client = null, storage = null, kept = null, order = 0, LockClient = null } = {}) {
+async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, client = null, storage = null, kept = null, order = 0, LockClient = null,
+  joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so nothing in it is owed from a lock');
   const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
+  const ask = askerOf({ round, roundId, player, curve, kept, storage, nodes, fetcher, joining });
   const mine = toHex(refundKeyOf(player.pubkey));
   const rid = toHex(roundId);
   const note = (k) => { try { const v = storage && storage.getItem(k); return v ? JSON.parse(v) : null; } catch { return null; } };
   const held = async (txid, outIdx, fields = null) => !client || !!JSON.parse(await lockStatusOf(client, fields, txid, Number(outIdx))).stored;
   const s = await settlementOf({ roundId, nodes, fetcher, needed: settlementAgreement(round, nodes), payee: mine, ...seatProofs(round, curve) });
   const contractIdOf = contractIdVia(LockClient || (client && client.constructor));
+  let payoutUnread = 0;   // the payout's status answer carried no block count: not read, and not "not there" (kanban #8061)
   const heldPayout = async (txid, outIdx, p) => {
     if (!client) return true;
     const st = JSON.parse(await lockStatusOf(client, null, txid, Number(outIdx)));
-    if (!st || !st.stored) return false;
+    if (!st || st.block_count == null || !Number.isFinite(Number(st.block_count))) { payoutUnread = 1; return false; }
+    if (!st.stored) return false;
     if (typeof contractIdOf !== 'function') return true;
     let c = null;
     try { c = String(contractIdOf({ paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: String(p.msat), claimPk: mine, refundPk: mine, expiration: 0 }) || '').toLowerCase(); } catch { c = null; }
@@ -24665,28 +25785,38 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
     const at = s.moved.payouts.findIndex((x) => isQualifierTo(x, mine));
     if (at < 0) payout = { state: 'none' };
     else if (await heldPayout(s.txid, at, s.moved.payouts[at])) payout = { state: 'owed', msat: BigInt(s.moved.payouts[at].msat) };
+    else if (payoutUnread) payout = { state: 'waiting', why: 'the federation could not be read about this payout' };
     else if (s.short) payout = { state: 'waiting', why: `only ${s.agreeing} of the ${s.needed} seats needed name this settlement yet, and its payout is not at its outpoint` };
     else payout = { state: 'gone', msat: BigInt(s.moved.payouts[at].msat) };
   }
   let stake;
   let lockAnswers = null;
+  let unread = 0;   // locks of this look the federation could not be read about (kanban #8061): never final while one is left
   const backNote = note(noteKeyOf(STAKE_NOTE, roundId, mine, order));
-  if (backNote) stake = { state: 'collected', msat: BigInt(backNote.amountMsat) };
+  const lostSaidIn = (f) => !f.ok && /that run is \S+ with score/.test(f.why)
+    && !/not ACCEPTED at this signer node|still inside its window|keeps no record of what its settlement moved/.test(f.why);
+  const lostOf = async (locks) => payout.state === 'none' && (await Promise.all([...new Set(locks.map((l) => l.entryId).filter(Boolean))].map((entryId) => forfeitOf({ roundId, entryId, nodes, fetcher })))).some(lostSaidIn);
+  let named = [];
+  if (backNote) stake = { state: 'collected', msat: BigInt(backNote.amountMsat), ...(backNote.lostBeside ? { lostBeside: true } : {}) };
   else {
     const locks = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher });
     lockAnswers = locks.said ? { asked: locks.asked, answered: locks.answered, said: locks.said } : null;
-    const named = [...locks];
+    named = [...locks];
     const real = await heldByGuardians(client, named, contractIdOf);
+    unread = real.unread;
     const ownHeld = async () => {
       if (!client) return false;
       let k = null; try { k = kept || savedLock(storage, { roundId, playerPubkey: player.pubkey }); } catch { k = null; }
-      return !!(k && k.lock) && (await heldByGuardians(client, [k.lock], contractIdOf)).length > 0;
+      if (!(k && k.lock)) return false;
+      const mineHeld = await heldByGuardians(client, [k.lock], contractIdOf);
+      unread += mineHeld.unread;
+      return mineHeld.length > 0;
     };
     if (!named.length && s.ok && locks.asked > 0 && locks.answered === 0)
       stake = { state: 'waiting', why: `no seat answered where this seed's lock is (${locks.said.join('; ')})` };
     else if (named.length && (real.length || !(await ownHeld()))) {
       const whole = [...new Map(named.map((l) => [`${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`, l])).values()].reduce((t, l) => t + BigInt(l.fields.amountMsat), 0n);   // each outpoint once (kanban #1273)
-      if (!real.length) stake = { state: 'gone', how: 'forfeit', msat: whole };
+      if (!real.length) stake = unread > 0 ? { state: 'waiting', why: 'the federation could not be read' } : { state: 'gone', how: 'forfeit', msat: whole };
       else {
         const byOutpoint = new Map();
         for (const l of real) { const k = `${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`; if (!byOutpoint.has(k)) byOutpoint.set(k, []); byOutpoint.get(k).push(l); }
@@ -24694,27 +25824,31 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
         const outs = await Promise.all([...byOutpoint.values()].map(async (v) => {
           let g = { ok: false, why: 'no seat gave a forfeit of this lock' };
           for (const l of v) {
-            g = await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+            g = await returnOf({ ask, lock: l, roundId, nodes, fetcher,
               check: forfeitCheck({ curve, fields: l.fields, storedId: await storedIdAt(client, l), contractIdOf }) });
             if (g.ok) break;
           }
           return { lock: v[0], f: g };
         }));
         const given = outs.filter((o) => o.f.ok), missing = outs.filter((o) => !o.f.ok);
-        const f = missing.length ? missing[0].f : { ok: true };
+        const lost = missing.filter((o) => lostSaidIn(o.f)), others = outs.filter((o) => !lost.includes(o));
+        const lostBeside = others.length > 0 && payout.state === 'none' && (lost.length > 0 || (!unread && await lostOf(named.filter((l) => !byOutpoint.has(lockAt(l))))));   // a lock not read may still be held and come back (kanban #8061): not called lost
+        const beside = lostBeside ? { lostBeside } : {};
+        const f = missing.length ? (missing.find((o) => others.includes(o)) || missing[0]).f : { ok: true };
         if (given.length && missing.length)
-          stake = { state: 'owed', how: 'forfeit', msat: given.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n),
+          stake = { state: 'owed', how: 'forfeit', ...beside, msat: given.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n),
             waiting: missing.map((o) => ({ outpoint: lockAt(o.lock), msat: String(o.lock.fields.amountMsat), why: o.f.why })) };
-        else if (f.ok) stake = { state: 'owed', msat, how: 'forfeit' };
+        else if (f.ok) stake = { state: 'owed', msat, how: 'forfeit', ...beside };
         else {
-          const lostSaid = /that run is \S+ with score/.test(f.why)
-            && !/not ACCEPTED at this signer node|still inside its window|keeps no record of what its settlement moved/.test(f.why);
-          stake = (await expiredBack(client, real)) || { state: 'waiting', msat, why: f.why, ...(lostSaid ? { lostSaid: true } : {}) };
+          const back = await expiredBack(client, real);
+          if (back) stake = lost.length ? back : { ...back, ...beside };   // the staked lock itself past its expiry comes back too: nothing was lost
+          else if (lostBeside) stake = { ...waitingForfeit(others.map((o) => o.lock), others.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n), f.why), lostSaid: true, lostBeside };
+          else stake = { state: 'waiting', msat, why: f.why, ...(lost.length ? { lostSaid: true } : {}) };
           if (stake.state === 'owed' && stake.how === 'refund') {
             const statusOf = async (l) => { try { return JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx))); } catch { return null; } };
             const cids = new Set();
             for (const l of stake.locks) { const st = await statusOf(l); if (st && st.stored && st.stored.contract_id) cids.add(String(st.stored.contract_id)); }
-            for (const kl of await keptLocksOf({ kept, storage, roundId, player })) {
+            for (const kl of await keptLocksOf({ kept, storage, roundId, player, seek: s.ok ? null : { nodes, fetcher, client, contractIdOf } })) {
               if (stake.locks.some((l) => lockAt(l) === lockAt(kl))) continue;
               const st = await statusOf(kl);
               if (st && st.stored && st.stored.contract_id && cids.has(String(st.stored.contract_id))) continue;
@@ -24739,7 +25873,7 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
         const saved = held.lock.feeLock ? null : savedLock(storage, { roundId, playerPubkey: player.pubkey });
         const feeLock = held.lock.feeLock || (saved && saved.lock && saved.lock.feeLock) || null;
         const handoutBody = (held.stake && held.stake.body) || (saved && saved.stake && saved.stake.body) || null;
-        const back = await refusedReturn({ roundId, playerPubkey: player.pubkey, locks: [held.lock, feeLock], nodes, fetcher, client, handoutBody, curve, contractIdOf });
+        const back = await refusedReturn({ ask, roundId, playerPubkey: player.pubkey, locks: [held.lock, feeLock], nodes, fetcher, client, handoutBody, curve, contractIdOf });
         if (back) stake = back;
         else {
           let owed = 0n; let gone = 0; let waiting = null;
@@ -24758,7 +25892,7 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
     }
   }
   if (client && (stake.state === 'collected' || stake.state === 'gone')) {
-    const fee = await keptFeeHeld({ round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf });
+    const fee = await keptFeeHeld({ ask, round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf, settled: s.ok });
     if (fee) stake = fee;
   }
   if (client && storage && (['collected', 'gone', 'none', 'lost'].includes(stake.state) || (stake.state === 'waiting' && !stake.how && !stake.msat))) {
@@ -24768,7 +25902,7 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
       for (const l of k && k.lock ? [k.lock, k.lock.feeLock].filter(Boolean) : []) own.add(`${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`);
     } catch { /* no kept record */ }
     const orphan = await orphansHeld(client, orphanLocksOf(storage, { roundId, playerPubkey: player.pubkey, seed }), own);
-    if (orphan) stake = orphan;
+    if (orphan) stake = stake.state === 'gone' && stake.how === 'forfeit' && await lostOf(named) ? { ...orphan, lostBeside: true } : orphan;
   }
   const owed = (how) => (stake.state === 'owed' && stake.how === how ? stake.msat : 0n);
   const payoutMsat = payout.state === 'owed' ? payout.msat : 0n;
@@ -24776,14 +25910,15 @@ async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, c
   if (client && typeof client.withdrawableMsat === 'function') { try { inTabMsat = BigInt(await client.withdrawableMsat()); } catch (e) { inTabMsat = /too low/i.test(String(e && e.message || e)) ? 0n : null; } }
   let tabBalanceMsat = null;
   if (client && typeof client.balanceMsat === 'function') { try { tabBalanceMsat = BigInt(await client.balanceMsat()); } catch { tabBalanceMsat = null; } }
-  const final = ['none', 'gone', 'collected'].includes(payout.state) && ['lost', 'gone', 'none', 'collected'].includes(stake.state);
-  return { payout, stake, payoutMsat, stakeMsat: owed('forfeit'), refundMsat: owed('refund'), stakeLost: stake.state === 'lost' || !!stake.lostSaid,
+  const final = unread + payoutUnread === 0 && ['none', 'gone', 'collected'].includes(payout.state) && ['lost', 'gone', 'none', 'collected'].includes(stake.state);
+  return { payout, stake, payoutMsat, stakeMsat: owed('forfeit'), refundMsat: owed('refund'), stakeLost: stake.state === 'lost' || !!stake.lostSaid || !!stake.lostBeside,
     owedMsat: payoutMsat + owed('forfeit') + owed('refund'), inTabMsat, tabBalanceMsat, final, settled: s.ok,
-    settledWhy: s.ok ? null : s.why, lockAnswers };
+    settledWhy: s.ok ? null : s.why, lockAnswers, unread: unread + payoutUnread, ...(joining ? { joining } : {}) };   // `joining`: the collect of this look signs for no refused lock either (kanban #7819)
 }
 
 function owedToLine(o) {
   if (!o || !o.payout || !o.stake) return '';
+  if (o.stake.lostBeside) return lostWords(o.stake.msat, { back: o.stake.state === 'collected', block: o.stake.expiration });
   const parts = [];
   if (o.payoutMsat > 0n) parts.push(`${o.payoutMsat} msat payout`);
   if (o.stakeMsat > 0n) parts.push(`your ${o.stakeMsat} msat stake`);
@@ -24806,17 +25941,20 @@ function owedToLine(o) {
 }
 
 async function collectOwed({ look, client, ...ask } = {}) {
-  const got = { payout: null, stake: null, refund: null };
+  const got = { payout: null, stake: null, refund: null }, joining = !!look.joining;
   if (look.payoutMsat > 0n) got.payout = await redeemPayout({ ...ask, client });
-  if (look.stakeMsat > 0n && look.stake && look.stake.fee) got.stake = await redeemFee({ ...ask, client, entryId: look.stake.entryId || null });
-  else if (look.stakeMsat > 0n) got.stake = await returnStake({ ...ask, client, refused: !!(look.stake && look.stake.refused),
-    forfeited: !!(look.stake && look.stake.state === 'owed' && look.stake.how === 'forfeit') });
+  if (look.stakeMsat > 0n && look.stake && look.stake.fee) got.stake = await redeemFee({ ...ask, client, joining, entryId: look.stake.entryId || null });
+  else if (look.stakeMsat > 0n) got.stake = await returnStake({ ...ask, client, joining, refused: !!(look.stake && look.stake.refused),
+    forfeited: !!(look.stake && look.stake.state === 'owed' && look.stake.how === 'forfeit'), lostBeside: !!(look.stake && look.stake.lostBeside) });
   if (look.refundMsat > 0n) got.refund = await refundKept({ ...ask, client, locks: (look.stake && look.stake.locks) || null });
   if (got.payout || got.stake || got.refund) {
     try {
       if (ask.round && roundLocks(ask.round) && client && typeof client.lockStatus === 'function') {
         const player = playerFor({ ...ask.round, id: ask.roundId }, { seed: ask.seed, curve: ask.curve, order: ask.order || 0 });
-        for (const kl of await keptLocksOf({ kept: ask.kept || null, storage: ask.storage || null, roundId: ask.roundId, player })) {
+        const locks = await keptLocksOf({ kept: ask.kept || null, storage: ask.storage || null, roundId: ask.roundId, player,
+          seek: look.settled ? null : { nodes: ask.nodes, fetcher: ask.fetcher, client, contractIdOf: contractIdVia(ask.LockClient || client.constructor) } });
+        if (locks.feeUnknown) got.feeHeld = true;
+        for (const kl of locks) {
           let st = null; try { st = JSON.parse(await lockStatusOf(client, kl.fields, toHex(kl.outpoint.txid), Number(kl.outpoint.outIdx))); } catch { st = null; }
           if (!st || st.stored) { if (kl.fee) got.feeHeld = true; else got.keptHeld = true; }
         }
@@ -24826,11 +25964,12 @@ async function collectOwed({ look, client, ...ask } = {}) {
   return got;
 }
 
+const nearAmount = (msat, amount) => msat * 10n >= amount * 9n;   // what counts as all of `amount`: less the federation's fee, not under 90 % of it (kanban #6556)
 function broughtOf(amountMsat, before, after) {
   const amount = BigInt(amountMsat || 0);
   if (before === undefined || before === null || after === undefined || after === null) return amount;
   const grew = BigInt(after) - BigInt(before);
-  return grew > 0n && grew <= amount && grew * 10n >= amount * 9n ? grew : amount;
+  return grew > 0n && grew <= amount && nearAmount(grew, amount) ? grew : amount;
 }
 function collectBrought(got) {
   let t = 0n;
@@ -25342,18 +26481,25 @@ function paidRecordWallet({ walletOf = null, wallets = null } = {}, fid) {
   return null;
 }
 const paidRecordTag = (key, rec) => `${key}#${rec.mark}`;
+const READ_BACK_WHY = 'your wallet was read again from the federation since then, and that read does not show single payments';
+const UNCOUNTED_WHY = 'that payment was started before this page counted how often your wallet is read again';
 async function paidRecordSubmittedFor(wallet, rec) {
   if (!rec || typeof rec.submitTag !== 'string' || !rec.submitTag) return { state: 'cannot say', why: 'that payment was started before payments were tagged' };
   if (!wallet || typeof wallet.paySubmittedFor !== 'function') return { state: 'cannot say', why: 'this wallet\'s lock client cannot look a payment up' };
   try {
     const j = JSON.parse(await wallet.paySubmittedFor(rec.submitTag));
     if (j && j.state === 'submitted' && j.submitted && typeof j.submitted.txid === 'string') return { state: 'submitted', submitted: j.submitted, outcome: j.outcome || null };
-    if (j && j.state === 'not submitted') return { state: 'not submitted' };
+    if (j && j.state === 'not submitted') {
+      const n = typeof wallet.readBacks === 'function' ? wallet.readBacks() : null;
+      if (n !== null && rec.readBacks === undefined) return { state: 'cannot say', why: n ? READ_BACK_WHY : UNCOUNTED_WHY };
+      if (n !== null && n !== rec.readBacks) return { state: 'cannot say', why: READ_BACK_WHY };
+      return { state: 'not submitted' };
+    }
     return { state: 'cannot say', why: 'the wallet\'s answer names no state' };
   } catch (e) { return { state: 'cannot say', why: String((e && e.message) || e) }; }
 }
-const paidUnsureWhy = (what) => `An earlier payment for this ${what} may have gone through - your wallet cannot tell yet. Check your wallet history. Pay again only if it is not there.`;
-const PAY_AGAIN_LABEL = 'It is not in my history - pay again';
+const paidUnsureWhy = (what, sat) => `An earlier payment ${Number(sat) > 0 ? `of ${Number(sat)} sat ` : ''}for this ${what} may have gone out. Your wallet cannot tell any more, and your wallet history does not show it. Pay again only if you accept that you may pay twice.`;
+const PAY_AGAIN_LABEL = 'Pay again - I may pay twice';
 function paidRecordKeys(storage) {
   const st = paidRecordStore(storage); const keys = [];
   try { for (let i = 0; i < st.length; i++) { const k = st.key(i); if (k && (k.startsWith(PAID_PURCHASE_PREFIX) || k.startsWith(PAID_GIFT_PREFIX))) keys.push(k); } } catch { /* none */ }
@@ -25375,6 +26521,8 @@ function itemShareOn(manifest, kept) {
   if (t.shares.includes(v)) return v;
   return Number.isFinite(v) && v > Math.max(...t.shares) ? Math.max(...t.shares) : t.defaultShare;
 }
+const keptSat = (rec) => (rec.paidMsat ? Number(BigInt(rec.paidMsat) / 1000n) : rec.priceSat == null ? 0
+  : Number(itemPriceOn({ requiredProtocolVersion: rec.reserves ? RESERVES_VERSION : 0 }, rec.priceSat, rec.devsPct)));
 function itemPriceOn(manifest, priceSat, devsPct) {
   const t = itemTermsOf(manifest);
   return t.reserves ? itemSplitReserves({ listMsat: BigInt(priceSat) * 1000n, devsPct: Number(devsPct) }).priceMsat / 1000n : itemPriceFor(BigInt(priceSat), Number(devsPct));
@@ -25387,6 +26535,9 @@ async function readJsonUpTo(r, maxBytes) {
     if (typeof r.text === 'function') { const t = await r.text(); if (t.length > maxBytes) throw new Error(`its answer is over ${maxBytes} bytes`); return JSON.parse(t); }
     return r.json();                                          // a stand-in fetch with no body stream (tests)
   }
+  return JSON.parse(await streamTextUpTo(r, maxBytes));
+}
+async function streamTextUpTo(r, maxBytes) {
   const reader = r.body.getReader(), parts = [];
   let total = 0;
   for (;;) {
@@ -25398,7 +26549,7 @@ async function readJsonUpTo(r, maxBytes) {
   }
   const all = new Uint8Array(total); let at = 0;
   for (const p of parts) { all.set(p, at); at += p.byteLength; }
-  return JSON.parse(new TextDecoder().decode(all));
+  return new TextDecoder().decode(all);
 }
 
 async function servedFromSeats({ seats, toMs, fetch, verify, timeoutMs = 15000, bondedKeys = null, drawnOf = null }) {
@@ -25435,10 +26586,116 @@ async function servedFromSeats({ seats, toMs, fetch, verify, timeoutMs = 15000, 
       try { if (r.contract && Number(decodeRoundContract(r.contract).protocolVersion) >= DRAWN_SERVED_VERSION) speaks37 = true; } catch { /* not a contract */ }
     }));
   }
-  const drawn = (rid, contract) => draws.get(`${toHex(rid)}:${contract instanceof Uint8Array ? toHex(contract) : ''}`) || null;
-  const served = servedNodes({ rounds: mergeServedRounds(held.filter(Boolean), { own: false, bonded, drawn }).rounds, fromMs, toMs: BigInt(toMs), verify });
+  const contracts = new Map();   // round id -> the contract its draw passed with
+  const drawn = (rid, contract) => {
+    const d = draws.get(`${toHex(rid)}:${contract instanceof Uint8Array ? toHex(contract) : ''}`) || null;
+    if (d && contract instanceof Uint8Array) contracts.set(toHex(rid), toHex(contract));
+    return d;
+  };
+  const checks = new Map(), said = (sg, m, k) => `${toHex(sg)}:${toHex(m)}:${toHex(k)}`;
+  const checking = typeof verify === 'function' ? (sg, m, k) => {
+    const key = said(sg, m, k);
+    if (!checks.has(key)) { let good = false; try { good = !!verify(sg, m, k); } catch { good = false; } checks.set(key, good); }
+    return checks.get(key);
+  } : verify;
+  const merged = mergeServedRounds(held.filter(Boolean), { own: false, bonded, drawn }).rounds;
+  const served = servedNodes({ rounds: merged, fromMs, toMs: BigInt(toMs), verify: checking });
   if (!served.nodes.length) return { ok: false, why: 'no node served a round in the last 24 hours: the nodes\' half has nobody to go to' };
-  return { ok: true, served, seats: answered, speaks37 };
+  const wasChecked = (sg, m, k) => checks.get(said(sg, m, k)) === true;
+  return { ok: true, served, seats: answered, speaks37, evidence: servedEvidence({ rounds: merged, contracts, fromMs, toMs: BigInt(toMs), wasChecked, verify: checking }) };
+}
+
+function servedEvidence({ rounds, contracts, fromMs, toMs, wasChecked, verify }) {
+  const rows = [];
+  for (const r of rounds) {
+    const rid = toHex(r.roundId), committee = new Set(r.committee.map(toHex)), bySigner = new Map();
+    for (const bytes of r.finals) {
+      let x, signature;
+      try { ({ signature } = splitSignedFinalSig(bytes)); x = decodeFinalSig(bytes.subarray(0, bytes.length - signature.length)); } catch { continue; }
+      const key = toHex(x.signerPubkey);
+      if (toHex(x.roundId) !== rid || !committee.has(key)) continue;
+      if (!bySigner.has(key)) bySigner.set(key, []);
+      bySigner.get(key).push({ bytes, ask: [signature, finalSigId(x), x.signerPubkey], inside: x.signedAtMs >= fromMs && x.signedAtMs < toMs });
+    }
+    const finals = [];
+    let inside = false;
+    for (const list of bySigner.values()) {
+      if (!list.some((f) => wasChecked(...f.ask))) continue;
+      const one = list.sort((a, b) => Number(b.inside) - Number(a.inside)).find((f) => verify(...f.ask));
+      finals.push(toHex(one.bytes));
+      inside ||= one.inside;
+    }
+    if (inside) rows.push({ roundId: rid, committee: r.committee.map(toHex), finals: finals.slice(0, SERVED_COMMITTEE_MAX), contract: contracts.get(rid) ?? null });
+  }
+  return rows;
+}
+
+const CHECK_BODY_MOST = 6 * 1024 * 1024;
+const CHECK_MS = 15000;
+const CHECK_MS_MOST = 120000;
+const checkMs = (bytes) => Math.min(CHECK_MS_MOST, CHECK_MS + Math.ceil(bytes / 60));
+const HAND_MS = 60000;   // one seat's time to take a paid record
+const CHECK_CLOCK_WHY = /window of 24 hours that ends now/;
+const plainWhy = (t) => String(t ?? '').replace(/[\u0000-\u001f\u007f-\u009f\u2028-\u202e\u2066-\u2069<>]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160).replace(/[.\s]+$/, '');
+
+async function askNodes({ seats, body, digest, root, keys, verify, fetch, retryMs }) {
+  const list = [...new Set((seats || []).map((s) => String(s).replace(/\/$/, '')))].slice(0, 64);
+  const census = new Set([...(keys || [])].map((k) => String(k).toLowerCase()));
+  let groups;
+  try { groups = await seatsOf(list, { keys: [...census], verify, fetcher: fetch, ms: CHECK_MS }); }   // kanban #3577: two URLs of one box are one node
+  catch { groups = list.map((u) => ({ id: u, urls: [u], silent: 0 })); }
+  const listed = seatsPossible(groups), gone = new Set(), said = new Map();   // said: address -> the yes it answered
+  const ms = checkMs(new TextEncoder().encode(body).length);
+  const heard = new Set(), refused = new Map();   // addresses that answered; address -> { status, text } of its no
+  await Promise.all(list.map(async (s) => {
+    try {
+      const ask = () => fetch(`${s}/item-purchase/check`, { method: 'POST', body, signal: AbortSignal.timeout(ms) });
+      let r = await ask();
+      if (r.status === 503) { await new Promise((res) => { setTimeout(res, retryMs); }); r = await ask(); }
+      heard.add(s);
+      if (r.status === 404) { gone.add(s); return; }
+      if (!r.ok) {
+        refused.set(s, { status: r.status, text: '' });
+        refused.get(s).text = plainWhy(r.body && typeof r.body.getReader === 'function' ? await streamTextUpTo(r, 64 * 1024) : await r.text());
+        return;
+      }
+      const a = await readJsonUpTo(r, 64 * 1024);
+      if (a.ok === false) refused.set(s, { status: 200, text: plainWhy(a.why) });
+      if (a.ok !== true || a.root !== root || !census.has(a.node) || typeof a.signature !== 'string') return;
+      if (verify(fromHex(a.signature), digest, fromHex(a.node)) === true) said.set(s, { node: a.node, signature: a.signature });
+    } catch { /* no answer is no yes */ }
+  }));
+  const yes = new Map(), kept = new Set();   // kept: the nodes whose yes counts
+  for (const g of [...groups].sort((a, b) => Number(!a.key) - Number(!b.key))) {
+    const one = g.urls.map((u) => said.get(String(u).replace(/\/$/, ''))).find((y) => y && (g.key ? y.node === g.key : !yes.has(y.node)));
+    if (one) { yes.set(one.node, one.signature); kept.add(g); }
+  }
+  const isGone = (g) => g.urls.every((u) => gone.has(String(u).replace(/\/$/, '')));
+  const old = groups.filter(isGone).length;
+  const reasons = new Map();
+  let silent = 0, saidNo = 0, window = 0;
+  for (const g of groups) {
+    if (kept.has(g) || isGone(g)) continue;
+    const urls = g.urls.map((u) => String(u).replace(/\/$/, ''));
+    const no = urls.map((u) => refused.get(u)).find(Boolean);
+    if (!no) { if (!urls.some((u) => heard.has(u))) silent += 1; continue; }
+    saidNo += 1;
+    if (no.status === 400 && CHECK_CLOCK_WHY.test(no.text)) window += 1;
+    const words = no.status === 200 ? no.text : `${no.status} ${no.text}`.trim();
+    if (words) reasons.set(words, (reasons.get(words) || 0) + 1);
+  }
+  const f = Math.floor((listed - 1) / 3), need = listed - f;   // which N counts: the listed nodes
+  const [top, times] = [...reasons].sort((a, b) => b[1] - a[1])[0] || ['', 0];
+  const reason = times > f ? top : '';
+  return { checked: [...yes].map(([node, signature]) => ({ node, signature })), listed, enough: yes.size >= need || (old > f && yes.size + old >= need),
+    old, silent, reason, clock: window > f && window * 2 > yes.size + saidNo };
+}
+
+function whyNotKept({ checked, listed, old, silent, reason, clock }) {
+  if (clock) return 'Nothing was paid: the clock of this device is wrong by several minutes. Set it to automatic and try again.';
+  return `Nothing was paid: ${listed} nodes were asked, ${checked.length} would keep this purchase.`
+    + (reason ? ` The most frequent reason: ${reason}.` : '') + (silent ? ` ${silent} did not answer.` : '')
+    + (old ? ' The nodes are being updated. Please try again later.' : ' Please try again in a minute.');
 }
 
 function pageDrawOf({ seats, curve, fetch, draw = clientCommittee }) {
@@ -25464,11 +26721,11 @@ function pageDrawOf({ seats, curve, fetch, draw = clientCommittee }) {
 }
 
 const handVerify = () => { const c = globalThis.ARENA_CURVE; return c && typeof c.verify === 'function' ? (sg, m, k) => { try { return !!c.verify(sg, m, k); } catch { return false; } } : null; };
-async function handToSeats({ seats, door, body, fetch, timeoutMs = 60000, keys = null, verify = null }) {
+async function handToSeats({ seats, door, body, fetch, timeoutMs = HAND_MS, keys = null, verify = null }) {
   const list = (seats || []).slice(0, 64);
   let groups;
   try { groups = await seatsOf(list, { keys: keys || censusKeyList(), verify: verify || handVerify(), fetcher: fetch, ms: 15000 }); }
-  catch { groups = list.map((u) => ({ id: u, urls: [u] })); }
+  catch { groups = list.map((u) => ({ id: u, urls: [u], silent: 0 })); }
   const why = [];
   const kept = await Promise.all(list.map(async (s, i) => {
     try {
@@ -25480,11 +26737,31 @@ async function handToSeats({ seats, door, body, fetch, timeoutMs = 60000, keys =
   }));
   const keeping = groups.filter((g) => g.urls.every((u) => kept[list.indexOf(u)])).map((g) => g.urls[0]);
   const n = keeping.length;
-  const need = Math.min(2, groups.length);
+  const need = Math.min(2, seatsPossible(groups));   // kanban #7613
   const refusals = why.filter(Boolean);
   const last = !list.length ? 'no seat to hand it to' : refusals.length ? refusals[refusals.length - 1] : 'no seat to hand it to';
   return { keptBy: list.length && n >= need ? keeping[0] : null, kept: n,
     last: n && n < need ? `only ${n} of ${groups.length} seats kept it (two must): ${last}` : last };
+}
+
+const BOUGHT_ROWS_KEY = 'arena.bought';
+const BOUGHT_ROWS_MOST = 50;
+const BOUGHT_ROW_MS = 86400000;
+const BOUGHT_WHY = 'You have this item already.';
+const UNREAD_WHY = 'What you own could not be read, so nothing was paid. Try again.';
+const purchaseKey = (dev, gameName, itemId, playerHex) => `${PAID_PURCHASE_PREFIX}${dev.slice(0, 16)}.${gameName}.${itemId}.${playerHex.slice(0, 16)}`;
+const boughtRows = (storage) => { const rows = paidRecordGet(storage, BOUGHT_ROWS_KEY); return Array.isArray(rows) ? rows.filter(Boolean) : []; };
+function keptDrop(storage, key, rec, now) {
+  if (key.startsWith(PAID_PURCHASE_PREFIX)) {
+    let item;
+    try { const p = decodePurchase(fromHex(JSON.parse(rec.body).purchase)); item = purchaseKey(toHex(p.gameDevPubkey), p.gameName, p.itemId, toHex(p.playerPubkey)); }
+    catch { item = key.replace(/\.[0-9a-f]{24}$/, ''); }
+    try {
+      const rows = boughtRows(storage).filter((r) => now - r.at <= BOUGHT_ROW_MS);
+      paidRecordPut(storage, BOUGHT_ROWS_KEY, [...rows, { item, at: now }].slice(-BOUGHT_ROWS_MOST));
+    } catch { return; }
+  }
+  paidRecordDropIf(storage, key, rec);   // kanban #3105: only this record, a newer payment kept under the key since stays
 }
 
 function paidRecordSeats(recSeats, seats) {
@@ -25492,17 +26769,41 @@ function paidRecordSeats(recSeats, seats) {
   return [...new Set(list.filter((s) => s != null && String(s)).map((s) => String(s).replace(/\/$/, '')))].slice(0, 64);
 }
 
-async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federationId, player, seats, fetch, verify, nowMs = () => Date.now(), devsPct = null, reserveNeeded = 5, storage = null, bondedKeys = null, walletOf = null, wallets = null, drawnOf = null, curve = null, payAgain = false }) {
+const ELSEWHERE_WHY = 'nothing paid: this item is being bought in another tab or by another press. Wait for it, then look again.';
+const YOUNG_MS = 300000;
+const seenAhead = new Map();
+function youngSince(key, rec, now) {
+  const at = Number(rec.boughtAtMs), id = `${key}#${rec.mark}`;
+  let first = seenAhead.get(id);
+  if (first === undefined && !(at > now)) return at;
+  first = Math.min(first === undefined ? now : first, now);
+  seenAhead.set(id, first);
+  return first;
+}
+const YOUNG_WHY = 'nothing paid: a payment for this item was started less than 5 minutes ago. Wait until it is over, then look again.';
+const buying = new Set();   // the items this page is buying, where there is no navigator.locks
+async function buyItem(opts) {
+  const { manifest, itemId, player, locks = globalThis.navigator && globalThis.navigator.locks } = opts;
+  if (!manifest || manifest.gameDevPubkey == null) return { ok: false, step: 'item', why: `"${manifest && manifest.gameName}" sells no item "${itemId}"` };
+  const key = purchaseKey(toHex(manifest.gameDevPubkey), manifest.gameName, itemId, toHex(player.pubkey));
+  const busy = { ok: false, step: 'payment', why: ELSEWHERE_WHY };
+  if (locks) return locks.request(`arena.buy.${key}`, { ifAvailable: true }, async (lock) => (lock ? buyLocked(opts, locks) : busy));
+  if (buying.has(key)) return busy;
+  buying.add(key);
+  try { return await buyLocked(opts, null); } finally { buying.delete(key); }
+}
+
+async function buyLocked({ manifest, itemId, networkSet, gameSet, wallet, federationId, player, seats, fetch, verify, nowMs = () => Date.now(), devsPct = null, reserveNeeded = 5, storage = null, bondedKeys = null, walletOf = null, wallets = null, drawnOf = null, curve = null, payAgain = false, checkRetryMs = 5000, ownedNow = null, onStep = null }, locks) {
   const no = (step, why) => ({ ok: false, step, why });
-  if (!manifest || manifest.gameDevPubkey == null) return no('item', `"${manifest && manifest.gameName}" sells no item "${itemId}"`);
+  const tell = (s) => { try { if (onStep) onStep(s); } catch { /* the page's words only */ } };   // 'asking' the nodes, then 'paying'
   const item = itemOf(manifest, itemId);
   const terms = itemTermsOf(manifest);
   const dev = toHex(manifest.gameDevPubkey);
-  const keptKey = `${PAID_PURCHASE_PREFIX}${dev.slice(0, 16)}.${manifest.gameName}.${itemId}.${toHex(player.pubkey).slice(0, 16)}`;
+  const keptKey = purchaseKey(dev, manifest.gameName, itemId, toHex(player.pubkey));
   const legacy = paidRecordFind(storage, `${PAID_PURCHASE_PREFIX}${manifest.gameName}.${itemId}.${toHex(player.pubkey).slice(0, 16)}`);
   const found = paidRecordFind(storage, keptKey) || (legacy && legacy.rec && (legacy.rec.gameDevPubkey == null || legacy.rec.gameDevPubkey === dev) ? legacy : null);
   const kept = found && found.rec;
-  if (kept && kept.submitted) return finishPurchase({ rec: kept, keptKey: found.key, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: true });
+  if (kept && kept.submitted) return finishPurchase({ rec: kept, keptKey: found.key, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: true, nowMs });
   if (kept) {   // written ahead, the page gone before the federation answered
     const own = kept.federationId === federationId ? wallet : paidRecordWallet({ walletOf, wallets }, kept.federationId);
     const look = await paidRecordSubmittedFor(own, kept);
@@ -25510,16 +26811,20 @@ async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federati
       kept.submitted = look.submitted;
       let k = found.key;
       try { k = paidRecordPutIf(storage, found.key, kept); } catch { /* finished below all the same */ }
-      return finishPurchase({ rec: kept, keptKey: k, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: true });
+      return finishPurchase({ rec: kept, keptKey: k, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: true, nowMs });
     }
-    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item')} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
+    const now = nowMs();
+    if (!locks && now - youngSince(found.key, kept, now) < YOUNG_MS) return { ...no('payment', YOUNG_WHY), unsure: false };
+    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('item', keptSat(kept))} (started ${new Date(Number(kept.boughtAtMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
   if (!item) return no('item', `"${manifest.gameName}" sells no item "${itemId}"`);
+  if (!bondedKeys) { const c = newestCheckedCensus(); bondedKeys = c ? c.entries.map((e) => toHex(e.pubkey)) : null; }
   let fees = null;
   if (terms.reserves) {
-    const f = await fetchFees({ nodes: seats, needed: reserveNeeded, fetcher: fetch });
+    const f = await fetchFees({ nodes: seats, needed: reserveNeeded, fetcher: fetch, keys: bondedKeys && [...bondedKeys], verify });
     if (!f.ok) return no('fees', `nothing paid: the fees in force are not known yet (${f.why})`);
+    if (!f.checked) return no('fees', 'nothing paid: this page could not check the network\'s census yet, so it cannot tell which seats named the fees');
     fees = f.fees;
   }
   const shares = terms.reserves ? itemDevChoices(fees) : terms.shares;
@@ -25532,7 +26837,6 @@ async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federati
     reserveKey = rk.key;
   }
   const toMs = BigInt(nowMs() - 60000);                     // a minute back: the newest FINALs have reached every seat
-  if (!bondedKeys) { const c = newestCheckedCensus(); bondedKeys = c ? c.entries.map((e) => toHex(e.pubkey)) : null; }
   if (!drawnOf) { const cv = curve || (typeof globalThis !== 'undefined' ? globalThis.ARENA_CURVE : null); if (cv) drawnOf = pageDrawOf({ seats, curve: cv, fetch }); }
   const got = await servedFromSeats({ seats, toMs, fetch, verify, bondedKeys, drawnOf });
   if (!got.ok) return no('served', got.why);
@@ -25544,28 +26848,50 @@ async function buyItem({ manifest, itemId, networkSet, gameSet, wallet, federati
   } catch (e) { return no('split', e.message); }
   const image = toHex(purchaseImage({ playerPubkey: player.pubkey, gameDevPubkey: manifest.gameDevPubkey, gameName: manifest.gameName, itemId, priceSat: item.priceSat,
     servedFromMs: got.served.fromMs, servedToMs: got.served.toMs }));
+  const drawn = !!(got.speaks37 && terms.reserves);
+  let yes = null;
+  if (drawn) {
+    const q = { gameDevPubkey: manifest.gameDevPubkey, gameName: manifest.gameName, itemId, priceSat: item.priceSat, gameId: gameIdOf(manifest), playerPubkey: player.pubkey,
+      servedFromMs: got.served.fromMs, servedToMs: got.served.toMs, servedRoot: fromHex(got.served.root) };
+    const body = JSON.stringify({ gameDevPubkey: dev, gameName: q.gameName, itemId, priceSat: String(item.priceSat), playerPubkey: toHex(player.pubkey), gameId: toHex(q.gameId), federationId,
+      servedFromMs: Number(q.servedFromMs), servedToMs: Number(q.servedToMs), servedRoot: got.served.root, drawn: true, series: false, served: got.evidence });
+    const bytes = new TextEncoder().encode(body).length;
+    if (bytes > CHECK_BODY_MOST) return no('served', `Nothing was paid: the list of who served is too large to send to the nodes (${(bytes / 1048576).toFixed(1)} MB, at most ${CHECK_BODY_MOST / 1048576} MB).`);
+    tell('asking');
+    const asked = await askNodes({ seats, body, digest: purchaseCheckDigest(q), root: got.served.root, keys: bondedKeys, verify, fetch, retryMs: checkRetryMs });
+    if (asked.enough) yes = asked.checked.length ? asked : null;   // none signed: no node knows the check
+    else return no('served', whyNotKept(asked));
+  }
+  if (ownedNow) {
+    let owned;
+    try { owned = await ownedNow(); } catch { return no('owned', UNREAD_WHY); }
+    if (owned.some((o) => o.itemId === itemId && String(o.gameDev).toLowerCase() === dev)) return { ...no('owned', BOUGHT_WHY), owned: true };
+  }
   const rec = { gameDevPubkey: dev, seats: [...(seats || [])], federationId, devsPct: Number(devsPct), servedFromMs: String(got.served.fromMs), servedToMs: String(got.served.toMs),
-    servedRoot: got.served.root, drawn: !!(got.speaks37 && terms.reserves), reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
-    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), paidMsat: terms.reserves && built.split && built.split.priceMsat != null ? String(built.split.priceMsat) : null,   // kanban #4711: at the fees in force
-    priceSat: String(item.priceSat), reserves: !!terms.reserves, gameId: terms.reserves ? toHex(gameIdOf(manifest)) : null };
+    servedRoot: got.served.root, drawn, reserveKey: reserveKey ? toHex(reserveKey) : null, reserveMsat: built.reserve ? String(built.reserve.msat) : null,
+    outputs: built.outputs.length, boughtAtMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), ...(typeof wallet?.readBacks === 'function' ? { readBacks: wallet.readBacks() } : {}), paidMsat: terms.reserves && built.split && built.split.priceMsat != null ? String(built.split.priceMsat) : null,   // kanban #4711: at the fees in force
+    priceSat: String(item.priceSat), reserves: !!terms.reserves, gameId: terms.reserves ? toHex(gameIdOf(manifest)) : null,
+    ...(yes ? { checked: yes.checked, nodes: got.served.nodes.map(({ key, rounds }) => ({ key, rounds })) } : {}) };
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
-  if (paidRecordGet(storage, keptKey)) return no('payment', 'nothing paid: another payment of this item was started meanwhile (another tab) - press Buy again to go on with it');
+  if (boughtRows(storage).some((r) => r.item === keptKey && nowMs() - r.at <= BOUGHT_ROW_MS)) return { ...no('payment', BOUGHT_WHY), owned: true };
+  if (paidRecordFind(storage, keptKey)) return no('payment', 'nothing paid: another payment of this item was started meanwhile (another tab) - press Buy again to go on with it');
   try { paidRecordPut(storage, keptKey, rec); } catch (e) { return no('payment', `nothing paid: the purchase could not be written ahead (${e && e.message || e})`); }
+  tell('paying');
   try {
     rec.submitted = JSON.parse(await wallet.paySubmit(JSON.stringify(built.outputs.map((o) => ({ pk: toHex(o.pk), msat: String(o.msat), image }))), rec.submitTag));
   } catch (e) {
     const why = String(e && e.message || e);
     const look = await paidRecordSubmittedFor(wallet, rec);
     if (look.state === 'not submitted') { paidRecordDropIf(storage, keptKey, rec); return no('payment', why); }
-    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('item')}`), unsure: true };
+    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('item', keptSat(rec))}`), unsure: true };
     rec.submitted = look.submitted;
   }
   let ownKey = keptKey;
   try { ownKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* the payment stands; the record is built and handed below */ }
-  return finishPurchase({ rec, keptKey: ownKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: false });
+  return finishPurchase({ rec, keptKey: ownKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf, wallets, player, seats, fetch, again: false, served: yes ? got.evidence : null, nowMs });
 }
 
-async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf = null, wallets = null, player, seats = null, fetch, again }) {
+async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, terms, wallet, federationId, walletOf = null, wallets = null, player, seats = null, fetch, again, served = null, nowMs = () => Date.now() }) {
   const no = (step, why) => ({ ok: false, step, why });
   const txid = rec.submitted.txid;
   const priceSat = rec.priceSat != null ? BigInt(rec.priceSat) : item ? item.priceSat : null;
@@ -25586,26 +26912,29 @@ async function finishPurchase({ rec, keptKey, storage, manifest, item, itemId, t
       federationId: fromHex(rec.federationId), txid: fromHex(txid), servedFromMs: BigInt(rec.servedFromMs), servedToMs: BigInt(rec.servedToMs), servedRoot: fromHex(rec.servedRoot),
       outputs: outs.map((d) => ({ outIdx: Number(d.out_idx), pk: fromHex(d.recipient_pk), msat: BigInt(d.amount_msat) })), boughtAtMs: BigInt(rec.boughtAtMs),
       ...(reserves ? { gameId: rec.gameId ? fromHex(rec.gameId) : gameIdOf(manifest), reserveKey: fromHex(rec.reserveKey) } : {}), ...(rec.drawn ? { drawn: true } : {}) };   // kanban #3867: layout 37
-    rec.body = JSON.stringify({ purchase: toHex(encodePurchase(record)), signature: toHex(player.sign(purchaseId(record))) });
+    rec.body = JSON.stringify({ purchase: toHex(encodePurchase(record)), signature: toHex(player.sign(purchaseId(record))),
+      ...(rec.checked ? { checked: rec.checked, nodes: rec.nodes } : {}) });   // kanban #7968
     rec.purchaseId = toHex(purchaseId(record));
     try { keptKey = paidRecordPutIf(storage, keptKey, rec); } catch { /* kanban #3117: never over another payment; handed below; a failed hand-over is then kept in nothing but this answer's retry */ }
   }
-  const { keptBy, last } = await handToSeats({ seats: paidRecordSeats(rec.seats, seats), door: 'item-purchase', body: rec.body, fetch });   // kanban #4707: today's seats too
+  const body = served ? JSON.stringify({ ...JSON.parse(rec.body), served }) : rec.body;
+  const timeoutMs = served ? Math.max(HAND_MS, checkMs(new TextEncoder().encode(body).length)) : HAND_MS;
+  const { keptBy, last } = await handToSeats({ seats: paidRecordSeats(rec.seats, seats), door: 'item-purchase', body, fetch, timeoutMs });   // kanban #4707: today's seats too
   if (!keptBy) return { ok: false, step: 'record', paid: true, why: `${again ? 'an earlier purchase of this item was ' : ''}paid (transaction ${txid}), but no seat kept the record yet: ${last} - it is handed again, never paid again`,
     purchaseId: rec.purchaseId, txid, retry: rec.body };
-  paidRecordDropIf(storage, keptKey, rec);   // kanban #3105: a newer payment kept under the key since stays
+  keptDrop(storage, keptKey, rec, nowMs());
   return { ok: true, purchaseId: rec.purchaseId, txid, priceSat, paidSat: rec.paidMsat ? BigInt(rec.paidMsat) / 1000n
     : priceSat === null ? null : itemPriceOn({ requiredProtocolVersion: reserves ? RESERVES_VERSION : 0 }, priceSat, rec.devsPct),
     devsPct: rec.devsPct, outputs: rec.outputs, keptBy, ...(again ? { earlier: true } : {}), ...(reserves ? { reserveKey: rec.reserveKey, reserveMsat: BigInt(rec.reserveMsat) } : {}) };
 }
 
-async function resendPaidRecords({ storage, fetch, seats = null }) {
+async function resendPaidRecords({ storage, fetch, seats = null, nowMs = () => Date.now() }) {
   const said = [];
   for (const key of paidRecordKeys(storage)) {
     const rec = paidRecordGet(storage, key);
     if (!rec || !rec.body) continue;
     const { keptBy, last } = await handToSeats({ seats: paidRecordSeats(rec.seats, seats), door: key.startsWith(PAID_GIFT_PREFIX) ? 'donation-gift' : 'item-purchase', body: rec.body, fetch });
-    if (keptBy) paidRecordDropIf(storage, key, rec);   // kanban #3105
+    if (keptBy) keptDrop(storage, key, rec, nowMs());
     said.push({ key, ok: !!keptBy, why: keptBy ? `kept by ${keptBy}` : last });
   }
   return said;
@@ -25624,7 +26953,7 @@ const servedPurchaseHolds = (it, player, verify) => {
     return typeof verify === 'function' ? !!verify(fromHex(String(it.signature).toLowerCase()), id, player) : true;
   } catch { return false; }
 };
-async function ownedItems({ seats, player, gameName = null, fetch, keys = null, verify = null }) {
+async function ownedItems({ seats, player, gameName = null, fetch, keys = null, verify = null, heard = false }) {
   const groups = await seatsOf(seats || [], { keys: keys || censusKeyList(), verify, fetcher: fetch, ms: 15000 });
   const urls = groups.flatMap((g) => g.urls.map((u) => ({ g, u })));
   const perUrl = await Promise.all(urls.map(async ({ u: s }) => {
@@ -25640,6 +26969,7 @@ async function ownedItems({ seats, player, gameName = null, fetch, keys = null, 
     return seatVoice(said, (items) => (items ? JSON.stringify([...new Set(items.filter((it) => it && typeof it.id === 'string').map(ownedRecordKey))].sort()) : null));
   });
   const answered = answers.filter((a) => a);
+  if (heard && !answered.length) throw new Error('no seat said what you own');   // kanban #7968: nobody heard is not "owns nothing"
   const need = answered.length >= 2 ? 2 : 1;
   const byRecord = new Map();
   for (const items of answered) {
@@ -25685,7 +27015,8 @@ function shopOf(games, game) {
     .sort((a, b) => Number(b.manifest.version) - Number(a.manifest.version));
   if (!selling.length) return null;
   const chosen = selling[0];
-  return { game: chosen, items: chosen.manifest.items.map((it) => ({ id: it.id, name: it.name, priceSat: it.priceSat })) };
+  const gameDev = chosen.manifest.gameDevPubkey ? toHex(chosen.manifest.gameDevPubkey) : String(devKey);
+  return { game: chosen, items: chosen.manifest.items.map((it) => ({ id: it.id, name: it.name, priceSat: it.priceSat, gameDev })) };
 }
 
 function entryItemsFor({ round, roundId, playerPubkey, owned, use = null, manifest, key }) {
@@ -26227,7 +27558,7 @@ const seriesDone = () => { const go = seriesWaiting.shift(); if (go) go(); else 
 const seriesAside = (one) => { if (seriesBeside.size >= SERIES_AT_ONCE) { seriesLate.add(one); return; } seriesLate.delete(one); seriesBeside.add(one); seriesDone(); };
 const seriesOver = (one) => { if (!seriesBeside.delete(one)) { seriesLate.delete(one); seriesDone(); } else if (seriesLate.size) seriesAside(seriesLate.values().next().value); };
 const seriesIsSilent = (node) => Date.now() - (seriesSilent.get(node) ?? -Infinity) < SERIES_SILENT_MS;
-async function seriesFromSeats(id, nodes, fetcher, calm) {
+async function seriesFromSeats(id, nodes, fetcher, calm, onlySilent = () => {}) {
   const order = [...nodes].sort((a, b) => (seriesIsSilent(a) - seriesIsSilent(b)) || ((b === seriesSeat) - (a === seriesSeat)));
   const read = async (node, signal, lost = () => null) => {
     let r;
@@ -26243,30 +27574,33 @@ async function seriesFromSeats(id, nodes, fetcher, calm) {
   };
   if (!calm) return firstOfSeats(order, (node, stop) => read(node, endedBy(stop, SERIES_READ_MS), lostRead));
   return new Promise((done) => {
-    const left = [...order], mine = new Set(); let running = 0, tries = 0, over = false;
+    const left = [...order], mine = new Set(); let running = 0, lateSeats = 0, over = false;
     const end = (t) => { over = true; for (const x of mine) x.stop.abort(); done(t); };
+    const saidNo = () => { if (!over && !left.length && [...mine].every((x) => x.silent)) onlySilent(); };
     const next = async () => {
       if (over || !left.length) return;
       running += 1;
       await seriesTurn();                       // the time of silence counts from the ask, not from its place in the line
       if (over || !left.length || SERIES_KEPT.has(id)) { seriesDone(); running -= 1; if (!over && SERIES_KEPT.has(id)) end(SERIES_KEPT.get(id)); else if (!over && !running) end(null); return; }
       const node = left.splice(Math.max(0, left.findIndex((n) => !seriesIsSilent(n))), 1)[0], one = { stop: new AbortController(), passed: false };
-      mine.add(one); tries += 1;
-      const silent = setTimeout(() => { seriesSilent.set(node, Date.now()); seriesAside(one); }, SEAT_AHEAD_MS), late = setTimeout(() => one.stop.abort(), SERIES_READ_MS);
+      mine.add(one);
+      const silent = setTimeout(() => { seriesSilent.set(node, Date.now()); one.silent = true; lateSeats += 1; seriesAside(one); saidNo(); }, SEAT_AHEAD_MS), late = setTimeout(() => one.stop.abort(), SERIES_READ_MS);
       const ahead = setTimeout(() => {
         if (over || !left.length) return;
         if (seriesBeside.size >= SERIES_AT_ONCE) { const old = [...mine].find((x) => seriesBeside.has(x) || seriesLate.has(x)); if (old) { old.passed = true; old.stop.abort(); } }
         next();
-      }, SERIES_NEXT_MS * 2 ** Math.min(2, tries - 1));
+      }, SERIES_NEXT_MS * 2 ** Math.min(2, lateSeats));
       const t = await read(node, one.stop.signal);
       clearTimeout(silent); clearTimeout(late); clearTimeout(ahead);
       running -= 1; mine.delete(one); seriesOver(one);
       if (over) return;
-      if (t) end(t); else if (left.length) { if (!one.passed) next(); } else if (!running) end(null);
+      if (t) end(t); else if (left.length) { if (!one.passed) next(); } else if (!running) end(null); else saidNo();
     };
     if (left.length) next(); else done(null);
   });
 }
+const SERIES_ONLY_SILENT = new Map();
+const seriesOnlySilent = (id) => { const x = SERIES_ONLY_SILENT.get(id); return x ? x.said : new Promise(() => {}); };
 async function seriesTemplateOf(id, nodes, fetcher = fetch, calm = false) {
   const mineKey = calm ? `calm ${id}` : id, missKey = `${mineKey} ${nodes.join(',')}`;
   for (;;) {
@@ -26276,12 +27610,14 @@ async function seriesTemplateOf(id, nodes, fetcher = fetch, calm = false) {
     if (!going) break;
     await going;
   }
+  const alone = {}; alone.said = new Promise((go) => { alone.go = go; });
+  if (calm) SERIES_ONLY_SILENT.set(id, alone);
   const mine = (async () => {
-    const t = await Promise.race([seriesStored(id), new Promise((go) => setTimeout(go, calm ? SERIES_STORED_MS : SERIES_STORED_MS / 4))]) || await seriesFromSeats(id, nodes, fetcher, calm);
+    const t = await Promise.race([seriesStored(id), new Promise((go) => setTimeout(go, calm ? SERIES_STORED_MS : SERIES_STORED_MS / 4))]) || await seriesFromSeats(id, nodes, fetcher, calm, alone.go);
     if (t) return seriesKeep(id, t);
     SERIES_MISSED.set(missKey, Date.now()); if (SERIES_MISSED.size > 256) SERIES_MISSED.delete(SERIES_MISSED.keys().next().value);
     return null;
-  })().catch(() => null).finally(() => { if (SERIES_ASKING.get(mineKey) === mine) SERIES_ASKING.delete(mineKey); });
+  })().catch(() => null).finally(() => { if (SERIES_ASKING.get(mineKey) === mine) SERIES_ASKING.delete(mineKey); if (SERIES_ONLY_SILENT.get(id) === alone) SERIES_ONLY_SILENT.delete(id); });
   SERIES_ASKING.set(mineKey, mine);
   return mine;
 }
@@ -26291,15 +27627,16 @@ async function seriesTemplateHashed(id, nodes, fetcher = fetch) {
   const { seriesCutFrom, ...hashed } = t; return hashed;
 }
 const ROUND_ANSWER_MAX = 64 * 1024;   // kanban #3848: as the seats' own GET /round read (game-market.js, #1829)
-async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = false } = {}) {
-  const kept = ROUNDS_KEPT.get(id);
+async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = false, keep = true } = {}) {
+  const kept = keep ? ROUNDS_KEPT.get(id) : null;
   if (kept) return { contract: kept.contract, from: kept.from, refused: [], kept: true };
   const clock = () => (nowMs === null ? Date.now() : nowMs);
   const seenInFlight = new Set();
   let lastInFlightError = null;
-  const mineKey = calm ? `calm ${id}` : id, under = () => ROUNDS_ASKING.get(id) || ROUNDS_ASKING.get(mineKey);
+  const mineKey = !keep ? `unkept ${id} ${nodes.length === 1 ? nodes[0] : ''}` : calm ? `calm ${id}` : id, under = () => (keep && ROUNDS_ASKING.get(id)) || ROUNDS_ASKING.get(mineKey);
   while (under()) {
     const inflight = under();
+    if (!keep) return inflight.promise;   // two reads of the lobby at once share the ask
     try { await inflight.promise; } catch (e) { lastInFlightError = e; }
     for (const sk of inflight.tried) seenInFlight.add(sk);
     const keptAfter = ROUNDS_KEPT.get(id);
@@ -26315,7 +27652,7 @@ async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = fal
     try {
       const refused = [], asked = new Set();
       const got1 = await firstOfSeats(nodes, async (node, stop) => {
-        const keptNow = ROUNDS_KEPT.get(id);
+        const keptNow = keep ? ROUNDS_KEPT.get(id) : null;
         if (keptNow) return { contract: keptNow.contract, from: keptNow.from, refused: [], kept: true };
         const sk = seatKey(node);
         if (asked.has(sk) || seenInFlight.has(sk)) return null;
@@ -26354,7 +27691,9 @@ async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = fal
             if (!chk.ok) { refused.push(`${node}: ${chk.why}`); return null; }
           }
           clearRound404(id, node);
-          keepRoundContract(id, contract, node);
+          const proven = keep ? ROUNDS_KEPT.get(id) : null;
+          if (proven) return { contract: proven.contract, from: proven.from, refused: [], kept: true };
+          if (keep) keepRoundContract(id, contract, node);
           return { contract, from: node, refused };
         } catch (e) {
           refused.push(`${node}: ${e.message}`);
@@ -26956,6 +28295,7 @@ async function readJoin(named, fetcher) {
         return hex;
       })();
 
+  const headerProvider = (u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) });
   return {
     round: contract,
     roundIdHex: named.round,
@@ -26964,7 +28304,9 @@ async function readJoin(named, fetcher) {
     nodes: named.nodes,
     federation: named.federation,
     chain: {
-      headers: headerSources(named.chainFrom).map((u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) })),
+      headers: headerSources(named.chainFrom).map(headerProvider),
+      pageRead: true,   // kanban #7064: headerSources puts nodes this page was built with into the list; one of them has to confirm the chain (directory.js)
+      moreHeaders: (asked) => builtInUnasked(named.chainFrom, new Set(asked.map(headerSourceKey))).map(headerProvider),   // kanban #8019: the built-in ones not drawn, when the drawn ones settle nothing
       seatsRead: contract.nodes, bond: named.bond,
       bonds: await (async () => {
         const found = await committeeBonds({ bond: named.bond, nodes: named.nodes, committee: contract.nodes, fetcher, enough: COMMITTEE_BONDS_ASKED });
@@ -27041,7 +28383,7 @@ function playerFor(round, { seed, curve, order = 0 } = {}) {
   return { seed, roundId: rid, secret, pubkey, fingerprint: refundFingerprint(pubkey), order };
 }
 
-function feeLockOf(stakeLock, round) {
+function feeLockOf(stakeLock, want) {
   const f = stakeLock && stakeLock.feeLock;
   if (!f) return null;
   if (!(f.preimage instanceof Uint8Array) || f.preimage.length !== 32 || f.preimage.every((b) => b === 0))
@@ -27049,7 +28391,6 @@ function feeLockOf(stakeLock, round) {
   if (!f.fields || !f.fields.paymentImage || f.fields.paymentImage.kind !== 'hash'
     || toHex(f.fields.paymentImage.bytes) !== toHex(sha256(f.preimage)))
     throw new Error('that fee lock is not locked to H(F) of the F it hands over');
-  const want = entryFeeMsat(stakeOf(round), feeBpsForRound(round));
   if (f.fields.amountMsat !== want) throw new Error(`that fee lock holds ${f.fields.amountMsat} msat and the entry's fee is ${want}`);
   return f;
 }
@@ -27140,7 +28481,7 @@ function fillEntry({ round, entry, stakePoint }, { stakeLock = null, joinTick = 
   if (stakeLock && stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
     && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stakePoint)))
     throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
-  const feeLock = feeLockOf(stakeLock, round), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
+  const feeLock = feeLockOf(stakeLock, entry.feeMsat), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
   const donations = (stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations) || [], reserve = donations.find((d) => d.reserve), given = donations.filter((d) => !d.reserve);
   return {
     ...entry,
@@ -29366,15 +30707,33 @@ const entryNotReady = (e) => /publish the handout first|that round is not seated
 const reasonWithoutTimes = (e) => e.message.replace(/\d+/g, '');   // seats give one reason with their own times in it
 
 class EntryVotes {
-  asked = new Map();   // address -> its post, made once
+  early = new Map();   // address -> its post made before its turn (`atOnce`)
+  asked = new Map();   // address -> its answer, asked for once: at its turn
+  unheard = new Set(); // addresses one of whose posts brought no word on the entry (silence, a 5xx): they may have it, whatever a later one says
   said = new Map();    // address -> { url, voice: TOOK | REFUSES | null, error }
   seats = [];          // [{ key, urls }], those that proved their key; none are asked to while the home seat answers in time
   constructor(post) { this.post = post; }
 
   ask(url, tries) {
     const say = (voice, error) => { this.said.set(url, { url, voice, error }); if (error) throw error; };
-    if (!this.asked.has(url)) this.asked.set(url, this.post(url, tries).then(() => say(TOOK), (e) => say(entryRefused(e) && !entryNotReady(e) ? REFUSES : null, e)));
+    if (!this.asked.has(url)) this.asked.set(url, this.#posted(url, tries).then(() => say(TOOK), (e) => say(entryRefused(e) && !entryNotReady(e) ? REFUSES : null, e)));
     return this.asked.get(url);
+  }
+
+  #send(url, tries) { return this.post(url, tries).catch((e) => { if (!entryRefused(e)) this.unheard.add(url); throw e; }); }
+
+  #posted(url, tries) {
+    if (this.said.get(url)?.voice === TOOK) return Promise.resolve();
+    const post = this.#send(url, tries), early = this.early.get(url);
+    return early ? Promise.race([post, early.catch(() => post)]) : post;
+  }
+
+  async refusedByAll(ms) {
+    const posts = [...this.early, ...this.asked];
+    const all = Promise.all(posts.map(([u, post]) => post.then(() => { throw new Error('taken'); }, (e) => { if (this.unheard.has(u)) throw e; }))).then(() => true, () => false);
+    let timer;
+    const late = new Promise((res) => { timer = setTimeout(res, ms, false); });
+    try { return await Promise.race([all, late]); } finally { clearTimeout(timer); }
   }
 
   of(voice) {
@@ -29402,9 +30761,10 @@ class EntryVotes {
     };
   }
 
-  async take({ home, homeTries, others, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS, waitedMs = 0 }) {
+  async take({ home, homeTries, others, keys, verify, fetcher, bound = false, headMs = ENTRY_HOME_HEAD_MS, waitedMs = 0, atOnce = false }) {
     this.home = home;
     const atHome = this.ask(home, homeTries).then(() => home);
+    if (atOnce) for (const url of others) { const post = this.#send(url, 1); post.then(() => { this.said.set(url, { url, voice: TOOK }); }, () => {}); this.early.set(url, post); }
     const homeTakes = atHome.catch(() => new Promise(() => {}));
     let timer;
     const soon = await Promise.race([atHome.catch(() => 'no'), new Promise((res) => { timer = setTimeout(res, Math.max(0, headMs - waitedMs), null); })]);
@@ -29423,7 +30783,7 @@ class EntryVotes {
     return new Promise((resolve, reject) => {
       let open = 0, homeError = null, held = false, wait = null, done = false;
       const end = (how, value) => { done = true; clearTimeout(timer); clearTimeout(wait); how(value); };
-      const agreed = () => this.of(REFUSES).length >= ENOUGH;
+      const agreed = () => this.of(REFUSES).length >= ENOUGH && this.of(TOOK).length < ENOUGH;   // as against()
       const refuse = () => end(reject, Object.assign(this.refusal() || homeError, { agreed: agreed(), unheard: !entryRefused(homeError) }));
       const settle = () => {
         if (homeError && agreed()) refuse();
@@ -30832,9 +32192,16 @@ class Client {
   async join(entry) {
     const mine = entryId(entry);
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null, encodeEntryContract(entry));   // kanban #4601: and the round key's, given one
-    if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
+    if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') await this.stakeLock.onNamed(mine, encodeEntryContract(entry), this.entryProofHeaders ? this.entryProofHeaders[ENTRY_PROOF_HEADER].slice(128) : undefined);   // with the player's signature, '' without one
     this.entryOut = true;   // kanban #7630
-    const votes = new EntryVotes((seat, tries) => this.#postTo(seat, entry, tries));
+    this.lockClaimed = [];
+    this.claimedAt = new Set();
+    const votes = new EntryVotes(async (seat, tries) => {
+      await this.#postTo(seat, entry, tries);
+      if (!this.claimedAt.has(seat)) this.#claimAt(seat, mine);
+    });
+    const hearUntil = this.stakeLock ? Date.now() + ENTRY_HOME_HEAD_MS : 0;
+    const refused = async (e) => { throw Object.assign(e, { nowhere: await votes.refusedByAll(Math.max(0, hearUntil - Date.now())) }); };
     let socket = null;
     let waitedMs = 0;
     if (this.roundSeats && !this.stakeLock && this.homeSeated !== false && Array.isArray(this.peers) && this.peers.length) {
@@ -30847,7 +32214,7 @@ class Client {
       }
     }
     try {
-      const seat = await votes.take({ waitedMs, home: this.base, homeTries: this.homeSeated === false ? 1 : undefined, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a) });
+      const seat = await votes.take({ home: this.base, homeTries: this.homeSeated === false ? 1 : undefined, others: this.peers, keys: this.nodes, verify: this.verify, bound: this.boundIdentity, fetcher: (...a) => fetch(...a), atOnce: !!this.stakeLock, waitedMs });
       if (seat !== this.base) {
         const was = this.base;
         this.base = seat;
@@ -30856,20 +32223,19 @@ class Client {
         socket = this.#socketFollowsHome();
       }
     } catch (e) {
-      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) throw e;
+      if (!e.unheard && /^the node refused the entry/.test(String(e && e.message))) return refused(e);
       if (!this.peers.length && /^the node calls this entry /.test(String(e && e.message))) throw e;
-      if (!(await entryHeldAnywhere(mine, [this.base, ...this.peers], { until: Date.now() + ENTRY_HELD_WAIT_MS, enough: votes.heldBy(e.agreed) }))) throw e;
+      if (!(await entryHeldAnywhere(mine, [this.base, ...this.peers], { until: Date.now() + ENTRY_HELD_WAIT_MS, enough: votes.heldBy(e.agreed) }))) return refused(e);
     }
 
     this.playerPubkey = entry.playerPubkey;
 
-    this.lockClaimed = [];
-    if (this.stakeLock && typeof this.stakeLock.claimFor === 'function') this.lockClaimed.push(postLockClaim({ node: this.base, entryId: mine, claimFor: this.stakeLock.claimFor }));
+    if (!this.claimedAt.has(this.base)) this.#claimAt(this.base, mine);
 
     this.joinedEntry = entry;
     await this.#joinPeers(this.stakeLock && Number(this.stakeLock.needed) > 0 ? Number(this.stakeLock.needed) : Infinity, votes, votes.said.get(this.base)?.voice === TOOK ? 1 : 0);
     const against = votes.against();
-    if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) throw against;
+    if (against && !(await entryHeldAnywhere(mine, votes.seats.flatMap((s) => s.urls), { until: Date.now() + ENTRY_RELAYED_WAIT_MS, enough: votes.heldBy(true) }))) return refused(against);
 
     if (this.stakeLock) {
       this.lockHanding = this.#handLocksUntilTaken(mine);
@@ -30933,7 +32299,7 @@ class Client {
     const doors = this.lockTook ? [...this.lockTook.values()] : [], needed = Number(this.stakeLock && this.stakeLock.needed) || 1;
     if (!doors.length) return false;
     if (Array.isArray(this.lockSeats) && this.lockSeats.length && this.lockSeats.every((c) => c.filter((x) => doors.every((d) => x.at.some((u) => d.has(u)))).length >= needed)) return true;
-    return !this.lockUnheard.size && this.lockTook.get('lock').size >= needed;
+    return !this.lockUnheard.size && [...this.lockTook.get('lock')].filter((u) => doors.every((d) => d.has(u))).length >= needed;
   }
 
   setLockSeats(seats) { this.lockSeats = seats; if (this.lockSettled) this.lockSettled(); }
@@ -31043,11 +32409,16 @@ class Client {
     return agrees(entryId(entry), a.bytes, 'entry');
   }
 
+  #claimAt(seat, id) {
+    if (!this.stakeLock || typeof this.stakeLock.claimFor !== 'function') return;
+    (this.claimedAt = this.claimedAt || new Set()).add(seat);
+    (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: seat, entryId: id, claimFor: this.stakeLock.claimFor }));
+  }
+
   async joinOn(base, posted = null) {
     try {
       await (posted || this.#postTo(base, this.joinedEntry, 1));   // bounded (kanban #3596)
-      if (this.stakeLock && typeof this.stakeLock.claimFor === 'function')
-        (this.lockClaimed = this.lockClaimed || []).push(postLockClaim({ node: base, entryId: entryId(this.joinedEntry), claimFor: this.stakeLock.claimFor }));
+      if (!posted || !this.claimedAt?.has(base)) this.#claimAt(base, entryId(this.joinedEntry));   // posted: it was found holding the entry, its own answer lost
       return { base, ok: true, why: null };
     } catch (e) { return { base, ok: false, why: String(e.message).replace(/^the node refused the entry: /, '') }; }
   }
@@ -33394,10 +34765,10 @@ async function giftDonation({ game = null, player = null, recipients, networkSet
       try { k = paidRecordPutIf(storage, found.key, kept); } catch { /* finished below all the same */ }
       return finishGift({ rec: kept, keptKey: k, storage, wallet, federationId, walletOf, wallets, donor, seats, fetch, again: true });
     }
-    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('gift')} (started ${new Date(Number(kept.atMs)).toISOString()}; ${look.why})`), unsure: true };
+    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('gift', kept.sat)} (started ${new Date(Number(kept.atMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
-  const rec = { seats: [...(seats || [])], federationId, sat: amt.sat, outputs: outs.length, atMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(),
+  const rec = { seats: [...(seats || [])], federationId, sat: amt.sat, outputs: outs.length, atMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), ...(typeof wallet?.readBacks === 'function' ? { readBacks: wallet.readBacks() } : {}),
     target: player ? GIFT_TO_PLAYER : both ? GIFT_TO_BOTH : game ? GIFT_TO_GAME : GIFT_TO_NETWORK, gameDevPubkey: toHex(player || (game ? game.gameDevPubkey : new Uint8Array(32))),
     gameName: !player && game ? game.gameName : '', origin: !player && origin ? String(origin).slice(0, 64) : '', to };
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
@@ -33409,7 +34780,7 @@ async function giftDonation({ game = null, player = null, recipients, networkSet
     const why = String(e && e.message || e);
     const look = await paidRecordSubmittedFor(wallet, rec);
     if (look.state === 'not submitted') { paidRecordDropIf(storage, keptKey, rec); return no('payment', why); }
-    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('gift')}`), unsure: true };
+    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('gift', rec.sat)}`), unsure: true };
     rec.submitted = look.submitted;
   }
   let ownKey = keptKey;
@@ -34523,19 +35894,20 @@ async function entryChoice(round, { asked = null, hiding = null, chosen = null, 
     const stakeSats = Number(BigInt(round.stakeMsat || 0) / 1000n);
     if (!Number.isSafeInteger(asked.stakeSats) || asked.stakeSats !== stakeSats)
       throw new Error('the request named a stake of ' + asked.stakeSats + ' sat; this round stakes ' + stakeSats + ' sat' + (lockKept ? '' : ' - nothing was locked'));
-    return { way: 'asked', asked, commit, pick, sessionPubkey: fromHex(asked.session),
+    return { way: 'asked', asked, commit, pick, keep: {}, sessionPubkey: fromHex(asked.session),
       choice: 'asked:' + asked.session + ':' + (asked.commit !== undefined ? asked.commit : '') + ':' + (pick !== null ? pick : '') };
   }
-  if (!hiding && !chosen) return { way: 'run', choice: '' };
+  if (!hiding && !chosen) return { way: 'run', choice: '', keep: {} };
   const order = !hiding && !!chosen.limitPrice;
   const spare = random(32), key = await Promise.resolve().then(order ? orderKey : newKey).catch(() => null);
   if (order && !key) throw new Error('this browser cannot make the Ed25519 key an order is cancelled with');
   const sessionPubkey = key ? key.pub : spare, keyPkcs8 = key ? key.pkcs8Hex : null;
+  const keep = { key: key ? key.pkcs8Hex : null };   // what is kept of the key with the lock (kept-press.js)
   if (hiding) {
     const hidden = hiddenMove(hiding.move, random);
-    return { way: 'move', hiding, hidden, sessionPubkey, keyPkcs8, commit: moveCommitment({ roundId: round.id, sessionPubkey, move: hidden.move, salt: hidden.salt }), choice: 'move:' + hiding.move };
+    return { way: 'move', hiding, hidden, sessionPubkey, keyPkcs8, keep, commit: moveCommitment({ roundId: round.id, sessionPubkey, move: hidden.move, salt: hidden.salt }), choice: 'move:' + hiding.move };
   }
-  return { way: 'pick', chosen, pick: chosen.pick, ...(order ? { limitPrice: chosen.limitPrice, keyPkcs8 } : { keyPkcs8: null, priv: key && key.priv }), sessionPubkey,
+  return { way: 'pick', chosen, pick: chosen.pick, ...(order ? { limitPrice: chosen.limitPrice, keyPkcs8 } : { keyPkcs8: null, priv: key && key.priv }), keep, sessionPubkey,
     choice: 'pick:' + chosen.pick + ':' + (chosen.limitPrice || '') };
 }
 
@@ -34543,6 +35915,100 @@ function buildChosenEntry({ way, commit = null, pick = null, limitPrice, session
   const built = buildEntry(round, { ...how, ...(pick !== null ? { pick } : {}), ...(limitPrice ? { limitPrice } : {}) });
   if (way !== 'run') Object.assign(built.entry, { roundId: round.id, sessionPubkey }, commit ? { commit } : {});
   return built;
+}
+
+// ---- arena-client/src/kept-press.js
+
+
+const NO_KEY = new Uint8Array(32);
+
+function pressToKeep(joinAs, { round, entry }, { untilMs = 0, chosen = null } = {}) {
+  const { way, choice, keep = {}, hidden = null } = joinAs;
+  return { way, choice, own: chosen || joinAs.asked || joinAs.hiding || joinAs.chosen || null, key: keep.key || null, salt: hidden ? toHex(hidden.salt) : null, untilMs: Number(untilMs) || 0,
+    entry: toHex(encodeEntryContract(way === 'run' ? { ...entry, roundId: round.id, sessionPubkey: NO_KEY } : entry)) };
+}
+
+function pressFromKept(press, round) {
+  const whole = decodeEntryContract(fromHex(press.entry)), { way, choice, own, key } = press;
+  const { roundId, sessionPubkey, ...run } = whole, entry = way === 'run' && !press.sent ? run : whole;
+  const joinAs = { way, choice, ...(own ? { [CHOICE_OF[way]]: { ...own } } : {}), sessionPubkey, commit: whole.commit || null, pick: whole.pick ?? null, keep: { key },
+    keyPkcs8: way === 'move' || whole.limitPrice ? key : null, ...(way === 'move' ? { hidden: { move: own.move, salt: press.salt ? fromHex(press.salt) : null } } : {}), ...(whole.limitPrice ? { limitPrice: whole.limitPrice } : {}) };
+  return { joinAs, built: { round, entry, stakePoint: whole.stakePoint } };
+}
+
+const pressBack = (press, { way, own }) => ({ ...press, asked: null, hiding: null, chosen: null, ...(own ? { [CHOICE_OF[way]]: { ...own } } : {}) });
+const CHOICE_OF = { asked: 'asked', move: 'hiding', pick: 'chosen' };
+function pressRefused(storage, roundIdHex, entry, why) {
+  const id = toHex(entryId(entry));
+  return onLockRecord({ roundId: fromHex(roundIdHex) }, () => changeKeptPress(storage, roundIdHex, (p, l) => (l.entry === id ? { ...p, key: null, salt: null, over: ENTRY_REFUSED + (String(why || '').slice(0, 200) || 'no seat said why') } : p)));
+}
+function stakesTold(storage, roundIdHex, stakes, said) {
+  const read = new Map(stakes.filter((l) => (l.who === 'tab' || l.unclear) && !l.told && !l.blocks && (said.includes(SECOND_STAKE) || l.row === 7 || l.roundClosed)).map((l) => [l.key, l]));
+  return onLockRecord({ roundId: fromHex(roundIdHex) }, () => { for (const { key, state, record } of keptLocks(storage, roundIdHex)) { const l = read.get(key); if (l && (state !== 'committed' || l.row === 6) && record.told !== true && l.record.pressedMs === record.pressedMs) putRoomy(storage, key, JSON.stringify({ ...record, told: l.toldTo })); } });
+}
+const orderTold = (storage, roundIdHex, entryHex) => onLockRecord({ roundId: fromHex(roundIdHex) }, () => { const l = keptLocks(storage, roundIdHex).find((x) => x.record.entry === entryHex); if (l && l.record.told !== true) putRoomy(storage, l.key, JSON.stringify({ ...l.record, told: true })); });
+const goesOnAlone = (storage, roundIdHex, { key }, { startMs, endMs }) => noteAlone(storage, roundIdHex, key, { startMs: Number(startMs), endMs: Number(endMs) });
+const noteAlone = (storage, roundIdHex, key, more) => onLockRecord({ roundId: fromHex(roundIdHex) }, () => { const r = JSON.parse(storage.getItem(key) || 'null'); if (r) putRoomy(storage, key, JSON.stringify({ ...r, alone: { ...r.alone, ...more } })); });
+async function dropOldPresses(storage, nowMs) {
+  for (const k of storageKeys(storage)) {
+    const round = /^arena\.lock\.(?:saved|intent|orphan)\.([0-9a-f]{64})\./.exec(k), old = () => { const r = JSON.parse(storage.getItem(k)); return r && [r.press, r.orderKey].some((x) => x && x.untilMs > 0 && x.untilMs < nowMs) ? r : null; };
+    try { if (round && old()) await onLockRecord({ roundId: fromHex(round[1]) }, () => { const r = old(); if (r) storage.setItem(k, JSON.stringify({ ...r, press: undefined, orderKey: undefined })); }, { wait: false }); } catch { /* as it was */ }
+  }
+}
+
+function entryToSend(storage, who, { entry, lock, press, again = () => {} }) {
+  const ofLock = (e) => { const a = e.stakeLockOutpoint, b = lock && lock.outpoint; if (a && b && (toHex(a.txid) !== toHex(b.txid) || String(a.outIdx) !== String(b.outIdx))) throw new Error('this entry was made for an earlier stake lock of this round: it is not sent'); return e; };
+  return onLockRecord(who, () => {
+    const { state, record } = lockRecordOf(storage, who);
+    const named = record && (record.entry || record.committedTo), kept = named && record.press && record.press.entry; again(!!named);
+    if (named && kept && named !== toHex(entryId(entry))) {
+      const first = decodeEntryContract(fromHex(kept));
+      if (toHex(entryId(first)) === named && record.press.choice === press.choice && record.press.key === press.key && record.press.salt === press.salt) return ofLock(first);
+    }
+    ofLock(entry);
+    if (state !== 'none' && state !== 'intent') bindLockEntry(storage, { ...who, entryId: entryId(entry), outpoint: entry.stakeLockOutpoint || (lock && lock.outpoint), press: { ...press, sent: undefined, entry: toHex(encodeEntryContract(entry)) } });
+    return entry;
+  });
+}
+
+const pressNaming = (storage, who, eid) => { const { key, record } = lockRecordOf(storage, who), named = record && (record.entry || record.committedTo); return named && named === toHex(eid) && record.press ? { key, record } : null; };
+const keptPlayerSig = (storage, who, eid) => { const at = pressNaming(storage, who, eid), sig = at && at.record.press.playerSig; return typeof sig === 'string' ? sig : undefined; };
+async function signedOnce(storage, who, { entry, proof, ...more }, sign) {
+  const eid = entryId(entry), had = proof ? keptPlayerSig(storage, who, eid) : undefined;
+  if (had !== undefined) return proof + had;
+  const signed = await sign();
+  if (proof) await onLockRecord(who, () => { const at = pressNaming(storage, who, eid); if (at) putRoomy(storage, at.key, JSON.stringify({ ...at.record, press: { ...at.record.press, ...more, playerSig: signed.slice(proof.length) } })); })
+    .catch((e) => console.warn(`[arena] #7814 the signature is not kept with the entry: ${e && e.message}`));   // it is signed once more then
+  return signed;
+}
+
+function giveUpOrder(storage, entryHex, word) {
+  return onLockRecord({ roundId: fromHex(word.round) }, () => {
+    const l = keptLocks(storage, word.round).find((x) => x.record.entry === entryHex), was = l && l.record.givenUp;
+    if (!l || l.record.traded || (word.state === 'open' ? !!was : !was)) return false;
+    putRoomy(storage, l.key, JSON.stringify({ ...l.record, ...orderKeyLeft(l.record), givenUp: { ...word, nodes: [] } })); return true;
+  });
+}
+function orderTraded(storage, roundIdHex, entryHex) {
+  return onLockRecord({ roundId: fromHex(roundIdHex) }, () => {
+    const l = keptLocks(storage, roundIdHex).find((x) => x.record.entry === entryHex); if (!l || !l.record.givenUp) return false;
+    putRoomy(storage, l.key, JSON.stringify({ ...l.record, givenUp: undefined, traded: true, told: true }));
+    if (l.state !== 'orphan') markLockCommitted(storage, { roundId: fromHex(roundIdHex), playerPubkey: fromHex(l.player16), entryId: fromHex(entryHex) });   // the record's key has the player's first 16 characters
+    return true;
+  });
+}
+function dropPress(storage, { pressedMs, ...who }) {
+  return onLockRecord(who, () => {
+    const { key, record } = lockRecordOf(storage, who); if (!record || record.pressedMs !== pressedMs) return null;
+    if (!record.entry && record.press) putRoomy(storage, key, JSON.stringify({ ...record, press: undefined }));
+    return record.entry || null;
+  });
+}
+const orderKeyOn = (record) => (record.press && record.press.key) || (record.orderKey && record.orderKey.key) || null;
+const orderGivenUp = (storage, who, entry) => { const { record } = lockRecordOf(storage, who); return !!(record && record.givenUp && record.entry === toHex(entryId(entry))); };
+function ordersGivenUp(storage) {
+  const rounds = new Set(storageKeys(storage).map((k) => (/^arena\.lock\.saved\.([0-9a-f]{64})\./.exec(k) || [])[1]).filter(Boolean));
+  return [...rounds].flatMap((round) => keptLocks(storage, round)).filter((l) => l.record.givenUp && l.record.entry && l.record.givenUp.state !== 'back').map((l) => ({ entry: l.record.entry, word: l.record.givenUp }));
 }
 
 // ---- arena-client/src/seated-list.js
@@ -34572,7 +36038,7 @@ async function takeSeatedList(named, seated, { curve, localOk = false, fetcher =
     const bonds = found.length ? found.slice(0, COMMITTEE_BONDS_ASKED).map((b) => bondProvider(b.where, { fetcher, body: b.body }))
       : [bondProvider(chain.bond, { fetcher })];
     const contract = { ...round, nodes: list };
-    const session = await Client.at({ headers: chain.headers, bonds, committee: list, nodes,
+    const session = await Client.at({ headers: chain.headers, pageRead: chain.pageRead, moreHeaders: chain.moreHeaders, bonds, committee: list, nodes,
       signedAdvert: advert && advert.signedAdvert ? fromHex(advert.signedAdvert) : undefined },
     { core: { hash: () => new Uint8Array(32) }, sign: async () => new Uint8Array(64), verify: curve.verify, contract, roundIdGiven: fromHex(roundIdHex), localOk });
     await session.openRound(contract);
@@ -34581,6 +36047,78 @@ async function takeSeatedList(named, seated, { curve, localOk = false, fetcher =
   }
   round.nodes = list;
   if (named.keptRound) named.keptRound.nodes = list;
+}
+
+// ---- arena-client/src/census-known.js
+
+
+const CENSUS_KNOWN_MS = 5000;   // the whole check
+const KNOWN_FIRST = 5, KNOWN_NEEDED = 3;   // asked at once; the yeses a round needs
+const CENSUS_NOT_WHOLE = 'This round does not count all nodes of the network. Nothing was staked.';
+const CENSUS_UNCONFIRMED = 'No node this page knows confirms this round. Nothing was staked. Try again in a moment.';
+
+const KNOWN_CONFIRMED = new Set(), KNOWN_ASKING = new Map();   // for the visit; a refusal or a silence is never kept
+const knownHex = (x) => (x instanceof Uint8Array ? Array.from(x, (b) => b.toString(16).padStart(2, '0')).join('') : String(x || '')).toLowerCase();
+const knownKeyOf = (roundId, root) => `${knownHex(roundId)}:${knownHex(root)}`;
+
+const censusConfirmed = (roundId, root) => KNOWN_CONFIRMED.has(knownKeyOf(roundId, root));
+const forgetCensusConfirmed = () => { KNOWN_CONFIRMED.clear(); KNOWN_ASKING.clear(); };
+
+async function knownWordOf(endpoint, id, root, { fetcher, signal }) {
+  try {
+    const r = await fetcher(`${String(endpoint).replace(/\/+$/, '')}/census?round=${id}`, { cache: 'no-store', signal });
+    const text = await r.text();
+    if (r.status === 200) { const said = knownHex(JSON.parse(text).root); return /^[0-9a-f]{64}$/.test(said) ? (said === root ? 'yes' : 'no') : null; }
+    return /names census root\b[\s\S]*\band the chain gives\b/.test(text) ? 'no' : null;
+  } catch { return null; }
+}
+
+function knownShuffled(list, random) {
+  const a = [...list];
+  for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(random() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; }
+  return a;
+}
+
+function censusKnown({ roundId, root, builtIn = BOOTSTRAP_HINTS, fetcher = (u, o) => fetch(u, o), ms = CENSUS_KNOWN_MS, random = Math.random }) {
+  const id = knownHex(roundId), want = knownHex(root), key = knownKeyOf(id, want);
+  if (KNOWN_CONFIRMED.has(key)) return Promise.resolve({ ok: true });
+  if (KNOWN_ASKING.has(key)) return KNOWN_ASKING.get(key);
+  const asked = new Promise((done) => {
+    const pool = knownShuffled([...new Set((builtIn || []).map((h) => h && h.endpoint).filter(Boolean))], random);
+    const need = Math.min(KNOWN_NEEDED, pool.length);
+    const stop = new AbortController();
+    let yes = 0, no = 0, open = 0, next = 0, over = false;
+    const timers = [];
+    const end = (ok) => { if (over) return; over = true; timers.forEach(clearTimeout);
+      if (ok) KNOWN_CONFIRMED.add(key);
+      done(ok ? { ok: true } : { ok: false, why: no ? CENSUS_NOT_WHOLE : CENSUS_UNCONFIRMED });
+      stop.abort(); };
+    const look = () => {
+      if (over) return;
+      if (yes >= need && yes > no + open) return end(true);   // a word still to come cannot turn this into a refusal
+      const left = open + (pool.length - next);
+      if (!left || (no && (yes + left < need || yes + left <= no))) return end(false);
+      if (!open) more(pool.length);
+    };
+    const more = (upTo) => { while (next < Math.min(upTo, pool.length)) { const e = pool[next++]; open++;
+      knownWordOf(e, id, want, { fetcher, signal: stop.signal }).then((w) => { open--; if (w === 'yes') yes++; else if (w === 'no') no++; look(); }); } };
+    if (!pool.length) return end(false);
+    timers.push(setTimeout(() => { if (!over) more(pool.length); }, ms * 0.3));
+    timers.push(setTimeout(() => end(yes >= need && yes > no), ms));
+    more(KNOWN_FIRST);
+  }).finally(() => KNOWN_ASKING.delete(key));
+  KNOWN_ASKING.set(key, asked);
+  return asked;
+}
+
+async function knownOwnNodeRuns(networkId, { own, fetcher, ms }) {
+  try { const r = await fetcher(`${String(own).replace(/\/+$/, '')}/network?network=${networkId}`, { cache: 'no-store', signal: AbortSignal.timeout(ms) }); return (r.status === 200 && !/text\/html/i.test((r.headers && r.headers.get('content-type')) || '')) || r.status === 409; } catch { return false; }
+}
+
+async function roundKnown({ roundId, round, own, fetcher = (u, o) => fetch(u, o), ms = CENSUS_KNOWN_MS, ...rest }) {
+  if (!roundPays(round) || censusConfirmed(roundId, round.censusRoot)) return { ok: true };
+  if (knownHex(round.networkId) === knownHex(NETWORK_ID_REGTEST) && await knownOwnNodeRuns(knownHex(round.networkId), { own, fetcher, ms })) { KNOWN_CONFIRMED.add(knownKeyOf(roundId, round.censusRoot)); return { ok: true }; }
+  return censusKnown({ roundId, root: round.censusRoot, fetcher, ms, ...rest });
 }
 
 // ---- arena-protocol/src/trusted-guardian-keys.js
@@ -34840,6 +36378,22 @@ function refusedRestrictive(bytes, fid) {
   } catch { return null; }
 }
 
+const LISTED_WORD_CHECKS_MAX = 64;   // the records of one federation whose signatures one read checks
+function listedSignedHeight(bytes, fid, nodes, verify) {
+  const { record, signatures } = splitSignedRecord(bytes);
+  const need = Math.floor(((knownFederation(fid)?.nominal ?? nodes.length) - 1) / 3) + 1;
+  const id = federationRecordId(record), signed = new Set();
+  for (const sig of signatures) {
+    const node = bytesToHex(sig.nodePubkey);
+    if (!nodes.includes(node) || signed.has(node)) continue;
+    let good = false; try { good = verify(sig.signature, id, sig.nodePubkey) === true; } catch { good = false; }
+    if (!good) return null;
+    signed.add(node);
+    if (signed.size >= need) return record.height;
+  }
+  return null;
+}
+
 async function federationStatus({ federationIdHex, nodes, census, verify, fetcher = fetch, keptMs = 0, guardianKeysOf = null, tip = null, censusHeight = null }) {
   const fid = String(federationIdHex).toLowerCase();
   const had = keptMs > 0 ? STATUS_KEPT.get(fid) : null;
@@ -34865,8 +36419,9 @@ function alarmMarkOf(fid, a) {
   return null;
 }
 
-async function federationStatuses({ nodes, census, verify, fetcher = fetch, only = null, guardianKeysOf = null, tip = null, censusHeight = null }) {
-  const verified = new Map(), refused = new Map(), failed = [], alarms = new Map(), firsts = new Map(), restrictive = new Map();
+async function federationStatuses({ nodes, census, verify, fetcher = fetch, only = null, guardianKeysOf = null, guardianNodesOf: signersOf = guardianNodesOf, tip = null, censusHeight = null }) {
+  const verified = new Map(), refused = new Map(), failed = [], alarms = new Map(), firsts = new Map(), restrictive = new Map(), standing = new Map();
+  const signedWords = new Map();             // fid with a list -> [{ says, height }], refused records its guardians signed
   const seen = new Map();                    // fid -> Map(record hex -> [seat])
   const bound = Number.isInteger(tip) ? tip : Number.isInteger(censusHeight) ? Math.max(censusHeight + CENSUS_TIP_SLACK, checkedTipFor(census) ?? 0) : null;
   const keysOf = (fid) => { if (typeof guardianKeysOf !== 'function') return null; try { const k = guardianKeysOf(fid); return Array.isArray(k) && k.length ? k : null; } catch { return null; } };
@@ -34930,32 +36485,45 @@ async function federationStatuses({ nodes, census, verify, fetcher = fetch, only
   }
   for (const [fid, byHex] of seen) {
     const hexes = [...byHex.keys()];
-    const verdicts = verifyFederationRecords(hexes.map(hexToBytes), { census, verify, inviteFederationId, guardianKeys: keysOf(fid), tip: bound });
+    const verdicts = verifyFederationRecords(hexes.map(hexToBytes), { census: guardianCensus(fid, census, signersOf), verify, inviteFederationId, guardianKeys: keysOf(fid), tip: bound });
+    const nodes = signersOf(fid);
+    let checks = 0;
     hexes.forEach((hex, i) => {
       const v = verdicts[i].ok && verdicts[i].record && bytesToHex(verdicts[i].record.federationId) !== fid ? { ok: false, why: 'that record is of another federation' } : verdicts[i];
       for (const u of byHex.get(hex)) {
         if (v.ok) { add(verified, fid, { ...v, from: u }); }
         else add(refused, fid, `${u}: ${v.why}`);
-        if (v.ok ? !keysOf(fid) : true) {
-          const says = refusedRestrictive(hexToBytes(hex), fid);
-          if (says && (!restrictive.has(fid) || HOLD_RANK[says] > HOLD_RANK[restrictive.get(fid)])) restrictive.set(fid, says);
-        }
+        const says = refusedRestrictive(hexToBytes(hex), fid), words = v.ok ? standing : restrictive;
+        if (says && (v.ok || !nodes) && (!words.has(fid) || HOLD_RANK[says] > HOLD_RANK[words.get(fid)])) words.set(fid, says);
       }
-      if (v.ok) noteRecordInvite(hex);
+      if (v.ok) noteRecordInvite(hex, { listed: !!nodes });
+      else if (nodes && checks < LISTED_WORD_CHECKS_MAX) {
+        const says = refusedRestrictive(hexToBytes(hex), fid);
+        if (!says) return;
+        checks++;
+        const height = listedSignedHeight(hexToBytes(hex), fid, nodes, verify);
+        if (height !== null) add(signedWords, fid, { says, height });
+      }
     });
   }
   const out = new Map();
   for (const fid of new Set([...verified.keys(), ...refused.keys()])) {
     const best = pageRecord(verified.get(fid) || []);
     const why = (refused.get(fid) || failed)[0];
-    const says = best ? null : restrictive.get(fid) || null;
-    const held = best && !keysOf(fid) && restrictive.has(fid) && HOLD_RANK[restrictive.get(fid)] > (HOLD_RANK[best.status] || 0) ? restrictive.get(fid) : null;
+    const signed = (signedWords.get(fid) || []).filter((w) => !best || w.height >= best.record.height).map((w) => w.says)
+      .sort((a, b) => HOLD_RANK[b] - HOLD_RANK[a])[0] || null;
+    const says = best ? null : signed || restrictive.get(fid) || null;   // no record stands: what a refused one says
+    const signedWhy = `its guardians signed a record that says ${signed}, which this page cannot check whole yet, so no deposit or join`;
+    const word = keysOf(fid) || (HOLD_RANK[standing.get(fid)] || 0) >= (HOLD_RANK[restrictive.get(fid)] || 0) ? standing.get(fid) : restrictive.get(fid);
+    const other = signersOf(fid) ? signed : word;
+    const held = best && other && HOLD_RANK[other] > (HOLD_RANK[best.status] || 0) ? other : null;
     const st = best ? { ...statusOfRecord(best), federation: fid,
       ...(held ? { allows: { ...statusOfRecord(best).allows, deposit: false, join: false }, heldBy: held,
-        why: `a record of this federation says ${held} and this client holds no guardian keys to rule it out, so no deposit or join` } : {}) }
+        why: signed ? signedWhy : keysOf(fid) ? `another record of this federation that stands says ${held}, so no deposit or join`
+        : `a record of this federation says ${held} and this client holds no guardian keys to rule it out, so no deposit or join` } : {}) }
       : { status: 'unverified', allows: says ? UNVERIFIED_RESTRICTED : FEDERATION_ALLOWS.unverified, federation: fid,
         ...(says ? { refusedSays: says } : {}),
-        why: `${why ? `no record stands: ${why}` : 'no node holds a record of this federation'}${says ? ` - a refused record says ${says}, so no deposit or join` : ''}` };
+        why: `${why ? `no record stands: ${why}` : 'no node holds a record of this federation'}${signed ? ` - ${signedWhy}` : says ? ` - a refused record says ${says}, so no deposit or join` : ''}` };
     const stood = new Set((verified.get(fid) || []).map((v) => String(v.from)));
     const fh = [...(firsts.get(fid) || new Map())].filter(([u]) => stood.has(u)).map(([, h]) => h).sort((a, b) => a - b);
     if (stood.size) st.seats = stood.size;   // how many of the seats asked served a record of it that stands
@@ -35106,6 +36674,11 @@ function federationSays(status) {
   })[status] || '';
 }
 
+function heldSays(st) {
+  if (!st || !st.heldBy) return '';
+  return `This federation's record says ${st.heldBy}: no deposit and no join until that is cleared. Withdraw works as before.`;
+}
+
 function guardianRowsOf(census, federationIdHex) {
   const fid = String(federationIdHex).toLowerCase();
   const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
@@ -35133,81 +36706,54 @@ function inviteNamesFederation(invite, federationIdHex) {
   return !!f && String(f).toLowerCase() === String(federationIdHex).toLowerCase();
 }
 
-function withdrawFederation({ lobbyInvite, parts = [], statuses = [] }) {
+function withdrawFederation({ lobbyInvite, parts = [], statuses = [], from = null, remembered = null }) {
   const canWithdraw = (f) => ((f.allows || FEDERATION_ALLOWS[f.status] || {}).withdraw) !== false;
-  const inviteOf = (fid) => { const st = (statuses || []).find((f) => f && f.invite && canWithdraw(f) && String(f.federation).toLowerCase() === String(fid).toLowerCase()); return st ? st.invite : null; };
-  const best = [...(parts || [])].filter((p) => p && p.sats > 0 && inviteOf(p.federation)).sort((a, b) => b.sats - a.sats)[0];
-  return best ? { invite: inviteOf(best.federation), federation: best.federation, sats: best.sats, why: `withdraw from federation ${String(best.federation).slice(0, 16)}, which holds the most (${best.sats} sat)` }
-    : { invite: lobbyInvite, federation: null, sats: null, why: 'the lobby\'s federation' };
+  const statusesOf = (fid) => (statuses || []).filter((f) => f && String(f.federation).toLowerCase() === String(fid).toLowerCase());
+  const inviteOf = (fid) => {
+    const all = statusesOf(fid), st = all.find((f) => f.invite && canWithdraw(f));
+    if (st) return st.invite;
+    return all.every(canWithdraw) && remembered ? remembered(String(fid).toLowerCase()) || null : null;
+  };
+  const held = [...(parts || [])].filter((p) => p && p.sats > 0 && inviteOf(p.federation)).sort((a, b) => b.sats - a.sats);
+  const isAsked = (p) => String(p.federation).toLowerCase() === String(from).toLowerCase();
+  const asked = from ? held.find(isAsked) : null, best = asked || held[0];
+  const not = from && !asked && (parts || []).some((p) => p && p.sats > 0 && isAsked(p)) ? { askedNot: true } : {};
+  const stuck = [...(parts || [])].filter((p) => p && p.sats > 0 && !inviteOf(p.federation)).sort((a, b) => b.sats - a.sats)
+    .map((p) => { const all = statusesOf(p.federation), st = all.find((f) => !canWithdraw(f)) || all[0]; return { federation: p.federation, sats: p.sats, status: (st && st.status) || null }; });
+  if (stuck.length) not.cannot = stuck;
+  return best ? { invite: inviteOf(best.federation), federation: best.federation, sats: best.sats,
+    why: `withdraw from federation ${String(best.federation).slice(0, 16)}, which ${asked ? 'was asked for' : 'holds the most'} (${best.sats} sat)`, ...not }
+    : { invite: lobbyInvite, federation: null, sats: null, why: 'the lobby\'s federation', ...not };
 }
 
 function safeFederation(from, statuses = [], { known = () => true } = {}) {
   if (!from || !['DRAINING', 'CRITICAL', 'CLOSED'].includes(from.status)) return null;
   const me = String(from.federation || '').toLowerCase();
   const usable = (statuses || []).filter((f) => f && f.invite && String(f.federation).toLowerCase() !== me);
+  const takes = usable.filter((f) => takesDeposits(f.federation) && takesNewRounds(f.federation) && !(f.allows && f.allows.deposit === false));
   const succ = from.successorId && !/^0+$/.test(String(from.successorId))
-    ? usable.find((f) => String(f.federation).toLowerCase() === String(from.successorId).toLowerCase() && f.status === 'OPEN' && known(f.federation) && !(f.allows && f.allows.deposit === false)) : null;
-  return succ || pickFederation(usable.filter((f) => takesDeposits(f.federation) && takesNewRounds(f.federation) && !(f.allows && f.allows.deposit === false)), { known });
+    ? takes.find((f) => String(f.federation).toLowerCase() === String(from.successorId).toLowerCase() && f.status === 'OPEN' && known(f.federation)) : null;
+  return succ || pickFederation(takes, { known });
 }
 
-// ---- arena-client/src/balance-view.js
-
-
-function federationHealth(st) {
-  const status = st && st.status;
-  const succ = st && st.successorId ? `federation ${String(st.successorId).slice(0, 8)}…` : 'a healthy federation';
-  if (status === 'OPEN') return { level: 'ok', label: 'Healthy', note: '' };
-  if (status === 'DRAINING') return { level: 'warn', label: 'Draining', note: `A guardian left. Your funds move to ${succ} by themselves.` };
-  if (status === 'CRITICAL') return { level: 'warn', label: 'Critical', note: `One more guardian lost halts it. Your funds move to ${succ} by themselves.` };
-  if (status === 'HALTED') return { level: 'bad', label: 'Offline (halted)', note: 'Every note is frozen until its guardians return or it is liquidated.' };
-  if (status === 'CLOSED') return { level: 'idle', label: 'Closed', note: `Its successor holds everything: ${succ}.` };
-  if (status === 'unverified') return { level: 'idle', label: 'Unverified', note: st.why ? String(st.why).slice(0, 160) : 'Its signed record could not be checked now.' };
-  return { level: 'idle', label: 'Not checked yet', note: '' };
+function moveTargets(from, statuses = [], { known = () => true } = {}) {
+  const me = String(from || '').toLowerCase(), idOf = (f) => String(f.federation).toLowerCase();
+  const usable = (statuses || []).filter((f) => f && f.invite && f.status === 'OPEN' && idOf(f) !== me && known(f.federation) && takesDeposits(f.federation)
+    && takesNewRounds(f.federation) && !(f.allows && f.allows.deposit === false) && String(f.exposureCapSats) !== '0');
+  const loadOf = (f) => (typeof f.load === 'number' ? f.load : Infinity);
+  const byLoad = [...usable].sort((a, b) => (loadOf(a) === loadOf(b) ? 0 : loadOf(a) < loadOf(b) ? -1 : 1) || (idOf(a) < idOf(b) ? -1 : 1));
+  const listed = byLoad.filter((f) => federationIsKnown(f.federation)), first = pickFederation(listed, { known });
+  const own = byLoad.filter((f) => !federationIsKnown(f.federation) && !f.alarm).sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
+  return [...(first ? [first, ...listed.filter((f) => f !== first)] : []), ...own.map((f) => ({ ...f, listed: false }))];
 }
 
-function humanDuration(seconds) {
-  const s = Math.max(0, Math.round(Number(seconds) || 0));
-  if (s < 90 * 60) return `${Math.max(1, Math.round(s / 60))} min`;
-  if (s < 48 * 3600) return `${Math.round(s / 3600)} h`;
-  return `${Math.round(s / 86400)} days`;
-}
-
-function medianBlockSeconds(blocks) {
-  const t = (Array.isArray(blocks) ? blocks : []).map((b) => Number(b && b.timestamp)).filter((x) => Number.isFinite(x) && x > 0).sort((a, b) => b - a);
-  const gaps = [];
-  for (let i = 1; i < t.length; i++) gaps.push(t[i - 1] - t[i]);
-  if (!gaps.length) return 600;
-  gaps.sort((a, b) => a - b);
-  const m = gaps.length % 2 ? gaps[(gaps.length - 1) / 2] : (gaps[gaps.length / 2 - 1] + gaps[gaps.length / 2]) / 2;
-  return Math.min(7200, Math.max(30, m));
-}
-
-function reimbursementOf({ status, tip, network = 'mainnet', secondsPerBlock = 600 }) {
-  if (!status || status.status !== 'HALTED') return { ok: false, why: 'only a halted federation is paid back' };
-  const haltHeight = Number(status.height);
-  if (!Number.isInteger(haltHeight) || tip === null || tip === undefined || tip === '' || !Number.isInteger(Number(tip))) return { ok: false, why: 'the halt height or the tip is not known yet' };
-  const c = clocksFor(network);
-  const s = liquidationSchedule({ haltHeight, clocks: c.ok ? c.clocks : MAINNET_CLOCKS });
-  if (!s.ok) return { ok: false, why: s.why };
-  const paysAt = Number(s.claimWindowOpens), closes = Number(s.claimWindowCloses);
-  const blocks = Math.max(0, paysAt - Number(tip));
-  const seconds = blocks * secondsPerBlock;
-  const until = `Claims stay open until block ${closes.toLocaleString('en-US')}.`;
-  if (Number(tip) > closes) return { ok: true, paysAt, closes, blocks: 0, seconds: 0, closed: true, line: `The claim window closed at block ${closes.toLocaleString('en-US')}.` };
-  return { ok: true, paysAt, closes, blocks, seconds,
-    line: blocks === 0 ? `Paid back now, when your notes are claimed. ${until}`
-      : `Paid back from block ${paysAt.toLocaleString('en-US')}, in about ${blocks.toLocaleString('en-US')} blocks (~${humanDuration(seconds)}). ${until}` };
-}
-
-function capacityOf(st) {
-  const reserve = Number(st && st.reserveSats || 0), cap = Number(st && st.exposureCapSats || 0);
-  return { reserve, cap, headroom: Math.max(0, cap - reserve), load: typeof (st && st.load) === 'number' ? st.load : null };
-}
-
-function explorerBaseFor(network, said = null) {
-  if (said === 'off') return null;
-  if (said && /^https:\/\//.test(said)) return said.replace(/\/+$/, '');
-  return network === 'testnet4' ? 'https://mempool.space/testnet4/api' : network === 'mainnet' ? 'https://mempool.space/api' : null;
+async function mayMoveByItself({ federation, roundId, round, own, asked = {}, ...ask }) {
+  if (!roundId || !round || !round.censusRoot) return { ok: false, why: 'no round was named for this census' };
+  const regtest = Array.from(round.networkId || []).join() === Array.from(NETWORK_ID_REGTEST).join();
+  asked.census = asked.census || (regtest ? roundKnown({ roundId, round: { ...round, stakeMsat: 1n }, own, ...ask })
+    : censusKnown({ roundId, root: round.censusRoot, ...ask }));
+  if (regtest || guardianNodesOf(federation)) return asked.census;
+  return { ok: false, byHand: (await asked.census).ok === true, why: 'the nodes of its guardians are not known to this page' };
 }
 
 // ---- arena-client/src/entry-warnings.js
@@ -35703,6 +37249,9 @@ const TRANSFER_EDGES = Object.freeze({
 const ECASH_HANDED_RECLAIM_MS = 600000;
 const ECASH_RECEIVE_CLAIM_MS = 300000;    // a receive's claim on its record (kanban #2212): older than this, its tab is taken as gone   // a seat silent this long after the hand-over: the notes are taken back (if it did not take them)
 const SEAT_NOT_TAKEN = new Set([400, 404, 409, 429]);   // the seat's own refusal: it says it took nothing (ecash-exchange.js answers these before or instead of a receive)
+const ECASH_RECLAIM_WAIT_MS = 8000;
+const RECLAIMING = new Map();   // e-cash string -> the take-back in flight (one per string, whichever pass started it)
+const HOLDS = new Map();   // phrase16 -> the work still running under this page's one hold of that phrase's lock (kanban #8157)
 
 function ecashTransferStep(rec, to, patch = {}) {
   const from = rec && rec.state ? rec.state : 'none';
@@ -35956,7 +37505,7 @@ function noteAnswerReceived(storage, fp, key, put) {
 }
 
 async function advanceEcashExchange({ storage, key, rec, walletFrom, walletTo, fetcher = fetch, seats = [], nowMs = Date.now(), put = putRoomy,
-  timeoutMs = 60000 }) {
+  timeoutMs = 60000, reclaimWaitMs = null }) {
   const mv = (to, patch) => (rec = moveEcashTransfer(storage, key, rec, to, patch, put));
   try {
     for (let i = 0; i < 6; i++) {
@@ -35977,8 +37526,21 @@ async function advanceEcashExchange({ storage, key, rec, walletFrom, walletTo, f
         return { ok: false, pending: true, why: `the seat has not answered yet (${a.silent || a.refused}); asked again with the same notes` };
       }
       if (rec.state === 'reclaiming') {
-        const r = await receiveKeptEcash({ storage, key, rec, receive: (e) => walletFrom.receiveEcash(e), field: 'ecash', federation: rec.from,
-          onRejected: rec.neverHanded && rec.refusedBySeat && rec.seat ? 'refused' : 'handed', put });
+        const notes = rec.ecash;
+        let back = RECLAIMING.get(notes);
+        const found = !!back;   // started by an earlier pass: not waited for again, only read if it has settled
+        if (!back) {
+          back = receiveKeptEcash({ storage, key, rec, receive: (e) => walletFrom.receiveEcash(e), field: 'ecash', federation: rec.from,
+            onRejected: rec.neverHanded && rec.refusedBySeat && rec.seat ? 'refused' : 'handed', put });
+          RECLAIMING.set(notes, back);
+          const settled = () => { RECLAIMING.delete(notes); };
+          back.then(settled, settled);
+        }
+        let timer;
+        const r = reclaimWaitMs == null ? await back
+          : found ? await Promise.race([back, Promise.resolve(null)])
+            : await Promise.race([back, new Promise((ok) => { timer = setTimeout(() => ok(null), reclaimWaitMs); })]).finally(() => clearTimeout(timer));
+        if (!r) return { ok: false, pending: true, waiting: true, why: 'the federation the notes left does not answer yet: taken back as soon as it does' };
         if (r.ok) return { ok: false, reclaimed: true, short: !!r.short, why: rec.seatSaid || 'taken back' };
         if (r.state === 'Rejected') return r.refused ? { ok: false, lost: true, why: `the seat ${rec.seat} refused and the notes were spent: kept as evidence` }
           : { ok: false, pending: true, why: 'the seat took the notes: it is asked again for its answer' };
@@ -36066,14 +37628,14 @@ async function exchangeEcashInto({ storage, from, to, needMsat, seats, walletFro
 }
 
 async function resumeEcashExchanges({ storage, keys, walletFor, fetcher = fetch, seats = [], nowMs = Date.now(), put = putRoomy, timeoutMs = 30000,
-  phrase16 = null, takeUnnamed = false, walletForPhrase = null, leavePhrase = () => {}, onHold = () => {}, openMs = 10000,
+  reclaimWaitMs = ECASH_RECLAIM_WAIT_MS, phrase16 = null, takeUnnamed = false, walletForPhrase = null, leavePhrase = () => {}, onHold = () => {}, openMs = 10000,
   locks = (typeof navigator !== 'undefined' && navigator && navigator.locks && typeof navigator.locks.request === 'function') ? navigator.locks : null }) {
   const mine = phrase16 ? String(phrase16).slice(0, 16) : null;
   const out = [];
   const advance = async (key, rec, open) => {
     try {
       const walletFrom = await open(rec.from);
-      const r = await advanceEcashExchange({ storage, key, rec, walletFrom, walletTo: () => open(rec.to), fetcher, seats, nowMs, put, timeoutMs });
+      const r = await advanceEcashExchange({ storage, key, rec, walletFrom, walletTo: () => open(rec.to), fetcher, seats, nowMs, put, timeoutMs, reclaimWaitMs });
       out.push({ key, ...r });
     } catch (e) { out.push({ key, ok: false, why: e && e.message ? e.message : String(e) }); }
   };
@@ -36096,22 +37658,43 @@ async function resumeEcashExchanges({ storage, keys, walletFor, fetcher = fetch,
       let w = null;
       return (fid) => (fid === r.from ? Promise.resolve({ receiveEcash: async (e) => (await (w || (w = open(fid)))).receiveEcash(e) }) : open(fid));
     };
-    try {
-      await locks.request('arena.phrase.' + other, { ifAvailable: true }, async (lock) => {
-        if (!lock) return;   // a live tab plays that phrase: its own tab moves it on
-        const again = readEcashTransfer(storage, key);   // read again under the lock: its tab may have finished it in between
-        if (!again || ['short', 'refused', 'unreadable'].includes(again.state) || again.fromKey !== rec.fromKey) return;
-        const mark = 'arena.seed.collecting.' + other;
-        const say = () => { try { storage.setItem(mark, JSON.stringify({ at: Date.now() })); } catch { /* the lock is held all the same */ } };
-        say(); const beat = setInterval(say, 10000);
-        try { onHold(other); } catch { /* the lock is held all the same */ }
-        try { await advance(key, again, openLazily(again)); } finally {
-          clearInterval(beat);
-          try { storage.removeItem(mark); } catch { /* stale in 30 s */ }
-          try { await leavePhrase(other); } catch { /* the next open reads the store */ }   // its wallets closed before the lock goes
-        }
-      });
-    } catch (e) { out.push({ key, ok: false, why: e && e.message ? e.message : String(e) }); }
+    const reread = () => { const r = readEcashTransfer(storage, key); return !r || ['short', 'refused', 'unreadable'].includes(r.state) || r.fromKey !== rec.fromKey ? null : r; };
+    const move = async (again, hold) => {
+      await advance(key, again, openLazily(again));
+      const back = RECLAIMING.get(again.ecash) || RECLAIMING.get(readEcashTransfer(storage, key)?.ecash);
+      if (back) hold.push(back);
+    };
+    await new Promise((passOn) => {
+      (async () => {
+        try {
+          const held = HOLDS.get(other);
+          if (held) {
+            const again = reread();
+            if (again) { const work = move(again, held); held.push(work); await work; }   // in the hold before the first await
+          } else await locks.request('arena.phrase.' + other, { ifAvailable: true }, async (lock) => {
+            if (!lock) return;   // a live tab plays that phrase: its own tab moves it on
+            const again = reread();
+            if (!again) return;
+            const mark = 'arena.seed.collecting.' + other;
+            const say = () => { try { storage.setItem(mark, JSON.stringify({ at: Date.now() })); } catch { /* the lock is held all the same */ } };
+            say(); const beat = setInterval(say, 10000);
+            try { onHold(other); } catch { /* the lock is held all the same */ }
+            const hold = [];
+            HOLDS.set(other, hold);
+            try {
+              await move(again, hold);
+            } finally {
+              while (hold.length) { passOn(); await hold.shift().catch(() => {}); }   // also what joins while it waits
+              HOLDS.delete(other);   // before the clean-up: from here on the lock is asked again
+              clearInterval(beat);
+              try { storage.removeItem(mark); } catch { /* stale in 30 s */ }
+              try { await leavePhrase(other); } catch { /* the next open reads the store */ }   // its wallets closed before the lock goes
+            }
+          });
+        } catch (e) { out.push({ key, ok: false, why: e && e.message ? e.message : String(e) }); }
+        passOn();
+      })();
+    });
   }
   return out;
 }
@@ -36784,34 +38367,6 @@ function encodeLobbyListing({ roundId, nodePubkey, nowMs, phase, assignedHere, j
 
 const lobbyListingId = (listing) => taggedHash(TAG.lobbyListing, encodeLobbyListing(listing));
 
-// ---- arena-client/src/late-join.js
-
-
-const LATE_JOIN_SESSION_MS = 3000;
-const LATE_JOIN_JOIN_MS = 5000;
-
-const LATE_JOIN_WINDOW_MS = 45000n;
-const isLateJoinRound = (c) => !!c && c.seriesId instanceof Uint8Array
-  && c.entryCloseMs !== undefined && c.startTimeMs !== undefined && BigInt(c.entryCloseMs) - BigInt(c.startTimeMs) === LATE_JOIN_WINDOW_MS;
-
-const lateJoinLastEntryMs = (c) => Number(BigInt(c.startTimeMs) + LATE_JOIN_LAST_ENTRY_MS);
-
-function entryOpenUntilMs(c) {
-  const close = Number(c.entryCloseMs);
-  return isLateJoinRound(c) ? Math.min(close, lateJoinLastEntryMs(c) - LATE_JOIN_JOIN_MS) : close;
-}
-
-function lateJoinTick(c, nowMs = Date.now(), leadMs = LATE_JOIN_SESSION_MS) {
-  if (!isLateJoinRound(c)) return { joinTick: 0, atMs: null };
-  const start = BigInt(c.startTimeMs);
-  const gone = BigInt(Math.ceil(nowMs + leadMs)) - start;
-  if (gone <= 0n) return { joinTick: 0, atMs: null };
-  const t = ticksForMs(gone);
-  const j = t.ticks + (t.exact ? 0n : 1n);
-  const m = msForTicks(j);
-  return { joinTick: Number(j), atMs: Number(start + m.ms + (m.exact ? 0n : 1n)) };
-}
-
 // ---- arena-client/src/lobby-reads.js
 const LIST_WINDOW_MS = 45000;
 const LIST_TURNED_MS = 1000, LIST_SPREAD_MS = 5000, LIST_AGAIN_MS = 5000, LIST_OPENS_MS = 2000;
@@ -36823,6 +38378,7 @@ const LISTS_ACTIVE_MS = 5000;                     // probe and watch only for a 
 const LISTS_ROOM_MS = 35000;                      // a seat counts a round as its series' next one while it has 30 s left (server NEXT_ROOM_MS)
 const GAMES_PER_ASK = 16;                  // a seat reads at most 16 ids from `games`
 const SEATS_KEPT = 128;
+const WITH_SEATS = 2;                             // so many seats hand the contracts along with their first list
 const NO_GAME = '0'.repeat(64);
 
 const LISTS = new WeakMap();                      // fetcher -> { seats, groups }
@@ -36872,12 +38428,12 @@ function seatLists({ nodes, games, perSeries, fetcher, asked, nowMs, skewMs, ser
     return s;
   };
   const seats = nodes.map(seatOf);
-  const read = async (seat, next, queries) => {
-    const got = await Promise.all(queries.map((q) => asked(`${seat.base}/rounds?next=${next}&compact=1${q}`)));
+  const read = async (seat, next, queries, along = false) => {
+    const got = await Promise.all(queries.map((q) => asked(`${seat.base}/rounds?next=${next}&compact=1${q}${along ? '&with=contracts' : ''}`)));
     const bad = got.find((r) => !r || !r.ok);
     if (bad !== undefined) return { status: bad ? bad.status : 0 };
     return { bodies: (await Promise.all(got.map((r) => r.json()))).map((b) => ({ node: String(b && b.node).toLowerCase(), at: Number(b && b.nowMs),
-      rounds: b && Array.isArray(b.rounds) ? b.rounds : [], signedOk: new Set() })) };
+      rounds: b && Array.isArray(b.rounds) ? b.rounds : [], signedOk: new Set(), given: along && b && b.contracts && typeof b.contracts === 'object' ? { contracts: b.contracts, series: b.series } : null })) };
   };
   const lost = (seat, why) => {
     const had = !!seat.parts;
@@ -36886,7 +38442,7 @@ function seatLists({ nodes, games, perSeries, fetcher, asked, nowMs, skewMs, ser
     return why;
   };
   const whole = (seat) => {
-    if (!seat.full) seat.full = read(seat, perSeries, parts).then((got) => {
+    if (!seat.full) seat.full = read(seat, perSeries, parts, !seat.fullAt && seats.indexOf(seat) < WITH_SEATS).then((got) => {
       if (!got.bodies) return lost(seat, got);
       seat.key = got.bodies[0].node;
       const now = Date.now(), n = Math.max(1, seats.length - 1);
@@ -37134,6 +38690,23 @@ function lobbySignedArgs({ id, nodeKey, nowMs, x }) {
 }
 
 const CONTRACTS = new Map();                     // round id hex -> its contract (the id is its hash)
+const UNPROVEN = new Map();                      // round id hex -> { contract, from, seen: the seats that gave one, quick, turn, again }
+const QUICK_ASKS = 3;
+const nodesWord = (contract) => (contract.nodes || []).map((k) => toHex(k)).join();
+function unprovenDue(u, counts, nowMs) {
+  if (nowMs < u.again || nowMs >= Number(u.contract.entryCloseMs)) return false;   // after its entry close nothing of it can be counted any more
+  const nodes = new Set((u.contract.nodes || []).map((k) => toHex(k))), claims = counts.filter((c) => c.fresh && c.assignedHere);
+  if (!nodes.size) return claims.some((c) => !c.committee || !!c.committee.drawn);   // before its draw it can name none, and no seat says it holds it: nothing can have changed
+  return claims.some((c) => !nodes.has(c.key));
+}
+function askOneMore(id, u, seats, { fetcher, nowMs }) {
+  const others = seats.filter((n) => !u.seen.has(String(n))), list = others.length ? others : seats, seat = list[u.turn % list.length], was = nodesWord(u.contract);
+  u.again = nowMs + (u.quick < QUICK_ASKS ? ROUND_404_FIRST_MS : ROUND_404_MAX_MS); u.quick += 1; u.turn += 1;
+  fetchRound(id, [seat], { fetcher, nowMs, calm: true, keep: false }).then(({ contract }) => {
+    if (was && nodesWord(contract) === was) u.again = nowMs + ROUND_404_MAX_MS;   // no node before and none now: that seat has not drawn yet, and the next is asked after 3 s
+    u.contract = contract; u.from = seat; u.seen.add(String(seat)); u.turn = 0;
+  }, () => {});
+}
 const UNREADABLE = new Map();
 const UNREADABLE_MS = 30000;
 const LOBBY_CONTRACTS_KEPT = 2000;
@@ -37213,19 +38786,25 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   const gamesQuery = Array.isArray(preferGames) && preferGames.length && preferGames.length <= 16 ? `&games=${preferGames.map((g) => String(g).toLowerCase()).join(',')}` : '';
   const askedAt = Date.now();
   const lists = steady ? new Map(seatLists({ nodes: unique, games: preferGames, perSeries: LOBBY_PER_SERIES, fetcher, asked, nowMs, skewMs,
-    seriesOf: (id) => { const c = CONTRACTS.get(id); return c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null; } }).map((p, i) => [unique[i], p])) : null;
+    seriesOf: (id) => { const c = CONTRACTS.get(id) || UNPROVEN.get(id)?.contract; return c && c.seriesId instanceof Uint8Array ? toHex(c.seriesId) : null; } }).map((p, i) => [unique[i], p])) : null;
   const answers = await Promise.all(unique.map((node) => {
     const one = lists ? lists.get(node).then((x) => (x.e ? { e: x.e } : x.bodies ? { list: x } : { r: { ok: false, status: x.status } })) : ask(`${String(node).replace(/\/+$/, '')}/rounds?next=${LOBBY_PER_SERIES}&compact=1${gamesQuery}`).then((r) => ({ r }), (e) => ({ e }));
     one.then(() => { answeredCount += 1; if (unique.length > 2 && answeredCount * 2 >= unique.length) setTimeout(settle, answeredCount * 4 >= unique.length * 3 && unique.length >= 4 ? LOBBY_MOST_MS
       : Math.min(LOBBY_LAST_MS, Math.max(LOBBY_MOST_MS, 2 * (Date.now() - askedAt)))); });
     return Promise.race([one, settled.then(() => ({ e: Object.assign(new Error(`did not answer within ${LOBBY_LAST_MS} ms of half the seats`), { silent: true }) }))]);
   }));
+  const given = new Map(), lines = new Map();   // round -> [{ node, text }], `node and series` -> its line: what the seats handed along with their lists (kanban #7090)
   for (const [k, node] of unique.entries()) {
     try {
       const { r, e, list } = answers[k];
       if (e) throw e;
       if (!list && !r.ok) { refused.push(`${node}: answered ${r.status}`); failed.push(String(node)); continue; }
       const bodies = list ? list.bodies : [await r.json()].map((b) => ({ node: String(b && b.node).toLowerCase(), at: Number(b && b.nowMs), rounds: b && Array.isArray(b.rounds) ? b.rounds : [], signedOk: new Set() }));
+      for (const b of bodies) if (b.given) {   // used once: what does not stand is asked for as ever
+        for (const x of b.rounds) { const id = String(x && x.id).toLowerCase(), text = b.given.contracts[id]; if (typeof text === 'string' && text.length < 100000) given.set(id, [...(given.get(id) || []), { node, text }]); }
+        for (const [sid, line] of Object.entries(b.given.series || {}).slice(0, 64)) if (typeof line === 'string') lines.set(`${node} ${sid}`, line);
+        b.given = null;
+      }
       const listedHere = new Set();
       for (const b of bodies) if (Number.isFinite(b.at) && Math.abs(b.at - nowMs) <= skewMs) heard.add(b.node);
       for (const { node: nodeKey, at, rounds, signedOk } of bodies) for (const x of rounds) {
@@ -37259,12 +38838,13 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
     ...unique.filter((n) => failedSet.has(String(n)) && !silentSet.has(String(n)))];
   for (const [id, at] of UNREADABLE) if (!(nowMs - at < UNREADABLE_MS)) UNREADABLE.delete(id);   // kanban #4168
   for (const id of said.keys()) {
-    if (!CONTRACTS.has(id)) {
-      const held = keptRoundContract(id);
-      if (held) CONTRACTS.set(id, held);
-    }
+    if (CONTRACTS.has(id)) continue;
+    const held = keptRoundContract(id), was = UNPROVEN.get(id);
+    if (held && !was) UNPROVEN.set(id, { contract: held, held, from: null, seen: new Set(), quick: 0, turn: 0, again: nowMs + ROUND_404_FIRST_MS });
+    else if (held && was.held !== held) { was.contract = held; was.held = held; }
   }
-  const open = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !(nowMs - (UNREADABLE.get(id) ?? -Infinity) < UNREADABLE_MS))
+  const again = [...said.keys()].filter((id) => !CONTRACTS.has(id) && UNPROVEN.has(id) && unprovenDue(UNPROVEN.get(id), said.get(id), nowMs));
+  const open = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !UNPROVEN.has(id) && !(nowMs - (UNREADABLE.get(id) ?? -Infinity) < UNREADABLE_MS))
     .sort((a, b) => (((soonest.get(a) ?? Infinity) <= nowMs) - ((soonest.get(b) ?? Infinity) <= nowMs)) || ((soonest.get(a) ?? Infinity) - (soonest.get(b) ?? Infinity)));
   const prefer = Array.isArray(preferGames) && preferGames.length ? new Set(preferGames.map((g) => String(g).toLowerCase())) : null;
   const tiers = prefer
@@ -37293,16 +38873,37 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
     const rest = answeredFirst.filter((n) => !listedBy.has(String(n)));
     return first.length ? [...first, ...rest] : answeredFirst;
   };
+  for (const id of again.slice(0, LOBBY_CONTRACTS_PER_READ)) askOneMore(id, UNPROVEN.get(id), seatsFor(id), { fetcher: ask, nowMs });
+  const taken = new Map();
+  for (const id of given.size ? wanted : []) {
+    const cs = (given.get(id) || []).map(({ node, text }) => { try { const bytes = Uint8Array.from(atob(text), (c) => c.charCodeAt(0)), c = decodeRoundContract(bytes); return toHex(roundId(c)) === id ? { node, bytes, nodes: new Set((c.nodes || []).map((k) => toHex(k))), needed: receiptsNeeded(c.gameVerifySlots) } : null; } catch { return null; } }).filter(Boolean);
+    const held = new Set((said.get(id) || []).filter((c) => c.fresh && c.assignedHere).map((c) => c.key)), word = (x) => [...x.nodes].join();
+    for (const x of cs) x.heard = [...x.nodes].filter((k) => held.has(k)).length;
+    const best = [...cs].sort((x, y) => y.heard - x.heard)[0], first = String(seatsFor(id)[0]);
+    const stands = best && best.heard >= best.needed && cs.some((x) => String(x.node) === first || (x !== best && word(x) === word(best)));
+    const one = (stands && best) || cs.find((x) => x.nodes.size && cs.some((y) => y !== x && word(y) === word(x))) || (held.size ? null : cs[0]);
+    if (one) taken.set(id, one);
+  }
+  const handed = (node) => async (url, init) => {
+    const base = `${String(node).replace(/\/+$/, '')}/`, [door, id] = String(url).startsWith(base) ? String(url).slice(base.length).split('?id=') : [];
+    if (door === 'round' && taken.has(id) && taken.get(id).node === node) { const { bytes } = taken.get(id); taken.delete(id); return new Response(bytes); }
+    if (door === 'series-template' && lines.has(`${node} ${id}`)) return new Response(lines.get(`${node} ${id}`));
+    return ask(url, init);
+  };
+  const seatsOf = (id) => { const order = seatsFor(id), g = taken.get(id); return g ? [g.node, ...order.filter((n) => n !== g.node)] : order; };
   for (let i = 0; i < wanted.length; i += 16)
-    await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, seatsFor(id), { fetcher: ask, nowMs, calm: true })
-      .then(({ contract }) => { CONTRACTS.set(id, contract); UNREADABLE.delete(id); }, (e) => { UNREADABLE.set(id, nowMs); refused.push(`${id.slice(0, 16)}: ${e.message}`); })));
+    await Promise.all(wanted.slice(i, i + 16).map((id) => fetchRound(id, seatsOf(id), { fetcher: taken.has(id) ? handed(taken.get(id).node) : ask, nowMs, calm: true, keep: false })
+      .then(({ contract, from }) => { UNPROVEN.set(id, { contract, from, seen: new Set([String(from)]), quick: 0, turn: 0, again: nowMs + ROUND_404_FIRST_MS }); UNREADABLE.delete(id); },
+        (e) => { UNREADABLE.set(id, nowMs); refused.push(`${id.slice(0, 16)}: ${e.message}`); })));
   if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; if (!said.has(id)) CONTRACTS.delete(id); }
   if (CONTRACTS.size > LOBBY_CONTRACTS_KEPT) for (const id of [...CONTRACTS.keys()]) { if (CONTRACTS.size <= LOBBY_CONTRACTS_KEPT) break; CONTRACTS.delete(id); }
+  if (UNPROVEN.size > LOBBY_CONTRACTS_KEPT) for (const id of [...UNPROVEN.keys()]) { if (UNPROVEN.size <= LOBBY_CONTRACTS_KEPT) break; if (!said.has(id)) UNPROVEN.delete(id); }
+  if (UNPROVEN.size > LOBBY_CONTRACTS_KEPT) for (const id of [...UNPROVEN.keys()]) { if (UNPROVEN.size <= LOBBY_CONTRACTS_KEPT) break; UNPROVEN.delete(id); }
   if (UNREADABLE.size > UNREADABLE_KEPT) for (const id of [...UNREADABLE.keys()]) { if (UNREADABLE.size <= UNREADABLE_KEPT) break; UNREADABLE.delete(id); }
   if (typeof verifyMany === 'function') {
     const todo = [];
     for (const [id, counts] of said) {
-      const contract = CONTRACTS.get(id);
+      const contract = CONTRACTS.get(id) || UNPROVEN.get(id)?.contract;
       if (!contract || BigInt(Math.floor(nowMs)) >= contract.entryCloseMs) continue;
       const signerNodes = new Set(contract.nodes.map((k) => toHex(k)));
       for (const c of counts) if (c.fresh && signerNodes.has(c.key) && c.phase === 'open' && c.assignedHere && !c.isChecked()) { const a = c.checkArgs(); if (a) todo.push([c, a]); else c.setChecked(false); }
@@ -37314,7 +38915,7 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
     }
   }
   for (const [id, counts] of said) {
-    const contract = CONTRACTS.get(id);
+    const contract = CONTRACTS.get(id) || UNPROVEN.get(id)?.contract;
     if (!contract) continue;
     const now = BigInt(Math.floor(nowMs));
     if (now >= contract.entryCloseMs) { if (now - contract.entryCloseMs < CLOSED_KEPT_MS) closed.push({ id, contract, entryCloseMs: Number(contract.entryCloseMs) }); continue; }
@@ -37333,6 +38934,8 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
       if (c.counts) agreeing.add(c.key);
       if (!c.fresh) why.stale++; else if (signerNodes.has(c.key) && c.phase === 'open' && c.assignedHere && !c.signed) why.sigFalse++;
     }
+    const unproven = UNPROVEN.get(id);
+    if (unproven && signerNodes.size && agreeing.size >= needed) { CONTRACTS.set(id, contract); keepRoundContract(id, contract, unproven.from || 'the lobby'); UNPROVEN.delete(id); }
     const seatedKeys = new Set();
     const seatingSaid = counts.filter((c) => c.counts && !seatedKeys.has(c.key) && seatedKeys.add(c.key)).map((c) => c.committee).filter((x) => x && x.seated);
     const seatedBy = seatingSaid.find((x) => x.seated.game && x.seated.settlement) || null;
@@ -37378,8 +38981,8 @@ async function fetchLobby({ nodes, fetcher = fetch, nowMs = Date.now(), verify, 
   if (skipFailed) { const silentNow = new Set(unanswered.map(String)), failedNow = new Set(failed.map(String));
     for (const n of unique) { const k = String(n); if (failedNow.has(k) && !silentNow.has(k)) { const times = (FAILS.get(k) || 0) + 1; FAILS.set(k, times); down.set(k, nowMs + Math.min(FAILED_NODE_SKIP_MS, FAILED_NODE_FIRST_SKIP_MS * 2 ** (times - 1))); } else if (!failedNow.has(k)) { down.delete(k); FAILS.delete(k); } }
     downSave(nowMs); }
-  const openMissing = [...said.keys()].filter((id) => !CONTRACTS.has(id) && (soonest.get(id) ?? Infinity) > nowMs && (!prefer || !gameOf.has(id) || prefer.has(gameOf.get(id)))).length;
-  return { rows, closed, refused, unanswered, failed, asked: unique.length, skipped: unique === named ? [] : skipped, why: { ...why, openMissing, contracts: [...said.keys()].filter((id) => CONTRACTS.has(id)).length, unreadable: [...said.keys()].filter((id) => UNREADABLE.has(id)).length,
+  const openMissing = [...said.keys()].filter((id) => !CONTRACTS.has(id) && !UNPROVEN.has(id) && (soonest.get(id) ?? Infinity) > nowMs && (!prefer || !gameOf.has(id) || prefer.has(gameOf.get(id)))).length;
+  return { rows, closed, refused, unanswered, failed, asked: unique.length, skipped: unique === named ? [] : skipped, why: { ...why, openMissing, contracts: [...said.keys()].filter((id) => CONTRACTS.has(id) || UNPROVEN.has(id)).length, unreadable: [...said.keys()].filter((id) => UNREADABLE.has(id)).length,
     contractError: (refused.find((r) => /^[0-9a-f]{16}: /.test(r)) || '').slice(0, 160) } };
 }
 
@@ -38821,7 +40424,7 @@ function pickSheet({ market, contract = null, stakeMsat = contract ? contract.st
 }
 
 const orderPlacedSeats = (nodes) => Math.floor((Math.max(1, nodes) - 1) / 3) + 1;   // f + 1: one of them is honest
-async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1, onHolding = null, seatKey = null }) {
+async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1, onHolding = null, seatKey = null, stopped = () => false }) {
   const eid = entryId(entry);
   const bytes = encodeEntryContract(entry);
   const entriesNow = nodes.map((node) => ({ node, status: null, why: 'not answered yet' }));
@@ -38830,6 +40433,7 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
     let x;
     try {
       if (handedOut && handedOut.get(node)) await handedOut.get(node);
+      if (stopped()) throw new Error(GIVEN_UP);
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/entry`, { method: 'POST', body: bytes, ...(proof ? { headers: { 'x-arena-entry-proof': String(proof) } } : {}), signal: AbortSignal.timeout(ENTRY_WAIT_MS) });
       x = { node, status: r.status, why: r.status === 201 ? null : (await reasonUpTo(r)).trim() };   // kanban #3946: read to a bound
       if (r.status === 201 && stakeLock && typeof stakeLock.claimFor === 'function') postLockClaim({ node, entryId: eid, claimFor: stakeLock.claimFor, fetcher });   // never throws; not waited on
@@ -38863,6 +40467,7 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
   const said = {};
   let committedSaid = false;
   const handTo = async (left) => {
+    if (stopped()) return;
     await Promise.all(kinds.map(async (k) => {
       const to = left.filter((n) => !tookLock.get(k.door).has(n));
       if (!to.length) return;
@@ -38871,8 +40476,9 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
       said[k.door] = { committed: tookLock.get(k.door).size, needed: nodes.length, said: r.said };
     }));
     if (tookLock.get('lock').size) seatSaw();
-    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(tookLock.get('lock').size); } catch { /* the caller's own fault */ } }
-    if (!committedSaid && typeof stakeLock.onCommitted === 'function' && tookLock.get('lock').size >= Math.max(1, Number(stakeLock.needed) || 1)) {
+    const both = nodes.filter(holds).length;
+    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(both); } catch { /* the caller's own fault */ } }
+    if (!committedSaid && typeof stakeLock.onCommitted === 'function' && both >= Math.max(1, Number(stakeLock.needed) || 1)) {
       committedSaid = true;
       try { stakeLock.onCommitted(eid); } catch { /* the page's bookkeeping, not the seats' */ }
     }
@@ -38919,16 +40525,17 @@ async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries 
     const entries = await entriesAll;
     if (!entries.some((x) => x.status === 201)) return { ok: false, entryId: toHex(eid), entries, why: entries.map((x) => `${x.node}: ${x.why}`).join('; ') };
     return { ok: false, entryId: toHex(eid), entries, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing,
-      placing: Promise.race([enoughHeld, handing]).then(() => held() >= placedSeats, () => false),
+      placing: Promise.race([enoughHeld, handing]).then(() => held() >= placedSeats && !stopped(), () => false),
       why: `${held() || 'no'} seat${held() > 1 ? 's hold' : ' holds'} the order's locks yet: they are handed again in the background` };
   }
   return { ok: true, entryId: toHex(eid), entries: entriesNow.slice(), first, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing, entriesAll };
 }
+const GIVEN_UP = 'this order was said to be not placed, and it is not sent any more';
 const LOCK_HAND_MS_PICK = 120000;
 const ACCEPT_HEAD_MS = 3000;   // the lock client's own word first; after this the seats are asked too
 const ACCEPT_ASK_MS = 1500;
 const ACCEPT_WAIT_MS = 60000;   // the federation's word on an order's lock (measured: 0.4-2.6 s; 15.5 s the slowest seen)
-const ENTRY_WAIT_MS = 20000;    // one seat's answer to the entry
+const ENTRY_WAIT_MS = 20000;    // one seat's answer to the entry; a cancelled order that no book shows is waited for as long
 
 function pickRecord({ roundIdHex, entryIdHex, pick, round, nodes, confirmed = false }) {
   return { roundIdHex, entryIdHex, pick, gameId: toHex(round.gameId), stakeMsat: String(stakeOf(round)), entryCloseMs: String(round.entryCloseMs),
@@ -39497,7 +41104,7 @@ async function keptLockHand({ handoff, entryHex, lockOf, nodes = keptMoveSeats(h
     if (now() > untilMs) return { ok: false };
     await sleep(KEPT_MOVE_AWAY_MS);
   }
-  const eid = fromHex(entryHex), held = new Set(), got = lockOf(entry.playerPubkey), kept = got && got.kept;
+  const eid = fromHex(entryHex), held = new Set(), stake = new Set(), got = lockOf(entry.playerPubkey), kept = got && got.kept;
   if (!kept || (kept.entry && kept.entry !== entryHex)) return { ok: false };
   if (kept.committedTo === entryHex) return { ok: true, held: needed };
   let refused = false, said = false;
@@ -39508,12 +41115,72 @@ async function keptLockHand({ handoff, entryHex, lockOf, nodes = keptMoveSeats(h
     for (let pause = 1000; now() < untilMs && !refused; pause = Math.min(pause * 1.5, 5000)) {
       const again = lockOf(entry.playerPubkey); if (again && again.kept.state === 'refused') { refused = true; break; }
       await Promise.all(doors.filter(([d]) => !took.has(d)).map(async ([door, fields]) => { const r = await handLock({ entryId: eid, fields, nodes: [node], needed: 1, fetcher, door }); if (r.committed) took.add(door); }));
-      if (took.has('lock') && !held.has(node)) { held.add(node); if (onHeld) { try { onHeld(held.size); } catch { /* the page's own */ } } if (held.size >= needed && !said) { said = true; if (got.committed) { try { got.committed(eid); } catch { /* the page's bookkeeping */ } } } }
+      if (took.has('lock')) stake.add(node);
+      if (took.size === doors.length && !held.has(node)) { held.add(node); if (onHeld) { try { onHeld(held.size); } catch { /* the page's own */ } } if (held.size >= needed && !said) { said = true; if (got.committed) { try { got.committed(eid); } catch { /* the page's bookkeeping */ } } } }
       if (took.size === doors.length) return;
       await sleep(pause);
     }
   }));
-  return refused && !held.size ? { ok: false, refused: true } : { ok: held.size >= needed, held: held.size };
+  return refused && !stake.size ? { ok: false, refused: true } : { ok: held.size >= needed, held: held.size };
+}
+
+// ---- arena-client/src/run-begun.js
+
+
+const runDoorOf = (endpoint) => {
+  let u; try { u = new URL(String(endpoint)); } catch { return null; }
+  const way = { 'ws:': 'http:', 'wss:': 'https:', 'http:': 'http:', 'https:': 'https:' }[u.protocol];
+  return way ? way + '//' + u.host + u.pathname.replace(/\/+$/, '') : null;
+};
+
+function runBegunJudge(answers, receipts) {
+  const nodes = new Set(answers.map((a) => a.node)), heard = new Set();
+  let ticks = 0;
+  for (const a of answers) {
+    if (!Number.isInteger(a.ticks) || a.ticks < 0) continue;
+    if (a.first) heard.add(a.node);
+    ticks = Math.max(ticks, a.ticks);
+  }
+  const r = Math.max(1, Math.min(Number(receipts) || 1, nodes.size)), need = Math.max(r, nodes.size - r + 1);
+  return { need, heard: heard.size, known: nodes.size > 0 && heard.size >= need, begun: ticks > 0, ticks };
+}
+
+async function runReadHeader(round, entry, pkcs8Hex, atMs) {
+  try {
+    const key = await globalThis.crypto.subtle.importKey('pkcs8', fromHex(pkcs8Hex), { name: 'Ed25519' }, true, ['sign']);
+    const x = (await globalThis.crypto.subtle.exportKey('jwk', key)).x.replace(/-/g, '+').replace(/_/g, '/');
+    const signer = Uint8Array.from(atob(x + '='.repeat((4 - (x.length % 4)) % 4)), (c) => c.charCodeAt(0));
+    const sign = async (digest) => new Uint8Array(await globalThis.crypto.subtle.sign({ name: 'Ed25519' }, key, digest));
+    return { [INPUTS_READ_HEADER]: await inputsReadHeader({ roundId: round, entryId: entry, signer: toHex(signer), sign, atMs }) };
+  } catch (e) { console.warn('[arena] #7119 the read could not be signed: ' + (e && e.message ? e.message : e)); return {}; }
+}
+
+async function askRunBegun({ round, entry, session, committee = [], drawn = [], receipts = 0, fetcher = fetch, ms = 6000, graceMs = 700, offMs = 0 }) {
+  const headers = await runReadHeader(round, entry, session, Date.now() + (Number(offMs) || 0)), said = [], counted = new Set();
+  for (const c of committee) {
+    const at = runDoorOf(c && c.endpoint), node = String((c && c.node) || '').toLowerCase();
+    if (!at || said.some((x) => x.at === at)) continue;
+    said.push({ node, at, ticks: null, first: !counted.has(node) });
+    counted.add(node);
+  }
+  const doors = said.slice();
+  for (const n of drawn) { const node = String(n).toLowerCase(); if (!counted.has(node)) { counted.add(node); said.push({ node, ticks: null, first: false }); } }
+  return new Promise((done) => {
+    let left = doors.length, soon = null;
+    const end = () => { clearTimeout(soon); done(runBegunJudge(said, receipts)); };
+    if (!left) { end(); return; }
+    for (const x of doors) {
+      Promise.resolve()
+        .then(() => fetcher(x.at + '/transcript?round=' + round + '&entry=' + entry, { headers, signal: AbortSignal.timeout(ms), cache: 'no-store' }))
+        .then((r) => {
+          const n = r.ok ? r.headers.get('x-ticks') : null;
+          if (r.body && r.body.cancel) r.body.cancel().catch(() => {});
+          if (n !== null && /^\d+$/.test(n)) x.ticks = Number(n);
+        })
+        .catch(() => { /* no answer */ })
+        .then(() => { if (--left === 0) end(); else if (!soon && runBegunJudge(said, receipts).known) soon = setTimeout(end, graceMs); });
+    }
+  });
 }
 
 // ---- arena-protocol/src/game-info.js
@@ -39590,6 +41257,27 @@ const webCryptoEd25519Verify = async (sig, msg, key) => {
 };
 const gameDeveloperSigned = async (m, verify) => (await developerSignedAsync(m, verify)).ok;
 
+const GAME_MANIFEST_MS = 3000, GAME_MANIFEST_ASKS = 3, GAME_MANIFEST_MOST = 64 * 1024;
+const manifestAsks = new Map();   // game id:round -> the ask under way. Never shared between rounds: an old round's seats answer 404, and that says nothing of another round
+function holdRoundGame({ gameId, roundHex, nodes, fetcher = fetch, verify = webCryptoEd25519Verify, ms = GAME_MANIFEST_MS } = {}) {
+  if (!(gameId instanceof Uint8Array) || gameId.length !== 32) return Promise.resolve(false);
+  if (heldGame(gameId)) return Promise.resolve(true);
+  const id = toHex(gameId), at = `${id}:${roundHex}`, running = manifestAsks.get(at); if (running) return running;
+  const one = async (node) => {
+    const r = await fetcher(`${String(node).replace(/\/+$/, '')}/game-manifest?round=${roundHex}`, { signal: AbortSignal.timeout(ms) });
+    if (!r || r.status !== 200) throw new Error('no manifest');
+    const m = decodeManifest(await bytesUpTo(r, GAME_MANIFEST_MOST));   // an over-long answer is no manifest
+    if (toHex(gameIdOf(m)) !== id || !(await gameDeveloperSigned(m, verify))) throw new Error('another game, or not its developer\'s');
+    holdManifest(m); return true;
+  };
+  const ask = (async () => {
+    const all = [...new Set((nodes || []).map(String))];
+    for (let i = 0; i < all.length; i += GAME_MANIFEST_ASKS) if (await Promise.any(all.slice(i, i + GAME_MANIFEST_ASKS).map(one)).catch(() => false)) return true;
+    return false;
+  })().finally(() => manifestAsks.delete(at));
+  manifestAsks.set(at, ask); return ask;
+}
+
 async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, verify = webCryptoEd25519Verify, census = undefined } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) throw new Error('the games are asked of the nodes a lobby was named, and it was named none');
   const unique = [...new Set(nodes.map((n) => String(n).replace(/\/+$/, '')))];
@@ -39611,7 +41299,7 @@ async function fetchGames({ nodes, fetcher = fetch, answerMs = GAMES_ANSWER_MS, 
     const { r, body, e } = answers[k];
     if (e) { refused.push(`${node}: ${e.message}`); continue; }
     if (!r.ok) { refused.push(`${node}: answered ${r.status}`); continue; }
-    if (!body) { refused.push(`${node}: its answer is no listing`); continue; }
+    if (!body) { refused.push(`${node}: its answer is no listing`); continue; }   // kanban #7107: counted as no answer
     answered.add(node);
     const listed = peerRows(body.games);
     const isKnown = (g) => /^[0-9a-f]{64}$/i.test(String(g && g.id)) && listingOf(String(g.id).toLowerCase(), census).listed === true;
@@ -39942,81 +41630,6 @@ function seatEndpointsOf(entries, keys, { announced = null, localOk = false } = 
   }
   return out;
 }
-
-// ---- arena-client/src/bootstrap-hints-compiled.js
-const BOOTSTRAP_HINTS_AT = '2026-12-13';
-const BOOTSTRAP_HINTS = Object.freeze([
- {
-  "endpoint": "https://seat1.testnet.bitcoinarena.io",
-  "node": "2fca10904ca38498e45f073f7d7d8bbcfe8d75ba797fdf381cd6ca9b49e0c528",
-  "operator": null
- },
- {
-  "endpoint": "https://seat2.testnet.bitcoinarena.io",
-  "node": "f4bfe620527f1b8da832e9ec2ef8cafa2bee6742a6e1189559c7f8db0bcbe17c",
-  "operator": null
- },
- {
-  "endpoint": "https://seat3.testnet.bitcoinarena.io",
-  "node": "ba8f85d114b78e907e72f9379b49af8b841771723d849eccc33b7a0f40cf3827",
-  "operator": null
- },
- {
-  "endpoint": "https://seat4.testnet.bitcoinarena.io",
-  "node": "a63a3cd4fdfcd4766aafac59051c789081735f6dfc93e9dca7b0a46fb751a510",
-  "operator": null
- },
- {
-  "endpoint": "https://seat5.testnet.bitcoinarena.io",
-  "node": "5549ca259d4cc2cfa758d37ac422195b722b99d6e18f038274c2b0824e410618",
-  "operator": null
- },
- {
-  "endpoint": "https://seat6.testnet.bitcoinarena.io",
-  "node": "438af56fb35ea4b0509ebd24359c647762cb263f2e99adf6afd3b65e1a1eb0fa",
-  "operator": null
- },
- {
-  "endpoint": "https://seat7.testnet.bitcoinarena.io",
-  "node": "fefa194553c5ccbd851be273a407bfd2d9d11655539f1c2c6d10c88e960be391",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat1.testnet.bitcoinarena.io",
-  "node": "dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat2.testnet.bitcoinarena.io",
-  "node": "ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat3.testnet.bitcoinarena.io",
-  "node": "c6d5d34b071f72323dc6dd7df5aee33833602a17f8dbd41e3920b14e37817bfa",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat4.testnet.bitcoinarena.io",
-  "node": "32efc70da2f6a77aa50cfcd6d0572132675405b08d6767e6ff8f56665544e410",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat5.testnet.bitcoinarena.io",
-  "node": "965da6c8b0b86dc2594e5ca76dd7f92329a53cafd4b43167b31f6f13394004ff",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat6.testnet.bitcoinarena.io",
-  "node": "58bc28e89cce04178f7147bf502ea61d06b07b702935150dd6a8616009893518",
-  "operator": null
- },
- {
-  "endpoint": "https://mseat7.testnet.bitcoinarena.io",
-  "node": "d5faf2946cc032c329438131c3266e9c5fe6c2ecee5df853c3a854265ad7022a",
-  "operator": null
- }
-]);
 
 // ---- arena-client/src/season-view.js
 
@@ -40795,6 +42408,9 @@ function dayEntriesOpenMs(contract, manifest) {
   const shape = manifest && Array.isArray(manifest.duty) ? manifest.duty.find((x) => x && Number(x.kind) === 4) : null;
   return shape && contract ? Number(contract.startTimeMs) + Number(shape.entryOpenAfterS || 0) * 1000 : 0;
 }
+function dayLevelNeed(slots) {
+  try { return receiptsNeeded(slots); } catch { return Math.floor(slots / 2) + 1; }
+}
 const DAY_JOIN_LEAD_MS = 20000;
 
 function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
@@ -40813,7 +42429,7 @@ function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now
   const now = Number(nowMs), open = Date.parse(d.entryOpen), close = Date.parse(d.entryClose);
   if (Number.isFinite(open) && now < open) return { ok: false, why: `the day's entries open at ${new Date(open).toISOString().slice(11, 16)} UTC` };
   if (Number.isFinite(close) && now + Number(leadMs) >= close) return { ok: false, why: 'the day\'s entries are closed: the next day\'s round opens at midnight UTC' };
-  if (all.filter((b) => b.level).length < need) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
+  if (all.filter((b) => b.level).length < dayLevelNeed(asked)) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
   const me = String(playerHex || '').toLowerCase();
   const rowVotes = new Map();
   for (const b of all) {
@@ -40843,7 +42459,7 @@ const dayClockRefusal = (why) => /the round's clock is at \d+/.test(String(why |
 
 const dayBoardStale = (why) => /already holds attempt \d|holds all \d+ attempts|one run at a time/.test(String(why || ''));
 const DAY_BOARD_KEPT_MS = 1800000;
-async function dayBoardsAhead({ seats, roundIdHex, need, read, nowMs = () => Date.now() }) {
+async function dayBoardsAhead({ seats, roundIdHex, slots, need = dayLevelNeed(slots), read, nowMs = () => Date.now() }) {
   const t0 = nowMs(), boards = [], answered = [], keys = new Set();
   for (const seat of seats) {
     if (keys.size >= need) break;
@@ -40864,7 +42480,7 @@ function readDayBoards({ nodes, roundIdHex, needBoards, fetchJson, waitMs = DAY_
     timer = setTimer(end, waitMs);
     for (const n of nodes) {
       const url = String(n).replace(/^ws/, 'http').replace(/\/+$/, '') + '/day-board?round=' + roundIdHex;
-      Promise.resolve().then(() => fetchJson(url, waitMs)).then(peerAnswer).catch(() => null).then((b) => {
+      Promise.resolve().then(() => fetchJson(url, waitMs)).then(peerAnswer).catch(() => null).then((b) => {   // kanban #6167
         if (done) return;
         if (b) {
           const level = !!(b.level && /^[0-9a-f]{64}$/.test(String(b.node || '')));
@@ -41410,12 +43026,12 @@ const HANDOFF_PENDING_KEY = 'arena.handoff.pending.v1';
 const handoffPendingRead = (tab) => handoffListOf(tab, HANDOFF_PENDING_KEY);
 const handoffPendingWrite = (tab, all) => handoffListKeep(tab, HANDOFF_PENDING_KEY, all);
 
-function handoffPendingKeep(tab, h, { clients = [], threshold = 0, failed = [], atMs = Date.now() } = {}) {
+function handoffPendingKeep(tab, h, { clients = [], threshold = 0, failed = [], atMs = Date.now(), startByMs = 0 } = {}) {
   const c = handoffCheck(h);
   if (!c.ok) throw new Error(c.why);
   const all = handoffPendingRead(tab).filter((x) => x && x.handoff && x.handoff.round !== h.round);
   all.push({ handoff: h, clients: (clients || []).map((x) => handoffHex(x, 32)).filter(Boolean), threshold: Number(threshold) || 0,
-    failed: (failed || []).map((x) => handoffHex(x, 32)).filter(Boolean), atMs });
+    failed: (failed || []).map((x) => handoffHex(x, 32)).filter(Boolean), atMs, ...(Number(startByMs) > 0 ? { startByMs: Number(startByMs) } : {}) });
   handoffPendingWrite(tab, all.slice(-4));
 }
 
@@ -41546,11 +43162,20 @@ function confirmCheck({ event, opener, record, round, nowMs = Date.now() }) {
   return { ok: true, request };
 }
 
+const outcomeWords = (n, outcomes) => outcomes[n] || (n === 0 ? 'YES' : 'NO');
+const priceWords = (price) => (Number(price) / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+function choiceWords(press, outcomes = []) {
+  const own = (press && press.own) || {}, pick = own.pick;
+  if (pick === undefined || pick === null) return '';
+  if (!own.limitPrice) return outcomes[pick] !== undefined ? String(outcomes[pick]) : `outcome ${pick}`;
+  return `buy ${outcomeWords(Number(pick), outcomes)} at a price of at most ${priceWords(own.limitPrice)}${own.stakeMsat ? `, for ${(BigInt(own.stakeMsat) / 1000n).toLocaleString('en-US')} sat` : ''}`;
+}
+
 function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 100 } = {}) {
   const sat = (n) => `${Number(n).toLocaleString('en-US')} sat`;
   if (request.kind === 'order') {
-    const side = outcomes[request.side] || (request.side === 0 ? 'YES' : 'NO');
-    const price = (request.price / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+    const side = outcomeWords(request.side, outcomes);
+    const price = priceWords(request.price);
     const until = request.expiry ? `until ${new Date(request.expiry).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'until it fills or you cancel it';
     return `${title} asks to place an order in round ${request.round.slice(0, 8)}: buy ${side}, ${request.size.toLocaleString('en-US')} shares at a price of at most ${price}, ${until}.\nThe most you can lose: ${sat(confirmOrderMost({ size: request.size, price: request.price, feeBps }))}.`;
   }
@@ -41564,8 +43189,8 @@ function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 10
   if (request.kind === 'topup') return `${title} asks you to add ${sat(request.sats)} to your wallet. Nothing is paid without your confirmation.`;
   if (request.kind === 'cancel') return `${title} asks to cancel your order ${request.entry.slice(0, 8)} in round ${request.round.slice(0, 8)}. What it has not bought comes back when the market settles.`;
   if (request.kind === 'sell') {
-    const side = outcomes[request.side] || (request.side === 0 ? 'YES' : 'NO');
-    const price = (request.price / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+    const side = outcomeWords(request.side, outcomes);
+    const price = priceWords(request.price);
     return `${title} asks to sell ${request.size.toLocaleString('en-US')} ${side} shares of your order ${request.entry.slice(0, 8)} at a price of at least ${price}. It stays in the book until it fills or the window closes; what it sells is paid when the market settles.`;
   }
   return `${title} asks for something this page does not do.`;
@@ -41611,8 +43236,9 @@ function confirmAllowanceSpend(store, round, act) {
   return a;
 }
 
+const CONFIRM_WHY_MAX = 800;
 function confirmAnswer({ id, ok, why = null, result = null }) {
-  return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
+  return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, CONFIRM_WHY_MAX) } : {}), ...(result ? { result } : {}) };
 }
 
 function askedEntryVerdict({ entries = [], stakeLocked = false, held = 0, needed = 1, lockSaid = [] } = {}) {
@@ -41666,10 +43292,11 @@ function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0, waitin
   return open.find(fits) || open.find((r) => Number(r.entryCloseMs) === late);
 }
 
-function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false, loadsAfter = false, againMs = 0 } = {}) {
+function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false, loadsAfter = false, againMs = 0, fullRun = false } = {}) {
   if (!(Number(stakeSats) > 0) || headToHead || entersInGame) return 0;
-  return Math.max((coming ? 80000 : 45000) + (loadsAfter ? (coming ? 15000 : 30000) : 0), againMs > 0 ? (coming ? 70000 : 35000) + 1.5 * againMs : 0);
+  return Math.max((coming ? 80000 : 45000) + (loadsAfter ? (coming ? 15000 : 30000) : 0), againMs > 0 ? (coming ? 70000 : 35000) + 1.5 * againMs : 0, fullRun ? HOSTED_FULL_RUN_LEAD_MS : 0);
 }
+const HOSTED_FULL_RUN_LEAD_MS = 67000;
 const HOSTED_MOST_LEAD_MS = 140000;
 const HOSTED_SLOW_WORDS = 'Your line is too slow to play this game with a stake: the game would not be loaded in time for any round. Nothing was paid.';
 const HOSTED_ARRIVING_WORDS = 'Your sats are still arriving - you join as soon as they are in.';
@@ -41677,6 +43304,10 @@ const HOSTED_LEAVE_MS = 30000, HOSTED_LEAVE_NEEDS_MS = 50000;
 const HOSTED_LEAVE_REST_MS = 25000;
 const HOSTED_ENTRY_NEEDS_MS = 35000;
 const hostedEntryTooLate = ({ startByMs, nowMs = Date.now() }) => Number(startByMs) - nowMs < HOSTED_ENTRY_NEEDS_MS;
+const tooLateBeforeLock = ({ contract, manifest, nowMs = Date.now() }) => !!manifest && !dayGameOf(manifest) && !handoffEntersInGame(manifest) && !!contract && BigInt(contract.stakeMsat || 0) > 0n && !isLateJoinRound(contract)
+  && !contract.market && !(contract.simCoreHash instanceof Uint8Array && contract.simCoreHash.length > 0 && contract.simCoreHash.every((b) => b === 0))
+  && hostedEntryTooLate({ startByMs: handoffStartByMs(contract, 0), nowMs });
+const lateJoinEntryTooLate = ({ contract, nowMs = Date.now() }) => isLateJoinRound(contract) && nowMs >= lateJoinLastEntryMs(contract) - 1000;
 const hostedLeaveAtMs = ({ startMs, startByMs, againMs = null }) => (againMs === null || !(Number(againMs) >= 0) ? -Infinity
   : Math.min(Number(startMs) - HOSTED_LEAVE_MS, Number(startByMs) - HOSTED_LEAVE_NEEDS_MS, againMs > 0 ? Number(startMs) - 1.5 * againMs - HOSTED_LEAVE_REST_MS : Infinity));
 const HOSTED_STAY_WORDS = 'The game opens by itself shortly before the start.';
@@ -41736,11 +43367,12 @@ function tileSteps({ tapped = null, committee = null, join = null } = {}) {
   return { done, of: TILE_STEPS.length, words: TILE_STEPS[done] };
 }
 const tileTapFree = (manifest) => !!(manifest && (Number(manifest.resultType) === 2 || handoffEntersInGame(manifest) || dayGameOf(manifest)));
-function notTakenWords(why, { closeMs = 0, free = false, locked = null, entry = null } = {}) {
+function notTakenWords(why, { free = false, locked = null, entry = null } = {}) {
   const s = String(why || ''), some = /did not take this entry's stake lock/.test(s);
   const refused = some || /^(the seats refused the (pick|entry)|the node refused the entry): |^this round is already full \(its seats hold its players\)/.test(s);
   if (free) locked = false;
-  if (!refused && locked !== true) return null;
+  const { reason, stake } = refusalParts(s);
+  if ((!refused && locked !== true) || s.includes(STAKE_ELSEWHERE) || (stake && !reason)) return null;   // the reason says already what becomes of the stake; one with no other reason is a press beside a kept stake, which locked nothing itself
   if (locked === true && entry === 'in' && !some) return null;
   if (locked === true && entry !== 'no' && !some) return 'The round’s nodes have not confirmed your entry yet. If they do not take it, your stake comes back to your wallet by itself. Keep Arena open';
   const said = some ? 'Too few of the round’s nodes have your stake, so your game did not open'
@@ -41750,16 +43382,16 @@ function notTakenWords(why, { closeMs = 0, free = false, locked = null, entry = 
     : 'The round’s nodes did not take your entry';
   if (locked === false) return said + '. Nothing was staked';
   if (some) return said + '. If they do not take it, your stake comes back to your wallet by itself. Keep Arena open';
-  const at = Number(closeMs) > 0 ? new Date(Number(closeMs) + 180000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  return said + `. Your stake comes back to your wallet by itself${at ? ` from about ${at} on` : ' a few minutes after the round closes'}. Keep Arena open until then`;
+  return said + '. Your stake comes back to your wallet by itself while Arena is open in this browser, at the latest once its lock has expired, in about a day';
 }
 function tileWords({ tapped = null, committee = null, join = null, wait = '', note = '', asked = false, open = true, sinceMs = 0, moved = '' } = {}) {
   const here = !!(tapped && join && join.round === tapped), step = tileSteps({ tapped, committee, join });
   if (wait) return { words: wait, done: null, of: 0, busy: true, bad: false };
   if (here && join.state === 'refused') {
     if (/played all \d+ attempts/.test(String(join.why || ''))) return { words: 'You played all of today\u2019s attempts. Come back tomorrow for a new round.', done: null, of: 0, busy: false, bad: false };
-    const back = notTakenWords(join.why, { closeMs: join.entryCloseMs, free: join.free === true, locked: typeof join.locked === 'boolean' ? join.locked : null, entry: join.entry || null }); if (back) return { words: `${back}. Tap to play the next round.`, done: null, of: 0, busy: false, bad: true };
-    return { words: `Could not start: ${join.why || 'the round did not take you'}. Tap to try again.`, done: null, of: 0, busy: false, bad: true };
+    const back = notTakenWords(join.why, { free: join.free === true, locked: typeof join.locked === 'boolean' ? join.locked : null, entry: join.entry || null }); if (back) return { words: `${back}. Tap to play the next round.`, done: null, of: 0, busy: false, bad: true };
+    if (/^(No node this page knows confirms this round|This round does not count all nodes of the network)\./.test(join.why || '')) return { words: join.why, done: null, of: 0, busy: false, bad: true };   // kanban #8013: said as it is
+    return { words: `Could not start: ${String(join.why || 'the round did not take you').replace(/\.+$/, '')}. Tap to try again.`, done: null, of: 0, busy: false, bad: true };
   }
   if (here && join.lockWait) return { words: String(join.lockWait), done: step.done, of: step.of, busy: true, bad: false };
   if (asked && !tapped && note) return { words: /reload this page\.$/.test(note) ? note : `${note}${/[.!?]$/.test(note) ? '' : '.'} Tap to try again.`, done: null, of: 0, busy: false, bad: true };
@@ -42135,7 +43767,7 @@ const pairedMessage = (p, nonce = null) => ({ proto: WALLET_FRAME_PROTO, t: WALL
   ...(/^[0-9a-f]{64}$/.test(String(p.walletKey || '')) ? { walletKey: p.walletKey } : {}) });
 const WALLET_CALL_MS = 20000;
 const WALLET_LONG_CALL_MS = 90000;
-const WALLET_LONG_ASKS = Object.freeze(['pocket.fund', 'pocket.key', 'pocket.return', 'pocket.dayconsent', 'pocket.entry', 'pay', 'collect', 'deposit', 'receive']);
+const WALLET_LONG_ASKS = Object.freeze(['pocket.fund', 'pocket.key', 'pocket.return', 'pocket.dayconsent', 'pocket.entry', 'pocket.paidentry', 'pay', 'collect', 'deposit', 'receive', 'place']);
 const POCKET_SEND_MS = 60000, POCKET_TAKE_BACK_MS = 120000;
 const POCKET_TICKET_ASK_MS = 6000;
 
@@ -42241,6 +43873,31 @@ function sharedLock(nav = globalThis.navigator) {
   if (!nav || !nav.locks || typeof nav.locks.request !== 'function') return own;
   return (name, fn) => nav.locks.request(name, { mode: 'exclusive' }, () => fn());
 }
+function inRealmPlaceLock() {
+  const names = new Map();
+  const pump = (name) => {
+    const s = names.get(name); if (!s) return;
+    while (s.queue.length && !s.alone && (s.queue[0].mode === 'shared' || !s.shared)) s.queue.shift().grant();
+    if (!s.queue.length && !s.shared && !s.alone) names.delete(name);
+  };
+  return (name, { mode = 'exclusive', signal } = {}, fn) => new Promise((ok, no) => {
+    if (signal && signal.aborted) { no(signal.reason); return; }
+    const s = names.get(name) || { queue: [], shared: 0, alone: false }; names.set(name, s);
+    const gone = () => { s.queue.splice(s.queue.indexOf(w), 1); no(signal.reason); pump(name); };
+    const w = { mode, grant: () => {
+      if (signal) signal.removeEventListener('abort', gone);
+      if (mode === 'shared') s.shared += 1; else s.alone = true;
+      Promise.resolve().then(fn).finally(() => { if (mode === 'shared') s.shared -= 1; else s.alone = false; pump(name); }).then(ok, no);
+    } };
+    if (signal) signal.addEventListener('abort', gone, { once: true });
+    s.queue.push(w); pump(name);
+  });
+}
+const realmPlaces = inRealmPlaceLock();
+function placeLock(nav = globalThis.navigator) {
+  if (!nav || !nav.locks || typeof nav.locks.request !== 'function') return realmPlaces;
+  return (name, { mode = 'exclusive', signal } = {}, fn) => nav.locks.request(name, signal ? { mode, signal } : { mode }, () => fn());
+}
 
 function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf, verify, nwc = null, playerMostMsat = null, fetcher = fetch, now = () => Date.now(),
   askTicket = askPocketTicket, pockets: keptPockets = undefined, keys = null, collect = null, onPockets = () => {}, ledger = pocketLedger(), lock = inRealmLock(),
@@ -42272,8 +43929,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
   const pocketOfNotes = (round, ecash) => { const h = typeof ecash === 'string' && ecash ? notesHash(ecash) : null; return h ? pocketsOf(round).find((p) => p.ticketId && (ledger.get(p.ticketId) || {}).notes === h) : undefined; };
   const onlyOne = (round) => { const all = pocketsOf(round); return all.length === 1 ? all[0] : undefined; };   // which of two is never guessed
   const pocketBack = (round, order, ecash) => (order !== undefined && order !== null ? pocketAt(round, order) : pocketOfNotes(round, ecash) || onlyOne(round));
-  async function fundPocket(c, rid, ridHex, amount, session, n, hexContract, confirms) {   // kanban #5382: the body of pocket.fund once its place is taken
-      const askedMs = now();
+  async function fundPocket(c, rid, ridHex, amount, session, n, hexContract, confirms, askedMs) {   // kanban #5382: the body of pocket.fund once its place is taken
       const cm = await committeeOf(c, ridHex);
       if (!cm || !cm.ok) return refuse(`the round's seats could not be checked: ${(cm && cm.why) || 'no answer'}`);
       if (typeof cm.mostMsat === 'function' && amount.amountMsat > cm.mostMsat(hoster)) return refuse(POCKET_HOST_FULL, { full: true });
@@ -42307,20 +43963,23 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
         return refuse(asked.full ? POCKET_HOST_FULL : next ? POCKET_TRY_NEXT : st.why, { full: asked.full, refusals: asked.refusals.slice(0, 7), ...(next ? { next: true } : {}) });
       }
       if (wallet.ready) { try { await wallet.ready(); } catch (e) { return refuse(`your wallet did not open: ${(e && e.message) || e}. Nothing was paid`); } }
-      if (now() - askedMs > POCKET_SEND_MS || !(BigInt(now()) < BigInt(c.entryCloseMs))) return refuse('your wallet took too long for this round: nothing was paid. Try again');
+      const late = () => now() - askedMs > POCKET_SEND_MS || !(BigInt(now()) < BigInt(c.entryCloseMs)), TOO_LATE = 'your wallet took too long for this round: nothing was paid. Try again';
+      if (late()) return refuse(TOO_LATE);
       const took = await lock(`arena-pocket-ticket-${tid}`, async () => {
         if (fundedOnce(ledger.get(tid))) return { ok: false };
+        if (late()) return { ok: false, late: true };
         const signed = ledger.get(tid)?.entryId;   // a ticket funded again after its notes came back still has its one entry
         ledger.set(tid, { state: 'funding', round: ridHex, order: n, amountMsat: String(amount.amountMsat), paidMsat: '0', at: now(), ...(signed && { entryId: signed }) });
         return { ok: true };
       });
+      if (took.late) return refuse(TOO_LATE);
       if (!took.ok) return refuse(TICKET_FUNDED, { funded: true });
       if (dues && !dues.keep(ridHex, n, hexContract)) {
         ledger.set(tid, { ...ledger.get(tid), state: 'unsent' });
         return refuse('this browser cannot keep one more round to collect: nothing was paid');
       }
       if (sent && sent.get(tid)) { ledger.set(tid, { ...ledger.get(tid), state: 'unsent' }); return refuse('your last payment for this round is still being taken back: try again in three minutes'); }
-      const row = { round: ridHex, intent: `pocket-${tid.slice(0, 16)}-${now()}`, atMs: now(), confirms: !!confirms };
+      const row = { round: ridHex, intent: `pocket-${tid.slice(0, 16)}-${now()}`, atMs: now(), confirms: !!confirms, fed: toHex(c.federationId) };
       if (sent && !sent.keep(tid, row)) { ledger.set(tid, { ...ledger.get(tid), state: 'unsent' }); return refuse('this browser cannot keep the notes of a stake: nothing was paid'); }
       let out; try { out = JSON.parse(await wallet.sendEcash(String(amount.amountMsat), row.intent)); } catch (e) {
         if (sent) { try { if (JSON.parse(await wallet.sentEcash(row.intent)) === null) sent.drop(tid); } catch { /* not known: the row stays and takeBack asks */ } }
@@ -42339,9 +43998,16 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       return withBalance({ ok: true, round: ridHex, order: n, player: toHex(rk.pubkey), ...(cs ? { identityPubkey: toHex(cs.identityPubkey), identitySig: toHex(cs.identitySig) } : {}),
         amountMsat: String(amount.amountMsat), ecash: out.ecash, ticket: { ...pocketTicketToJson(ticket), sigs: asked.sigs }, scope: { ...scope, sig: scopeSig } });
   }
+  const elsewhere = (r) => !!(r && r.fed && wallet.federation && wallet.federation() !== r.fed);
+  const pocketFed = (p) => {
+    try { return toHex(decodeRoundContract(fromHex(String(p.contract || ''))).federationId); } catch { /* no contract kept */ }
+    const r = sent && p.ticketId ? sent.get(p.ticketId) : null;
+    return r ? r.fed : null;
+  };
+  const OF_BEFORE = 'these notes are of the federation your wallet was in before: they are taken back there';
   async function takeBack() {
     for (const tid of sent ? sent.ids() : []) await lock(`arena-pocket-ticket-${tid}`, async () => {
-      const r = sent.get(tid); if (!r || now() - Number(r.atMs) < POCKET_TAKE_BACK_MS) return;
+      const r = sent.get(tid); if (!r || now() - Number(r.atMs) < POCKET_TAKE_BACK_MS || elsewhere(r)) return;
       let ecash = r.ecash, got;
       try { if (!ecash && wallet.sentEcash) ecash = (JSON.parse(await wallet.sentEcash(r.intent)) || {}).ecash;
         if (!ecash) { if (now() - Number(r.atMs) > 86_400_000) sent.drop(tid); return; }
@@ -42355,6 +44021,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       if (p && p.ticketId === tid) { p.state = 'returned'; saved(); }
     });
   }
+  const paidLock = (ridHex, n) => `arena-paid-entry-${ridHex}.${n}`;
   const ticketHeld = (p) => {
     const h = p && p.ticket; if (!h || typeof h !== 'object') return false;
     try {
@@ -42405,7 +44072,8 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       const p = pocketAt(round, order);
       if (!p || !p.ticketId || !p.ticket || (Number(p.order) || 0) !== Number(order)) return refuse('this wallet holds no ticket for that entry', { noTicket: true });
       const no = scopeHolds(p, session, { live: false }); if (no) return no;
-      const signedOne = () => ledger.get(p.ticketId)?.entryId || p.entryId || null;
+      const n = Number(p.order) || 0, rowOf = () => { const r = dues && keys ? dues.entryOf(p.round, n) : null; return r && signsPaidEntry(r.contract.protocolVersion) ? r : null; };
+      const signedOne = () => ledger.get(p.ticketId)?.entryId || p.entryId || rowOf()?.entryId || null;
       if (entry === undefined) return { ok: true, signed: signedOne() };
       let e; try { e = decodeEntryContract(fromHex(String(entry))); } catch { return refuse('that is not an entry'); }
       const rk = keys ? roundKeyOf(fromHex(p.round), Number(p.order) || 0) : identity, t = pocketTicketFromJson(p.ticket.ticket);
@@ -42416,6 +44084,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       const took = await lock(`arena-pocket-ticket-${p.ticketId}`, async () => {
         const signed = signedOne();
         if (signed && signed !== idHex) return { ok: false, signed };
+        if (rowOf() && !await lock(paidLock(p.round, n), async () => dues.signed(p.round, n, idHex))) return { ok: false, signed: rowOf()?.entryId || null };
         ledger.set(p.ticketId, { state: 'funded', round: p.round, amountMsat: String(p.amountMsat), paidMsat: String(p.paidMsat), at: now(), ...ledger.get(p.ticketId), entryId: idHex });
         return { ok: true };
       });
@@ -42423,15 +44092,37 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       p.entryId = idHex; saved();
       return { ok: true, sig: toHex(await rk.sign(pocketEntryDigest(id))) };
     },
-    collect: async ({ contract: hexContract, order }) => {
+    'pocket.paidentry': async ({ round, order, contract: hexContract, entry }) => {
+      if (!keys || !dues) return refuse('this wallet makes no round keys');
+      const n = entryOrderOf(order), ridHex = String(round || '').toLowerCase(); if (n === null || !HEX64F.test(ridHex)) return refuse('an entry names its round (32 bytes hex) and its order number');
+      const p = pocketAt(ridHex, n); if (p && p.ticketId && p.ticket && (Number(p.order) || 0) === n) return refuse('this wallet holds a ticket for that entry: it is signed with the ticket only');
+      const row = dues.entryOf(ridHex, n); if (!row) return refuse('this wallet made no key for that round, or no longer keeps it');
+      const c = row.contract, rid = fromHex(ridHex);
+      if (toHex(roundId(c)) !== ridHex || (hexContract !== undefined && String(hexContract).toLowerCase() !== row.contractHex)) return refuse('that is another contract than the one this round\'s key was made for');
+      if (!signsPaidEntry(c.protocolVersion) || !(c.stakeMsat > 0n)) return refuse('an entry of that round needs no signature of its player');
+      if (entry === undefined) return { ok: true, signed: row.entryId };
+      let e; try { e = decodeEntryContract(fromHex(String(entry))); } catch { return refuse('that is not an entry'); }
+      const rk = roundKeyOf(rid, n);
+      if (toHex(e.roundId) !== ridHex) return refuse('that entry is for another round');
+      if (toHex(e.playerPubkey) !== toHex(rk.pubkey)) return refuse('that entry is under another key than this round\'s');
+      const book = c.marketKind === 'book' && e.limitPrice !== undefined && e.limitPrice !== null;
+      if (book ? e.stakeMsat < MIN_ORDER_MSAT || e.stakeMsat > MAX_ORDER_MSAT : e.stakeMsat !== c.stakeMsat) return refuse(`that entry stakes ${e.stakeMsat} msat, and that round asks ${book ? `${MIN_ORDER_MSAT} to ${MAX_ORDER_MSAT}` : c.stakeMsat} msat`);
+      const id = entryId(e), idHex = toHex(id);
+      if (!await lock(paidLock(ridHex, n), async () => dues.signed(ridHex, n, idHex))) {
+        const signed = dues.entryOf(ridHex, n)?.entryId || null;
+        return signed && signed !== idHex ? refuse('your wallet signed another entry for this round already: one entry a round key', { signed }) : refuse('this browser cannot keep which entry is signed');
+      }
+      return { ok: true, sig: toHex(await rk.sign(pocketEntryDigest(id))) };
+    },
+    collect: async ({ contract: hexContract, order, over }) => {
       if (!collect) return refuse('this wallet collects nothing');
       const n = orderOf(order); if (n === null) return refuse('an order number is a whole number from 0');
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
       const rid = roundId(c);
-      let got; try { got = await collect({ contract: c, roundId: rid, order: n }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
+      let got; try { got = await collect({ contract: c, roundId: rid, order: n, over: over === true }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
       const p = pocketAt(toHex(rid), n); if (p && got && got.collected) p.collected = true;
       return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null,
-        final: !!(got && got.final), ...(got && got.paid ? { paid: got.paid, open: !!got.open, lost: !!got.lost, back: got.back || null, elsewhere: got.elsewhere || null, stakeOpen: !!got.stakeOpen, settled: !!got.settled } : {}) });   // kanban #5845, #6823: the lobby judges no payout of this key, it says what is answered here
+        final: !!(got && got.final), ...(got && got.paid ? { paid: got.paid, open: !!got.open, lost: !!got.lost, back: got.back || null, elsewhere: got.elsewhere || null, stakeOpen: !!got.stakeOpen, settled: !!got.settled, payoutTaken: got.payoutTaken === true } : {}) });   // kanban #5845, #6823: the lobby judges no payout of this key, it says what is answered here
     },
     'pocket.lock': async ({ contract: hexContract, order, lock: raw, round, aside }) => {
       if (!dues || !takeLock || !keys) return refuse('this wallet keeps no locks');
@@ -42447,7 +44138,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
     },
     balance: async ({ quiet, holds } = {}) => { if (wallet.sayQuiet && typeof quiet === 'boolean') wallet.sayQuiet(quiet); if (wallet.lobbyHolds && Array.isArray(holds)) wallet.lobbyHolds(holds.slice(0, 8).map(String)); return balance(); },
     earlier: async () => (earlier ? { ok: true, ...earlier() } : refuse('this wallet does not look for earlier rounds')),
-    'pocket.fund': async ({ contract: hexContract, needMsat, session, order, confirms }) => {
+    'pocket.fund': async ({ contract: hexContract, needMsat, session, order, confirms }, askedMs = now()) => {   // askedMs: when the ask came, before any wait of this frame (kanban #7202)
       if (!/^[0-9a-f]{64}$/.test(String(session || '').toLowerCase())) return refuse('a pocket needs the node page\'s session key, 32 bytes hex');
       const n = entryOrderOf(order); if (n === null) return refuse(`an entry's order number is a whole number from 0 to ${POCKET_ORDERS - 1}`);
       let c; try { c = decodeRoundContract(fromHex(String(hexContract))); } catch { return refuse('that is not a round contract'); }
@@ -42465,7 +44156,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       pockets.delete(at);   // funded again it is the newest
       pockets.set(at, { round: ridHex, order: n, amountMsat: 0n, state: 'funding', paidMsat: 0n, closeMs: Number(c.entryCloseMs) });
       let r;
-      try { r = await fundPocket(c, rid, ridHex, amount, session, n, hexContract, confirms); }
+      try { r = await fundPocket(c, rid, ridHex, amount, session, n, hexContract, confirms, askedMs); }
       finally {
         if (!(r && r.ok) && pockets.get(at) && pockets.get(at).state === 'funding') { if (was) pockets.set(at, was); else pockets.delete(at); saved(); }
       }
@@ -42485,6 +44176,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
         const no = await lock(`arena-pocket-ticket-${p.ticketId}`, async () => {
           const own = p.ticketId ? ledger.get(p.ticketId) : null, same = !!own && own.notes === notesHash(ecash);
           if (same && own.state === 'returned') { p.state = 'returned'; return { ok: true }; }   // taken back already (takeBack, or another tab)
+          if (elsewhere({ fed: pocketFed(p) })) return refuse(OF_BEFORE);
           let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
           if (got && got.state === 'Rejected' && same) {
             p.state = 'returned'; if (sent) sent.drop(p.ticketId); if (wallet.recheck) wallet.recheck();
@@ -42522,9 +44214,10 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
     receive: async ({ ecash, round, order }) => {
       if (typeof ecash !== 'string' || !ecash) return refuse('no notes to take');
       const restoring = wallet.restoring ? wallet.restoring() : null; if (restoring) return refuse(restoring, { restoring: true });   // the lobby keeps them meanwhile (kanban #5414)
+      const p = round ? pocketBack(round, order, ecash) : null;
+      if (p && elsewhere({ fed: pocketFed(p) })) return refuse(OF_BEFORE);
       let got; try { got = JSON.parse(await wallet.receiveEcash(ecash)); } catch (e) { return refuse(`the notes were not taken: ${(e && e.message) || e}`); }
       if (!got || (got.state !== 'Success' && got.state !== 'AlreadyReceived')) return refuse(`the notes were not taken: ${got && got.state}`, { state: (got && got.state) || null });
-      const p = round ? pocketBack(round, order, ecash) : null;
       if (p && p.state === 'funded') p.state = 'returned';
       return withBalance({ ok: true, state: got.state });
     },
@@ -42581,12 +44274,12 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
   const MOVES = new Set(['pay', 'pocket.return', 'pocket.spent']);
   const answered = new Map();
   const keptAnswer = (aid) => { for (const q of pockets.values()) if (q.answers && Object.prototype.hasOwnProperty.call(q.answers, aid)) return q.answers[aid]; return null; };
-  const run = async (f, args) => { try { return await f(args); } catch (e) { return refuse(String((e && e.message) || e)); } };
+  const run = async (f, args, cameMs) => { try { return await f(args, cameMs); } catch (e) { return refuse(String((e && e.message) || e)); } };
   return {
     hoster,
     pockets,
     takeBack,
-    async handle(data, origin, source) {
+    async handle(data, origin, source, cameMs) {   // cameMs: the caller's own note of when the ask came, never read from the ask itself
       if (!data || data.proto !== WALLET_FRAME_PROTO || typeof data.ask !== 'string') return null;
       if (!parent || walletOriginOf(origin) !== parent) return null;
       if (parentWindow && source !== parentWindow) return null;
@@ -42595,7 +44288,7 @@ function walletFrameServer({ nodes, parentOrigin, wallet, identity, committeeOf,
       const f = Object.prototype.hasOwnProperty.call(asks, data.ask) ? asks[data.ask] : null;
       if (!f) return reply(refuse(`no such ask: ${data.ask}`));
       const args = data.args && typeof data.args === 'object' ? data.args : {};
-      if (!MOVES.has(data.ask)) return reply(await run(f, args));
+      if (!MOVES.has(data.ask)) return reply(await run(f, args, cameMs));
       const p = data.ask === 'pocket.return' ? pocketBack(args.round, args.order, args.ecash) : pocketAt(args.round, args.order);
       if (p && p.scope && p.scope.origin && p.scope.origin !== walletOriginOf(origin)) return null;   // ruling point 1: another origin is dropped
       const aid = typeof data.id === 'string' && /^[A-Za-z0-9._:-]{1,80}$/.test(data.id) ? data.id : null;
@@ -42639,12 +44332,12 @@ function walletFrameClient(frame, trustedOrigin, { listen = (f) => globalThis.ad
     waiting.set(id, w);
     frame.postMessage({ proto: WALLET_FRAME_PROTO, id, ask: name, args }, origin);
   });
-  return { origin, ask, gone, balance: (quiet, holds = []) => ask('balance', { ...(typeof quiet === 'boolean' ? { quiet } : {}), ...(holds.length ? { holds } : {}) }), earlier: () => ask('earlier'), hello: () => ask('hello'), pockets: () => ask('pockets'),
+  return { origin, ask, gone, balance: (quiet, holds = []) => ask('balance', { ...(typeof quiet === 'boolean' ? { quiet } : {}), ...(holds.length ? { holds } : {}) }), earlier: () => ask('earlier'), place: (go) => ask('place', { go }), hello: () => ask('hello'), pockets: () => ask('pockets'),
     fund: (o) => ask('pocket.fund', { ...o, confirms: true }), taken: (round, session, order) => ask('pocket.taken', { round, session, ...named(order) }), giveBack: (round, ecash, session, order) => ask('pocket.return', { round, ecash, session, ...named(order) }), spent: (round, session, order) => ask('pocket.spent', { round, session, ...named(order) }),
     pay: (round, bolt11, session, order) => ask('pay', { round, bolt11, session, ...named(order) }),
     receive: (ecash, round = null, order = undefined) => ask('receive', { ecash, round, ...named(order) }), deposit: (msat) => ask('deposit', { msat: String(msat) }),
-    key: (contract, order = 0) => ask('pocket.key', { contract, order }), collect: (contract, order = 0) => ask('collect', { contract, order }),
-    entrySig: (o) => ask('pocket.entry', o),
+    key: (contract, order = 0) => ask('pocket.key', { contract, order }), collect: (contract, order = 0, over = false) => ask('collect', { contract, order, ...(over ? { over } : {}) }),
+    entrySig: (o) => ask('pocket.entry', o), paidEntry: (o) => ask('pocket.paidentry', o),
     dayConsent: (contract, order, entryId) => ask('pocket.dayconsent', { contract, order, entryId }), session: (round, index = 0, draw = 0) => ask('pocket.session', { round, index, draw }),
     lock: (contract, order, lock) => ask('pocket.lock', { contract, order, lock }), lockOf: (round, lock, aside = false) => ask('pocket.lock', { round, lock, aside }) };
 }
@@ -43005,7 +44698,8 @@ function pocketLobby({ client, sessionSeedHex, curve, verify, now = () => Date.n
     deposit: (msat) => client.deposit(msat),
     key: (contractHex, order = 0) => client.key(String(contractHex), order),
     entrySig: (round, order, entry) => client.entrySig({ round: String(round), order: Number(order) || 0, session, ...(entry !== undefined && { entry }) }),
-    collect: (contractHex, order = 0) => client.collect(String(contractHex), order),
+    paidEntry: (round, order, contractHex, entry) => client.paidEntry({ round: String(round), order: Number(order) || 0, contract: String(contractHex), ...(entry !== undefined && { entry }) }),
+    collect: (contractHex, order = 0, over = false) => client.collect(String(contractHex), order, over),
   };
 }
 
@@ -43023,6 +44717,8 @@ function backByItselfLine(back, calledOff, settled = false) {   // `settled`: it
 }
 const backOf = (b) => (b && /^[1-9]\d*$/.test(String(b.msat)) && [b.block, b.now, b.blockSecs].every((x) => Number.isInteger(x) && x > 0) ? { msat: String(b.msat), block: b.block, now: b.now, blockSecs: b.blockSecs } : null);
 const FRAMED_BACK_MS = 600000;   // a stake that came back with the payout still undecided: this long the winnings may follow it (kanban #6050, #6823)
+const FRAMED_OPEN_MAX_MS = 2 * 3600 * 1000;   // and after that the stake is said, the round kept open for the winnings this long (kanban #7436)
+const FRAMED_LATE_ASKS = 4;   // a minute apart
 const FRAMED_ASKING = new WeakSet();
 function framedRoundOf(framed, roundIdHex, order = 0) {
   if (!framed || typeof framed !== 'object') return null;
@@ -43054,72 +44750,147 @@ async function collectFramedRound(pocket, r, { nowMs = Date.now() } = {}) {
   if (!r || r.done || (r.nextMs && nowMs < r.nextMs) || FRAMED_ASKING.has(r)) return null;
   FRAMED_ASKING.add(r);
   let got;
-  try { got = await pocket.collect(r.contractHex, r.order || 0); } catch (e) { got = { ok: false, why: (e && e.message) || String(e) }; }
+  try { got = await pocket.collect(r.contractHex, r.order || 0, r.returnMs > 0); } catch (e) { got = { ok: false, why: (e && e.message) || String(e) }; }
   finally { FRAMED_ASKING.delete(r); }
   if (got && got.ok) { if (backOf(got.back)) r.back = backOf(got.back); else delete r.back; }
   if (got && got.ok) { r.settled = got.settled === true; if (got.elsewhere && got.stakeOpen === true) { r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries); return got; } }
-  if (got && got.ok && got.elsewhere && ['payout', 'stake'].includes(got.elsewhere.what) && /^[1-9]\d*$/.test(String(got.elsewhere.msat))) { r.done = true; r.elsewhere = { what: got.elsewhere.what, msat: String(got.elsewhere.msat) }; return got; }
+  if (got && got.ok && got.elsewhere && ['payout', 'stake'].includes(got.elsewhere.what) && /^[1-9]\d*$/.test(String(got.elsewhere.msat))
+    && !(r.potOwed && got.elsewhere.what === 'stake')) { r.done = true; r.elsewhere = { what: got.elsewhere.what, msat: String(got.elsewhere.msat) }; return got; }
   const paid = got && got.ok && got.paid && ['payoutMsat', 'stakeMsat', 'refundMsat'].every((k) => /^\d+$/.test(String(got.paid[k]))) ? got.paid : null;
   const sum = paid ? BigInt(paid.payoutMsat) + BigInt(paid.stakeMsat) + BigInt(paid.refundMsat) : 0n;
-  if (paid && got.open && !r.returnMs && (got.collected || sum > 0n)) { r.backMs = r.backMs || nowMs; if (nowMs - r.backMs < FRAMED_BACK_MS || !(sum > 0n)) { r.nextMs = nowMs + 15000; return got; } }
+  if (paid && (paid.besideMsat !== undefined || sum > 0n)) r.besideMsat = /^\d+$/.test(String(paid.besideMsat)) ? String(paid.besideMsat) : undefined;
+  const stakeSum = paid ? BigInt(paid.stakeMsat) + BigInt(paid.refundMsat) : 0n, credit = got && got.ok && got.collected && /^[1-9]\d*$/.test(String(got.creditedMsat)) ? BigInt(got.creditedMsat) : 0n;
+  const unnamed = !!(got && got.ok && got.stakeOpen === undefined);
+  if (unnamed && credit > 0n) r.cameMsat = String(BigInt(r.cameMsat || 0) + credit);
+  const came = BigInt(r.cameMsat || 0), potSum = paid ? BigInt(paid.payoutMsat) : 0n;
+  const stakeSaid = !!paid && (got.stakeOpen === false || (unnamed && stakeSum > 0n && nearAmount(came, sum) && (potSum === 0n || (came > potSum && came > stakeSum))));
+  const stakeUnsaid = !!(got && got.ok) && got.final === false && !stakeSaid && !r.returnMs;
+  if (paid && got.payoutTaken === false && BigInt(paid.payoutMsat) > 0n) {
+    r.potOwed = true;
+    if (got.stakeOpen !== true && BigInt(paid.stakeMsat) + BigInt(paid.refundMsat) > 0n) r.stakeBack = { payoutMsat: '0', stakeMsat: paid.stakeMsat, refundMsat: paid.refundMsat };
+    r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries); return got;
+  }
+  if (paid && got.payoutTaken === true && BigInt(paid.payoutMsat) > 0n && (got.stakeOpen === true || !(got.collected || got.final === true))) {
+    r.won = r.won || (got.stakeOpen === true || (r.potOwed && r.stakeBack) ? { payoutMsat: paid.payoutMsat, stakeMsat: '0', refundMsat: '0' } : paid);
+    r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries); return got;
+  }
+  if (paid && got.open && !r.returnMs && (got.collected || sum > 0n)) {
+    r.backMs = r.backMs || nowMs;
+    if (nowMs - r.backMs < FRAMED_BACK_MS || !(sum > 0n)) { r.nextMs = nowMs + 15000; return got; }
+    if (BigInt(paid.payoutMsat) === 0n && (r.potOwed || nowMs - r.backMs < FRAMED_OPEN_MAX_MS || (r.lateAsks = (r.lateAsks || 0) + 1) < FRAMED_LATE_ASKS)) { if (!(unnamed && stakeUnsaid)) r.stakeBack = paid; r.nextMs = nowMs + (r.potOwed && nowMs - r.backMs >= FRAMED_OPEN_MAX_MS ? 600000 : 60000); return got; }
+  }
+  const lone = unnamed && got.final === false && !r.returnMs && !!paid && !!got.open && sum > 0n && potSum === 0n;
+  if (got && got.ok && (r.partMsat !== undefined || (stakeUnsaid && got.collected) || lone || (unnamed && stakeSaid && (potSum === 0n || got.collected)))) {
+    let part = unnamed ? came : BigInt(r.partMsat || 0) + credit;
+    const named = paid && (stakeUnsaid || lone) ? potSum : sum;
+    if (named > part || (unnamed && stakeUnsaid && named > 0n)) part = named;
+    if (stakeUnsaid) {
+      r.partMsat = String(part); r.partMs = r.partMs || (lone && r.backMs) || nowMs;
+      if (!(paid && BigInt(paid.payoutMsat) === 0n)) r.partPayout = true;   // a stake that came alone is never said as a payout
+      if (nowMs - r.partMs < FRAMED_OPEN_MAX_MS || (r.lateAsks = (r.lateAsks || 0) + 1) < FRAMED_LATE_ASKS) { r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries); return got; }
+    }
+    if (got.final !== undefined || got.collected) {
+      r.done = true; r.collectedMsat = String(part);
+      if (lone && part > 0n && part < sum) r.paid = { payoutMsat: '0', stakeMsat: BigInt(paid.stakeMsat) > 0n ? String(part) : '0', refundMsat: BigInt(paid.stakeMsat) > 0n ? '0' : String(part) };
+      else if (paid && !stakeUnsaid) r.paid = paid;
+      return got;
+    }
+  }
   if (got && got.ok && (got.collected || (sum > 0n && (got.final === true || got.open)))) { r.done = true; r.collectedMsat = /^[1-9]\d*$/.test(String(got.creditedMsat)) ? String(got.creditedMsat) : String(sum); if (paid) r.paid = paid; return got; }
-  if (got && got.ok && got.final === true) { r.done = true; if (got.lost === true) r.lost = true; else r.nothingOwed = true; return got; }
+  if (got && got.ok && got.final === true) { r.done = true; if (got.lost === true && !r.stakeBack && !r.won) r.lost = true; else r.nothingOwed = true; return got; }
   if (r.returnMs > nowMs && got && got.ok) { r.nextMs = r.returnMs; return got; }
   r.tries = (r.tries || 0) + 1; r.nextMs = nowMs + Math.min(600000, 30000 * r.tries);
   if (got && got.ok && got.final === undefined) { if (r.finalSeen) r.afterFinal = (r.afterFinal || 0) + 1; if (r.tries > 200) r.done = true; }
   return got || { ok: false, why: 'the wallet did not answer' };
 }
 function framedHold(r) {
-  if (r && r.collectedMsat !== undefined) return { state: 'collected', creditedMsat: BigInt(/^\d+$/.test(String(r.collectedMsat)) ? r.collectedMsat : 0), ...(r.paid ? { payoutMsat: BigInt(r.paid.payoutMsat), stakeMsat: BigInt(r.paid.stakeMsat), refundMsat: BigInt(r.paid.refundMsat) } : {}) };
+  const beside = r && r.besideMsat !== undefined ? { besideMsat: BigInt(r.besideMsat) } : {};
+  if (r && r.won && !r.elsewhere) {
+    const over = r.collectedMsat !== undefined || r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS, at = (x, k) => BigInt((x && x[k]) || 0), now = (over && r.paid) || r.won;
+    const sums = (x) => ({ payoutMsat: at(r.won, 'payoutMsat'), stakeMsat: at(x, 'stakeMsat'), refundMsat: at(x, 'refundMsat'), creditedMsat: at(r.won, 'payoutMsat') + at(x, 'stakeMsat') + at(x, 'refundMsat') });
+    const later = (k) => { const said = at(r.won, k) > at(r.stakeBack, k) ? at(r.won, k) : at(r.stakeBack, k); return at(now, k) > said ? at(now, k) - said : 0n; };
+    return over ? { state: 'collected', ...sums(now), laterMsat: later('stakeMsat') + later('refundMsat') } : { state: 'won', ...sums(r.won) };
+  }
+  if (r && r.collectedMsat !== undefined) {
+    const credited = BigInt(/^\d+$/.test(String(r.collectedMsat)) ? r.collectedMsat : 0);
+    if (!r.paid) return { state: 'collected', creditedMsat: credited, ...beside };
+    const said = r.stakeBack && BigInt(r.paid.payoutMsat) > 0n ? r.stakeBack : null;
+    const rest = (k) => { const v = BigInt(r.paid[k]) - BigInt((said && said[k]) || 0); return v > 0n ? v : 0n; };
+    const sums = { payoutMsat: BigInt(r.paid.payoutMsat), stakeMsat: rest('stakeMsat'), refundMsat: rest('refundMsat') };
+    return { state: 'collected', creditedMsat: said ? sums.payoutMsat + sums.stakeMsat + sums.refundMsat : credited, ...sums, ...beside };
+  }
   if (r && r.elsewhere) return { state: 'elsewhere', ...r.elsewhere };
+  if (r && r.partPayout && BigInt(r.partMsat) > 0n) {
+    const part = BigInt(r.partMsat);
+    if (r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS) return { state: 'collected', creditedMsat: part };
+    return { state: 'won', payoutMsat: part, stakeMsat: 0n, refundMsat: 0n, creditedMsat: part };
+  }
   if (r && r.lost) return { state: 'lost' };
+  if (r && r.stakeBack && !r.done && !r.nothingOwed && (r.afterFinal || 0) < FRAMED_AFTER_FINAL_ASKS) return { state: 'back', creditedMsat: BigInt(r.stakeBack.stakeMsat) + BigInt(r.stakeBack.refundMsat), payoutMsat: 0n, stakeMsat: BigInt(r.stakeBack.stakeMsat), refundMsat: BigInt(r.stakeBack.refundMsat) };
+  if (r && r.stakeBack && (r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS)) return { state: 'collected', creditedMsat: BigInt(r.stakeBack.stakeMsat) + BigInt(r.stakeBack.refundMsat), payoutMsat: 0n, stakeMsat: BigInt(r.stakeBack.stakeMsat), refundMsat: BigInt(r.stakeBack.refundMsat) };
   if (!r || r.nothingOwed || r.done || (r.afterFinal || 0) >= FRAMED_AFTER_FINAL_ASKS) return { state: 'released' };
-  return { state: 'hold' };
+  return { state: 'hold', ...beside };
 }
 
 const POCKET_ENTRIES_KEY = 'arena.pocket.entries';
 const ENTRY_SIGN_WAIT_MS = 60000;   // a frame that is not connected yet, or does not answer, is asked again this long
-function pocketEntries({ pocket, framed, session, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+function pocketEntries({ pocket, framed, session, own = null, now = () => Date.now(), sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   let all = null;   // this page's own copy, should the storage take nothing
   const read = () => { if (!all) { try { all = JSON.parse(session.getItem(POCKET_ENTRIES_KEY) || '{}') || {}; } catch { all = {}; } } return all; };
   const lockOf = (o) => (o && o.txid ? `${toHex(o.txid)}:${String(o.outIdx)}` : '');
   const slot = (roundIdHex, order) => `${String(roundIdHex).toLowerCase()}:${Number(order) || 0}`;
   const stop = (why) => Object.assign(new Error(why), { stop: true });
-  const ask = async (roundIdHex, order, hex) => {
+  const answer = async (call) => {
     const P = pocket(), until = now() + ENTRY_SIGN_WAIT_MS;
     for (;;) {
-      let r; try { r = P ? await P.entrySig(roundIdHex, order, hex) : null; } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
+      let r; try { r = P ? await call(P) : null; } catch (e) { r = { ok: false, why: (e && e.message) || String(e) }; }
       if (r && (r.ok || (!r.wait && !/did not answer/.test(String(r.why || ''))))) return r;
       if (now() >= until) return r || { ok: false, why: 'your wallet at the login page is not connected' };
       await sleep(1500);
     }
+  };
+  const ask = (roundIdHex, order, hex) => answer((P) => P.entrySig(roundIdHex, order, hex));
+  const paid43 = (f) => { try { const c = decodeRoundContract(fromHex(f.contractHex)); return signsPaidEntry(c.protocolVersion) && c.stakeMsat > 0n; } catch { return false; } };
+  const askPaid = async (f, roundIdHex, order, hex) => {
+    const r = await answer((P) => (P.paidEntry ? P.paidEntry(roundIdHex, order, f.contractHex, hex) : { ok: false, why: 'no such ask' }));
+    return !r.ok && /^no such ask/.test(String(r.why)) ? { ok: false, why: 'your login page is too old for this round: reload it' } : r;
   };
   return {
     async refusal(roundIdHex, order = 0, full = null) {
       const above = full ? await pocketOrderTooHigh(full.contract, full.stakeMsat, full.needOf) : null;   // kanban #7307: with no pocket funded too
       if (above) return above;
       const f = framedRoundOf(framed(), roundIdHex, order); if (!f) return null;
-      const r = await ask(roundIdHex, order);
+      let r = await ask(roundIdHex, order);
+      if (r.noTicket && !f.funded && paid43(f)) r = await askPaid(f, roundIdHex, order);
       if (r.ok) return r.signed ? 'your wallet signed an entry for this round already, and it signs one a round. Nothing was locked: join another round' : null;
       if (r.noTicket) return f.funded ? 'your wallet at the login page no longer holds this round\'s ticket. Nothing was locked: join another round' : null;
       return `your wallet at the login page cannot sign this entry: ${r.why}. Nothing was locked`;
     },
     async kept(roundIdHex, order, outpoint, choice) {
-      if (!framedRoundOf(framed(), roundIdHex, order)) return null;
+      const f = framedRoundOf(framed(), roundIdHex, order); if (!f) return null;
       const k = read()[slot(roundIdHex, order)];
       if (!k || !lockOf(outpoint) || k.lock !== lockOf(outpoint)) return null;
       const entry = decodeEntryContract(fromHex(k.entry));
       if (k.choice === String(choice)) return { entry, keep: k.keep };
-      const r = await ask(roundIdHex, order);
+      let r = await ask(roundIdHex, order);
+      if (r.noTicket && paid43(f)) r = await askPaid(f, roundIdHex, order);
       if (!r.ok && !r.noTicket) throw stop(`your wallet at the login page did not say what it signed: ${r.why}. Try again`);
       if (r.signed !== toHex(entryId(entry))) return null;
       throw stop('your wallet signed your first choice for this round already, and one stake carries one choice. Make the same choice again, or leave the round: the stake comes back when its lock runs out');
     },
-    async sign(roundIdHex, order, bytes, { choice, keep = {} } = {}) {
-      if (!framedRoundOf(framed(), roundIdHex, order)) return '';
+    unsigned: (roundIdHex, order, version) => { const f = framedRoundOf(framed(), roundIdHex, order); return !signsPaidEntry(version) && !(f && (f.funded || f.ticketed || paid43(f))); },
+    async sign(roundIdHex, order, bytes, { choice, keep = {}, version = 0 } = {}) {
+      const f = framedRoundOf(framed(), roundIdHex, order);
+      if (!f) {
+        const e = signsPaidEntry(version) ? decodeEntryContract(bytes) : null; if (!e || !(e.stakeMsat > 0n)) return '';
+        let sig = null; try { sig = own ? await own(roundIdHex, order, e) : null; } catch { sig = null; }
+        if (/^[0-9a-f]{128}$/.test(String(sig))) return String(sig);
+        throw stop('this tab holds no key that can sign this entry. It was not sent; a stake left locked comes back when its lock runs out');
+      }
       read()[slot(roundIdHex, order)] = { lock: lockOf(decodeEntryContract(bytes).stakeLockOutpoint), choice: String(choice), entry: toHex(bytes), keep };
       try { session.setItem(POCKET_ENTRIES_KEY, JSON.stringify(all)); } catch { /* this page only */ }
-      const r = await ask(roundIdHex, order, toHex(bytes));
+      let r = await ask(roundIdHex, order, toHex(bytes));
+      if (r.noTicket && (paid43(f) || (signsPaidEntry(version) && decodeEntryContract(bytes).stakeMsat > 0n))) r = await askPaid(f, roundIdHex, order, toHex(bytes));
       if (r.ok && /^[0-9a-f]{128}$/.test(String(r.sig))) return String(r.sig);
       if (r.noTicket) return '';
       throw stop(`your wallet at the login page did not sign this entry: ${r.why || 'no signature came'}. It was not sent. Try again; a stake left locked comes back when its lock runs out`);
@@ -43128,7 +44899,7 @@ function pocketEntries({ pocket, framed, session, now = () => Date.now(), sleep 
 }
 
 function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
-  curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, onEarlier = () => {}, idle = () => false, everyMs = 15000, quietMs = 1000, mount = mountWalletFrame, quiet = null, holds = () => [],
+  curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, onEarlier = () => {}, idle = () => false, everyMs = 15000, quietMs = 1000, mount = mountWalletFrame, quiet = null, holds = () => [], nameLeft = null,
   onOtherPlayer = () => { session.removeItem(SEED_KEY); keepPocketSeed(session); if (win.location) win.location.reload(); } } = {}) {
   if (!pocketMode({ session, local })) return null;
   let m = null;
@@ -43163,7 +44934,8 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
   const owns = (hex) => { if (!owner) return false; const l = keptPhrases(), me = entryOf(l, session.getItem(SEED_KEY)), x = entryOf(l, hex); return !!(me && x && me.player === owner && x.player === owner); };
   let owner = null;   // the main wallet's player, as the frame said hello: his kept notes only are shown and handed over
   const kept = () => (owner ? pocketBackKeys(local, owner).map((k) => readEcashTransfer(local, k)).filter((r) => r && (r.state === 'kept' || r.state === 'intent')) : []);
-  const timer = setInterval(() => { read().catch(() => {}); hand().catch(() => {}); handBack().catch(() => {}); }, everyMs);
+  const name = () => { if (nameLeft) Promise.resolve().then(nameLeft).catch((e) => console.warn(`[arena] #7924 ${(e && e.message) || e}`)); };
+  const timer = setInterval(() => { read().catch(() => {}); hand().catch(() => {}); handBack().catch(() => {}); name(); }, everyMs);
   let other = false;
   const sameRefusal = async () => {
     if (!owner) { const h = await m.client.hello(); if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` }; owner = h.player; }
@@ -43199,7 +44971,7 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     } finally { earlierRuns = false; }
   };
   const idleTimer = setInterval(() => { earlier().catch(() => {}); }, quietMs);
-  if (m.ready) m.ready.then(() => { hand().catch(() => {}); return handBack(); }).catch(() => {});
+  if (m.ready) m.ready.then(() => { hand().catch(() => {}); name(); return handBack(); }).catch(() => {});
   const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; seen(last); try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
   const notPaired = () => ({ ok: false, why: m.state.stopped && !m.state.needsTap ? m.state.stopped : m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
     : 'your wallet at the login page is not connected yet - try again in a moment' });
@@ -43214,7 +44986,7 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     owns,
     deposit: (msat) => (m.state.paired ? m.client.deposit(msat) : Promise.resolve(notPaired())),
     key: async (contractHex, order = 0) => (freeWords(session, contractOf(contractHex)) ? { ok: false, why: freeWords(session) } : m.state.paired ? await sameRefusal() || m.client.key(String(contractHex), order) : notPaired()),
-    collect: async (contractHex, order = 0) => (m.state.paired ? after(await m.client.collect(String(contractHex), order)) : notPaired()),
+    collect: async (contractHex, order = 0, over = false) => (m.state.paired ? after(await m.client.collect(String(contractHex), order, over)) : notPaired()),
     dayConsent: async (contractHex, order, entryId) => (m.state.paired ? m.client.dayConsent(String(contractHex), order, String(entryId)) : notPaired()),
     ready: async (ms = null) => {
       if (ms === null) await m.ready;
@@ -43230,6 +45002,7 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     },
     lock: async (contractHex, order, raw) => (m.state.paired ? m.client.lock(String(contractHex), order, raw) : notPaired()),
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
+    paidEntry: async (round, order, contractHex, entry) => (m.state.paired ? pocket().paidEntry(round, order, contractHex, entry) : { ...notPaired(), wait: true }),
     framedKeys: async () => { if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; } const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     connect: (el) => m.overlay(el),
@@ -43391,16 +45164,235 @@ function pocketWord(deps) {
   };
 }
 
+// ---- arena-client/src/old-store-finish.js
+
+
+const OLD_NOTES = 'arena.walletnotes.', OLD_TOLD = 'arena.walletnotes.told.';
+const OLD_NOTE_ROW = /^ff0220/;
+const INVITE_ROW = /^arena\.federation\.invite\.([0-9a-f]{64})$/;
+const refundNotesDue = (rows) => rows.flatMap((k) => { const m = /^a1([0-9a-f]{64})020[01]/.exec(k); return m && rows.some((s) => s.startsWith(`a1${m[1]}0000`) || s.startsWith(`a2${m[1]}0000`)) ? [m[1]] : []; });
+const OLD_STORE_WAIT_MS = 120_000;
+const oldStoresOpened = new Set();
+
+function putBackOne(storage, name) {
+  const text = storage.getItem(OLD_NOTES + name);
+  if (text === null) return;
+  const store = walletStoreNamed(storage, name);
+  if (!JSON.parse(store.entries()).some(([k]) => String(k).toLowerCase() === '2f')) storage.setItem(OLD_TOLD + name, '1');
+  else for (const [k, v] of JSON.parse(text)) store.put(k, v);
+  if (storage.getItem(OLD_NOTES + name) === text) storage.removeItem(OLD_NOTES + name);   // only once every row is back, and only the copy that was read
+}
+
+const federationsOf = (storage, federations) => {
+  const keys = storageKeys(storage), all = [...federations, ...keys.map(ledgerFedOfKey), ...keys.map((k) => INVITE_ROW.exec(k)?.[1])];
+  return new Set(all.map((f) => String(f || '').toLowerCase()).filter((f) => /^[0-9a-f]{64}$/.test(f)));
+};
+
+async function putBackOldNotes(storage, { locks, phrases = [], federations = [], mine = () => false, log = (line) => console.warn('[arena] #5414 ' + line) } = {}) {
+  const names = storageKeys(storage).map((k) => /^arena\.walletnotes\.([0-9a-f]{16}\.[0-9a-f]{16})$/.exec(k)).filter(Boolean).map((m) => m[1]);
+  const back = (name) => { try { putBackOne(storage, name); } catch (e) { log('the notes of an old store stay aside: ' + ((e && e.message) || e)); } };
+  if (!locks || typeof locks.request !== 'function') { names.forEach(back); return; }
+  if (!names.length) return;
+  const phraseOf = new Map();
+  const feds = federationsOf(storage, federations);
+  for (const kept of Array.isArray(phrases) ? phrases : []) {
+    const hex = String((kept && kept.hex) || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hex)) continue;
+    for (const fed of feds) phraseOf.set(walletName(fromHex(fed), walletSecretFor(fromHex(hex), fromHex(fed))), hex);
+  }
+  for (const name of names) {   // one after another: two stores of one phrase ask for one lock
+    const hex = phraseOf.get(name);
+    if (!hex) { log(`the notes of old store ${name} stay aside: no kept phrase names it`); continue; }
+    try {
+      if (await mine(hex)) back(name);
+      else await locks.request('arena.phrase.' + hex.slice(0, 16), { ifAvailable: true }, async (lock) => { if (lock) back(name); });
+    } catch (e) { log('the notes of an old store stay aside: ' + ((e && e.message) || e)); }
+  }
+}
+
+function setOldNotesAside(storage, name) {
+  const store = walletStoreNamed(storage, name), low = (k) => String(k).toLowerCase();
+  const notes = JSON.parse(store.entries()).filter(([k]) => OLD_NOTE_ROW.test(low(k)));
+  if (!notes.length) return true;
+  try {
+    const had = JSON.parse(storage.getItem(OLD_NOTES + name) || '[]'), have = new Set(had.map(([k]) => low(k)));
+    putRoomy(storage, OLD_NOTES + name, JSON.stringify([...had, ...notes.filter(([k]) => !have.has(low(k)))]));
+  } catch { return false; }
+  for (const [k] of notes) store.remove(k);
+  return true;
+}
+
+async function finishOneOldStore(o, hex, fed) {
+  const { storage, locks, held, opened, now, sleep } = o;
+  const seed = fromHex(hex), secret = walletSecretFor(seed, fromHex(fed)), name = walletName(fromHex(fed), secret), prefix = `arena.walletdb.${name}.`;
+  const keys = () => storageKeys(storage).filter((k) => k.startsWith(prefix));
+  const rows = () => keys().map((k) => unpackHex(k.slice(prefix.length)).toLowerCase());
+  const underWay = () => { const ks = keys(); return ks.length > 0 && keptForPayment(prefix, ks); };
+  const notes = () => rows().filter((k) => OLD_NOTE_ROW.test(k)).length;
+  const running = () => underWay() || refundNotesDue(rows()).length > 0;
+  const told = () => storage.getItem(OLD_TOLD + name);
+  const openRow = () => { const t = told(); if (t === null || t[0] !== '{') return null; try { return JSON.parse(t); } catch { return { before: 0, more: true }; } };
+  const judge = (waitOver = false) => {
+    const row = openRow();
+    if (!row || underWay()) return;
+    const due = refundNotesDue(rows()), stood = new Set([...(row.stood || []), ...(waitOver ? due : [])]);
+    if (due.some((op) => !stood.has(op))) return;
+    if (row.more || !rows().includes('2f') || notes() > row.before) storage.setItem(OLD_TOLD + name, '1');
+    else if (!due.length) storage.removeItem(OLD_TOLD + name);
+    else if (waitOver) storage.setItem(OLD_TOLD + name, JSON.stringify({ ...row, stood: [...stood] }));
+  };
+  const h16 = hex.slice(0, 16);
+  if (!opened.has(name) && (underWay() || storage.getItem(OLD_NOTES + name) !== null || openRow())
+    && locks && typeof locks.request === 'function' && !held.has(h16)) {
+    await locks.request('arena.phrase.' + h16, { ifAvailable: true }, async (lock) => {
+      if (!lock || held.has(h16) || opened.has(name)) return;
+      const mark = 'arena.seed.collecting.' + h16;
+      const say = () => { try { storage.setItem(mark, JSON.stringify({ at: now() })); } catch { /* the lock is held all the same */ } };
+      held.add(h16); say();
+      const beat = setInterval(say, 10000);
+      let tried = false;
+      try {
+        judge();
+        if (!underWay() && !openRow()) { putBackOne(storage, name); return; }   // asked again under the lock; a row judge() left open: notes still due
+        const was = openRow();
+        if (was && notes() > was.before) storage.setItem(OLD_TOLD + name, JSON.stringify({ ...was, more: true }));
+        if (!setOldNotesAside(storage, name)) return;
+        const more = told() === '1' || !!openRow()?.more, stood = openRow()?.stood;   // one already owed stays owed, sent once nothing runs
+        try { putRoomy(storage, OLD_TOLD + name, JSON.stringify({ open: true, before: notes(), ...(more ? { more } : {}), ...(stood ? { stood } : {}) })); } catch { return; }
+        tried = true;
+        await o.openWallet({ federationHex: fed, seed });   // and nothing is asked of it: it goes on with its payment by itself
+        opened.add(name);   // a failed open is tried again at the next run
+        for (const from = now(); running() && now() - from < OLD_STORE_WAIT_MS;) await sleep(1000);
+        judge(true);   // more notes than before and nothing running: not paid but refunded, and the frame has to read on to see them
+      } finally {
+        clearInterval(beat); held.delete(h16);
+        try { storage.removeItem(mark); } catch { /* stale in 30 s */ }
+        if (tried) o.forget(hex);
+      }
+    });
+  }
+  if (told() === '1') {
+    const copy = toHex(globalThis.crypto.getRandomValues(new Uint8Array(16)));
+    if (await o.mark({ secret, federation: fed, copy }) === true && told() === '1') storage.removeItem(OLD_TOLD + name);
+  }
+}
+
+async function finishOldStores({ storage, locks, phrases = [], federations = [], openWallet, forget = () => {}, held = new Set(), mark,
+  opened = oldStoresOpened, now = () => Date.now(), sleep = (ms) => new Promise((go) => setTimeout(go, ms)), log = () => {} }) {
+  const o = { storage, locks, held, opened, now, sleep, openWallet, forget, mark };
+  const feds = federationsOf(storage, federations);
+  for (const kept of Array.isArray(phrases) ? phrases : []) {
+    const hex = String((kept && kept.hex) || '').toLowerCase();
+    if (!/^[0-9a-f]{64}$/.test(hex) || kept.from === 'pocket') continue;
+    for (const fed of feds) {
+      try { await finishOneOldStore(o, hex, fed); }
+      catch (e) { log(`the old wallet of ${hex.slice(0, 8)} in ${fed.slice(0, 8)} is finished later: ${(e && e.message) || e}`); }
+    }
+  }
+}
+
+// ---- arena-client/src/left-locks.js
+
+
+const LEFT_KEY = /^arena\.lock\.(?:intent|orphan)\.([0-9a-f]{64})\.([0-9a-f]{16})(?:\.|$)/;
+const LEFT_HEX64 = /^[0-9a-f]{64}$/;
+const LEFT_ANSWER_MS = 30000;   // opening and asking together
+const LEFT_PAUSE_MS = 15000, LEFT_PAUSE_MOST_MS = 600000;
+const leftLooking = new WeakSet();   // the storages a look runs on right now
+const leftKept = new WeakMap();      // storage -> { runs: the wallets (phrase.federation) whose phrase a given-up look still holds, pauses: record -> { ms, until } }
+
+const leftRead = (storage, k) => { try { return JSON.parse(storage.getItem(k)); } catch { return null; } };
+const leftUnnamed = (r) => !!r && r.state === 'intent' && !r.txid && lockInDoubt(r);
+const leftYoung = (r, now) => now - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS;
+
+function leftSender(storage, tag, seeds, federations) {
+  const row = lockLogRow(tag);
+  for (const seed of seeds) for (const federation of federations) {
+    try { if (logRowsOf(storage, fromHex(federation), fromHex(seed)).has(row)) return { seed, federation }; } catch { /* a store that does not read holds no witness */ }
+  }
+  return null;
+}
+
+function leftAsked(wallet, until) {
+  const live = () => { if (until.over) throw new Error('the look gave this wallet up'); };
+  return new Proxy(wallet, { get(t, p) {
+    const v = t[p]; if (typeof v !== 'function') return v;
+    return async (...a) => { live(); const r = await v.apply(t, a); live(); return r; };
+  } });
+}
+
+async function nameLeftLocks(storage, { seeds = [], federations = [], open, now = () => Date.now(), answerMs = LEFT_ANSWER_MS } = {}) {
+  if (!storage || typeof open !== 'function' || leftLooking.has(storage)) return 0;
+  leftLooking.add(storage);
+  if (!leftKept.has(storage)) leftKept.set(storage, { runs: new Set(), pauses: new Map() });
+  const { runs, pauses } = leftKept.get(storage), silent = new Set();
+  try {
+    const hexes = (l) => [...new Set([...l].map((x) => String(x).toLowerCase()).filter((x) => LEFT_HEX64.test(x)))];
+    const phrases = hexes(seeds), feds = hexes(federations);
+    const keys = Array.from({ length: Number(storage.length) || 0 }, (_, i) => storage.key(i));
+    let named = 0;
+    for (const k of keys) {
+      const m = LEFT_KEY.exec(k || ''); if (!m) continue;
+      const [, round, player] = m, tag = `${round}.${player}`, r = leftRead(storage, k);
+      if (!leftUnnamed(r) || !r.submitTag || leftYoung(r, now())) continue;   // named already by an earlier record of this look: not asked again
+      const live = leftRead(storage, `arena.lock.intent.${tag}`);
+      if (leftUnnamed(live) && leftYoung(live, now())) continue;   // a tab may be asking for this round right now: nothing of its is touched
+      const sender = leftSender(storage, r.submitTag, phrases, feds);
+      if (!sender) continue;
+      const which = `${sender.seed}.${sender.federation}`, rec = `${k} ${r.submitTag}`, pause = pauses.get(rec);
+      if (runs.has(which) || silent.has(which) || (pause && now() < pause.until)) continue;
+      const until = { over: false, ended: null };
+      let timer, tried = false;
+      until.ended = new Promise((ok) => { timer = setTimeout(() => { until.over = true; ok(); }, answerMs); });
+      const askUnder = async (wallet, limit) => {
+        const asked = nameByWallet(storage, { roundId: fromHex(round), tag, refundPk: r.refundPk || null, federationId: fromHex(sender.federation), seed: fromHex(sender.seed), wallet: leftAsked(wallet, limit) });
+        asked.catch(() => {});   // given up: nobody waits for it
+        await Promise.race([asked, limit.ended]);
+        if (limit.over) await Promise.resolve(wallet.reopening).catch(() => {});   // it writes the store: the phrase is held until it has ended
+      };
+      const use = async (wallet) => {
+        tried = true; if (!wallet) return;
+        if (!until.over) return askUnder(wallet, until);
+        const again = leftRead(storage, k), live = leftRead(storage, `arena.lock.intent.${tag}`);
+        if (!leftUnnamed(again) || again.submitTag !== r.submitTag || (leftUnnamed(live) && leftYoung(live, now()))) {
+          if (again?.txid) pauses.delete(rec);
+          return;
+        }
+        const late = { over: false, ended: null };
+        let lateTimer;
+        late.ended = new Promise((ok) => { lateTimer = setTimeout(() => { late.over = true; ok(); }, answerMs); });
+        try { await askUnder(wallet, late); } finally { clearTimeout(lateTimer); }
+        if (leftRead(storage, k)?.txid) pauses.delete(rec);
+      };
+      runs.add(which);
+      const run = Promise.resolve().then(() => open(sender.seed, sender.federation, use, until)).finally(() => runs.delete(which));
+      try {
+        await Promise.race([run, until.ended]);
+        if (until.over) {   // with nothing running the phrase is back in a moment: the next record may need it
+          silent.add(which); await Promise.race([run.catch(() => {}), new Promise((ok) => { setTimeout(ok, 100); })]); throw new Error('the wallet did not answer');
+        }
+      } catch (e) { tried = true; console.warn(`[arena] #7924 an earlier stake lock of round ${round.slice(0, 8)} is not named yet: ${(e && e.message) || e}`); } finally { clearTimeout(timer); }
+      const after = leftRead(storage, k);
+      if (after && after.txid) { named++; pauses.delete(rec); } else if (tried) {
+        const ms = pause ? Math.min(pause.ms * 2, LEFT_PAUSE_MOST_MS) : LEFT_PAUSE_MS;
+        pauses.set(rec, { ms, until: now() + ms });
+      }
+    }
+    return named;
+  } finally { leftLooking.delete(storage); }
+}
+
 return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          reach: reach, endpointFor: endpointFor, roundCoreHex: roundCoreHex,
+         putBackOldNotes: putBackOldNotes, finishOldStores: finishOldStores, usedMarks: usedMarks,
          discover: discover, agreedChain: agreedChain,
          askForBond: askForBond, provenBond: provenBond,
-         headersOverHttp: headersOverHttp, httpProvider: httpProvider, preferHeaderSources: preferHeaderSources,
+         headersOverHttp: headersOverHttp, httpProvider: httpProvider, preferHeaderSources: preferHeaderSources, setKnownSources: setKnownSources,
          keptAgreedChain: keptAgreedChain, agreedChainKey: agreedChainKey, headersWantedUntil: headersWantedUntil, chainAnchorsFor: chainAnchorsFor,
          GENESIS: GENESIS, NO_PREVIOUS: NO_PREVIOUS,
          encodeRoundContract: encodeRoundContract, roundId: roundId,
          encodeEntryContract: encodeEntryContract, entryId: entryId,
-         entryProofDigest: entryProofDigest, entryProofHeadersFor: entryProofHeadersFor,
+         entryProofDigest: entryProofDigest, pocketEntryDigest: pocketEntryDigest, entryProofHeadersFor: entryProofHeadersFor,
          parseEmergencyCode: parseEmergencyCode, emergencySecret: emergencySecret, signEmergencyDeparture: signEmergencyDeparture,
          encodeEmergencyDeparture: encodeEmergencyDeparture, EMERGENCY_FRESH_BLOCKS: EMERGENCY_FRESH_BLOCKS,
          centsToTapeUnits: centsToTapeUnits,
@@ -43417,6 +45409,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          worldSlot: worldSlot, keyOnFreeSlot: keyOnFreeSlot, slotsAhead: slotsAhead,
          tabSeed: tabSeed, importSeed: importSeed, restoreSeed: restoreSeed, seedOrigin: seedOrigin,
          playerFor: playerFor, entryFor: entryFor, joinPress: joinPress, entryChoice: entryChoice, buildChosenEntry: buildChosenEntry, fillEntry: fillEntry,
+         pressToKeep: pressToKeep, pressFromKept: pressFromKept, pressBack: pressBack, dropOldPresses: dropOldPresses, pressRefused: pressRefused, giveUpOrder: giveUpOrder, dropPress: dropPress, orderTraded: orderTraded, orderGivenUp: orderGivenUp, orderKeyOn: orderKeyOn, ordersGivenUp: ordersGivenUp, keptLocks: keptLocks, entryToSend: entryToSend, signedOnce: signedOnce, keptPlayerSig: keptPlayerSig, stakesTold: stakesTold, orderTold: orderTold, goesOnAlone: goesOnAlone, entryWentIn: entryWentIn, stakesOf: stakesOf, takeKeptRun: takeKeptRun, stakeWords: stakeWords, refusalParts: refusalParts, goneOnWords: goneOnWords, ENTRY_NOT_FINISHED: ENTRY_NOT_FINISHED, ORDER_NOT_IN: ORDER_NOT_IN, STAKE_ELSEWHERE: STAKE_ELSEWHERE, noTapAgain: noTapAgain, stakeWait: stakeWait, STAKE_FIND_MS: STAKE_FIND_MS, lostWords: lostWords,
          chooseDonation: chooseDonation, donationChoice: donationChoice, DONATION_CONFIRM_BPS: DONATION_CONFIRM_BPS,
          DONATION_DEFAULT_BPS: DONATION_DEFAULT_BPS, DONATION_CHOICES_BPS: DONATION_CHOICES_BPS,
          keptDonation: keptDonation, depositDonationMsat: depositDonationMsat,
@@ -43434,8 +45427,8 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          fetchReserveKey: fetchReserveKey, fetchReservesTotal: fetchReservesTotal, fetchReservesPaymentsOut: fetchReservesPaymentsOut, paymentOutLine: paymentOutLine, fetchProposals: fetchProposals, fetchNetworkId: fetchNetworkId, signedProposal: signedProposal, signedComment: signedComment, signedName: signedName, forumIdentity: forumIdentity, forumNameOf: forumNameOf, giftDonation: giftDonation, signedLeaderboardPayout: signedLeaderboardPayout, splitFromPercents: splitFromPercents, fetchLeaderboards: fetchLeaderboards, heightAtDate: heightAtDate, LB_SCOPE: LB_SCOPE, LB_PERIOD_DAYS: LB_PERIOD_DAYS, LB_TOP_MAX: LB_TOP_MAX, fetchFees: fetchFees, feeChangesFrom: feeChangesFrom, signedFeeProposal: signedFeeProposal, earliestActivation: earliestActivation, roundFeesLine: roundFeesLine, marketFeesLine: marketFeesLine, marketFeeBpsOf: marketFeeBpsOf, FEE_UNITS: FEE_UNITS, FEES: FEES, FEES_TODAY: FEES_TODAY, feeProposalStands: feeProposalStands, zapPlayer: zapPlayer, collectZaps: collectZaps, referralOf: referralOf, referralNameFor: referralNameFor, myOrdersFromEntries: myOrdersFromEntries, mountExchange: mountExchange, exchangeLadder: exchangeLadder, exchangeHistory: exchangeHistory, exchangeVolume: exchangeVolume, giftAmountOf: giftAmountOf, giftRecipientsLine: giftRecipientsLine, GIFT_CHOICES_SAT: GIFT_CHOICES_SAT, postFunding: postFunding, newProposalKey: newProposalKey, keyOfNsec: keyOfNsec, npubOf: npubOf, npubOfKey: npubOfKey, reservesDonation: reservesDonation, reservesDonationForRound: reservesDonationForRound, roundPaysReserves: roundPaysReserves, roundGiftsInFee: roundGiftsInFee,
          playerWallet: playerWallet, openPlayerWallet: openPlayerWallet, recoveryNow: recoveryNow, restoreFirst: restoreFirst, walletRestoring: walletRestoring, receivingWallet: receivingWallet, healWallet: healWallet, healNote: healNote, restoringWords: restoringWords, FAUCET_GRANTS: FAUCET_GRANTS, askFaucet: askFaucet, faucetEcashRowOnce: faucetEcashRowOnce, forgetPhraseWallets: forgetPhraseWallets, useSeatedGateways: useSeatedGateways, seatedGatewaysOf: seatedGatewaysOf, walletDepositOffer: walletDepositOffer, walletDepositChoices: walletDepositChoices, fundPlayerWallet: fundPlayerWallet, earlyDepositOffer: earlyDepositOffer, joinFundingPlan: joinFundingPlan, notSpendableYet: notSpendableYet, walletSecretFor: walletSecretFor, markSeedRecover: markSeedRecover, tidyStorage: tidyStorage, seedRecovers: seedRecovers,
          withdrawPlayerWallet: withdrawPlayerWallet,
-         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, depositSeenKey: depositSeenKey, saveLock: saveLock, savedLock: savedLock, savedLockRaw: savedLockRaw, markLockCommitted: markLockCommitted, reopenUncheckedDone: reopenUncheckedDone, releaseUntakenEntry: releaseUntakenEntry, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,
-         reconcileKeptLock: reconcileKeptLock, bindLockEntry: bindLockEntry, lockRecordOf: lockRecordOf, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate, useOwnPhrase: useOwnPhrase, readBackOwed: readBackOwed, pocketReadState: pocketReadState, readWholeWallet: readWholeWallet, takePocketBacks: takePocketBacks,
+         onStorageRefused: onStorageRefused, packWallets: packWallets, scanLostDeposits: scanLostDeposits, depositSeenKey: depositSeenKey, saveLock: saveLock, savedLock: savedLock, savedLockRaw: savedLockRaw, markLockCommitted: markLockCommitted, seatCommittedLock: seatCommittedLock, reopenUncheckedDone: reopenUncheckedDone, firstChoiceSaid: firstChoiceSaid, STAKE_CHECKED: STAKE_CHECKED, STILL_PLACED: STILL_PLACED, entryHeldAt: entryHeldAt, ownEntrySeated: ownEntrySeated, joinSaidRoundFull: joinSaidRoundFull, keptLockUse: keptLockUse,
+         reconcileKeptLock: reconcileKeptLock, nameLockEntry: nameLockEntry, lockRecordOf: lockRecordOf, holdJoin: holdJoin, joinOver: joinOver, collectState: collectState, collectOrder: collectOrder, forfeitCheck: forfeitCheck, settlementAgreement: settlementAgreement, useWalletGate: useWalletGate, useOwnPhrase: useOwnPhrase, readBackOwed: readBackOwed, pocketReadState: pocketReadState, readWholeWallet: readWholeWallet, takePocketBacks: takePocketBacks,
          roundEndMs: roundEndMs,
          ledgerRows: ledgerRows, ledgerReadSavedStakes: ledgerReadSavedStakes, ledgerHistory: ledgerHistory,
          movesInFlight: movesInFlight,   // kanban #3561: the page counts a move on its way in the balance (index.html); never exported until #3919
@@ -43456,15 +45449,16 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          lobbyQuery: lobbyQuery, fetchLobby: fetchLobby, handoutRefusalWords: handoutRefusalWords, warmHandoutProofs: warmHandoutProofs, playedNow: playedNow, saysNotPlayed: saysNotPlayed, NOT_PLAYED_WORDS: NOT_PLAYED_WORDS, PLAYED_FRESH_MS: PLAYED_FRESH_MS, PLAYED_WAIT_MS: PLAYED_WAIT_MS, PLAYED_WAIT_BACKUP_MS: PLAYED_WAIT_BACKUP_MS, PLAYED_OUT_MS: PLAYED_OUT_MS, lobbySeatHint: lobbySeatHint, lobbyAskNow: lobbyAskNow, lobbyReadsNow: lobbyReadsNow, gameParts: gameParts, lobbyLine: lobbyLine, lobbyJoinSearch: lobbyJoinSearch,
          fetchGames: fetchGames, oneTilePerGame: oneTilePerGame, checkedGameInfoOfTile: checkedGameInfoOfTile, checkedGameInfo: checkedGameInfo, rowsOfGame: rowsOfGame, gameClientFile: gameClientFile,
          censusEndpoints: censusEndpoints, mergeNodes: mergeNodes,
+         roundKnown: roundKnown, censusConfirmed: censusConfirmed,
          gatherHints: gatherHints, hintLobbySearch: hintLobbySearch, moreSeatsForStake: moreSeatsForStake, hintsOfAnswer: hintsOfAnswer, checkedAnnouncements: checkedAnnouncements, fetchAnnouncements: fetchAnnouncements, seatEndpointsOf: seatEndpointsOf, BOOTSTRAP_HINTS: BOOTSTRAP_HINTS, BOOTSTRAP_HINTS_AT: BOOTSTRAP_HINTS_AT, BOOTSTRAP_OPERATORS_NEEDED: BOOTSTRAP_OPERATORS_NEEDED,
          SIGNER_ANSWER_MS: SIGNER_ANSWER_MS,
-         lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, MIGRATE_DUST_MSAT: MIGRATE_DUST_MSAT, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, rowMayBeSeated: rowMayBeSeated, roundSeatedNow: roundSeatedNow, rowAsSeated: rowAsSeated, takeSeatedList: takeSeatedList, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
+         lobbyOnePerKind: lobbyOnePerKind, phraseWalletEntries: phraseWalletEntries, forgetPhrase: forgetPhrase, phraseRowName: phraseRowName, phraseStoresHeld: phraseStoresHeld, shutWalletStores: shutWalletStores, clientCommittee: clientCommittee, roundAttestors: roundAttestors, clientSettlementSignerNodes: clientSettlementSignerNodes, checkedCensusFor: checkedCensusFor, tooOldFor: tooOldFor, newestCheckedCensus: newestCheckedCensus, federationStatus: federationStatus, approvalFacts: approvalFacts, approvalWords: approvalWords, depositFederation: depositFederation, withdrawFederation: withdrawFederation, safeFederation: safeFederation, moveTargets: moveTargets, mayMoveByItself: mayMoveByItself, guardianNodesOf: guardianNodesOf, custodySummary: custodySummary, custodySays: custodySays, entryWarnings: entryWarnings, warningsSay: warningsSay, federationStatuses: federationStatuses, moveSays: moveSays, migrateFromDraining: migrateFromDraining, MIGRATE_DUST_MSAT: MIGRATE_DUST_MSAT, migratePlayerWallet: migratePlayerWallet, evacuatePlayerWallet: evacuatePlayerWallet, movePlayerWallet: movePlayerWallet, moveCanMsat: moveCanMsat, swapQuote: swapQuote, swapForRound: swapForRound, swapPlayerWalletForRound: swapPlayerWalletForRound, ledgerFederations: ledgerFederations, rememberedInvite: rememberedInvite, federationSays: federationSays, heldSays: heldSays, loadSays: loadSays, alarmSays: alarmSays, loadRefusesDeposit: loadRefusesDeposit, pickFederation: pickFederation, moveOffer: moveOffer, FEDERATION_ALLOWS: FEDERATION_ALLOWS, federationIsKnown: federationIsKnown, knownFederation: knownFederation, guardianRowsOf: guardianRowsOf, federationConfirmed: federationConfirmed, confirmFederation: confirmFederation, forgetFederation: forgetFederation, confirmedFederations: confirmedFederations, inviteNamesFederation: inviteNamesFederation, lobbyKeepJoined: lobbyKeepJoined, lobbyRowsAt: lobbyRowsAt, lobbyKeepWhenUnanswered: lobbyKeepWhenUnanswered, lobbyRowOffered: lobbyRowOffered, lobbyRowNotOffered: lobbyRowNotOffered, rowMayBeSeated: rowMayBeSeated, roundSeatedNow: roundSeatedNow, rowAsSeated: rowAsSeated, takeSeatedList: takeSeatedList, unplayableWindowLine: unplayableWindowLine, fetchKeylessFederations: fetchKeylessFederations, keylessFundsLine: keylessFundsLine, gatewayUrlsOfView: gatewayUrlsOfView, settledWords: settledWords, onStorageFull: onStorageFull, inactiveFederations: inactiveFederations, nextRoundLine: nextRoundLine, inHoursMinutes: inHoursMinutes, lobbyStakeSats: lobbyStakeSats, SERIES_JOIN_LEAD_MS: SERIES_JOIN_LEAD_MS, FUNDED_JOIN_LEAD_MS: FUNDED_JOIN_LEAD_MS, JOIN_LEAD_MS: JOIN_LEAD_MS, createTrustedGuardianKeys: createTrustedGuardianKeys,
          isLateJoinRound: isLateJoinRound, lateJoinTick: lateJoinTick, runTicksForEntry: runTicksForEntry, entryOpenUntilMs: entryOpenUntilMs, lateJoinLastEntryMs: lateJoinLastEntryMs, LATE_JOIN_JOIN_MS: LATE_JOIN_JOIN_MS,
          hostingOriginOf: hostingOriginOf, hostingOrigins: hostingOrigins, provenHostingOrigins: provenHostingOrigins,
-         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, confirmAnswer: confirmAnswer, askedEntryVerdict: askedEntryVerdict, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
+         handoffHostedRound: handoffHostedRound, handoffRankKey: handoffRankKey, handoffHosters: handoffHosters, handoffPickHoster: handoffPickHoster, handoffProveAt: handoffProveAt, handoffCheck: handoffCheck, handoffMake: handoffMake, handoffEncode: handoffEncode, handoffDecode: handoffDecode, handoffPlayUrl: handoffPlayUrl, handoffBackOf: handoffBackOf, handoffReturnUrl: handoffReturnUrl, handoffReturned: handoffReturned, handoffNotice: handoffNotice, handoffResultLine: handoffResultLine, handoffSignedResult: handoffSignedResult, handoffLeaving: handoffLeaving, handoffRemember: handoffRemember, handoffRecordOf: handoffRecordOf, HANDOFF_NOTICE_MS: HANDOFF_NOTICE_MS, HANDOFF_AUTO_MS: HANDOFF_AUTO_MS, HANDOFF_AUTO_RUNNING_MS: HANDOFF_AUTO_RUNNING_MS, handoffNoticeTimes: handoffNoticeTimes, HANDOFF_VERSION: HANDOFF_VERSION, confirmUrl: confirmUrl, confirmRoundOf: confirmRoundOf, confirmCheck: confirmCheck, confirmWords: confirmWords, choiceWords: choiceWords, confirmAnswer: confirmAnswer, CONFIRM_WHY_MAX: CONFIRM_WHY_MAX, askedEntryVerdict: askedEntryVerdict, confirmOrderMost: confirmOrderMost, confirmCostSats: confirmCostSats, confirmAllowanceSet: confirmAllowanceSet, confirmAllowanceOf: confirmAllowanceOf, confirmAllowanceCovers: confirmAllowanceCovers, confirmAllowanceSpend: confirmAllowanceSpend, CONFIRM_ALLOWANCE_KEY: CONFIRM_ALLOWANCE_KEY, CONFIRM_PRICE_SCALE: CONFIRM_PRICE_SCALE, CONFIRM_KINDS: CONFIRM_KINDS, CONFIRM_REQUEST: CONFIRM_REQUEST, CONFIRM_ANSWER: CONFIRM_ANSWER, CONFIRM_READY: CONFIRM_READY,
          seatsClockOff: seatsClockOff, HANDOFF_PROBE_MS: HANDOFF_PROBE_MS, HANDOFF_HOSTER_GONE_MS: HANDOFF_HOSTER_GONE_MS, HANDOFF_ASKS_PER_MIN: HANDOFF_ASKS_PER_MIN, HANDOFF_FAIL_KEEP_MS: HANDOFF_FAIL_KEEP_MS, handoffReadyAt: handoffReadyAt, handoffNoneReady: handoffNoneReady, HANDOFF_LAST_MS: HANDOFF_LAST_MS, handoffStartByMs: handoffStartByMs, handoffUntilHosted: handoffUntilHosted, handoffPickAny: handoffPickAny, HANDOFF_ALONE_MS: HANDOFF_ALONE_MS, handoffPendingKeep: handoffPendingKeep, handoffPendingOf: handoffPendingOf, handoffPendingDone: handoffPendingDone, handoffMovedLine: handoffMovedLine, handoffWayBack: handoffWayBack, handoffSessionSecret: handoffSessionSecret, handoffSessionPkcs8: handoffSessionPkcs8, HANDOFF_SESSION_TAG: HANDOFF_SESSION_TAG, handoffReturnedVia: handoffReturnedVia, handoffRecordToResume: handoffRecordToResume, handoffRecordsToResume: handoffRecordsToResume, handoffRanksOf: handoffRanksOf, handoffFailover: handoffFailover, handoffHosterFetch: handoffHosterFetch, checkHostingReady: checkHostingReady,
          handoffEntersInGame: handoffEntersInGame,
-         hostedKinds: hostedKinds, tileSteps: tileSteps, tileWords: tileWords, notTakenWords: notTakenWords, tileTapFree: tileTapFree, hostedPick: hostedPick, hostedEntriesOpen: hostedEntriesOpen, hostedEntryLead: hostedEntryLead, hostedLeaveAtMs: hostedLeaveAtMs, hostedEntryTooLate: hostedEntryTooLate, hostedStay: hostedStay, HOSTED_STAY_WORDS: HOSTED_STAY_WORDS, HOSTED_MOST_LEAD_MS: HOSTED_MOST_LEAD_MS, HOSTED_SLOW_WORDS: HOSTED_SLOW_WORDS, HOSTED_ARRIVING_WORDS: HOSTED_ARRIVING_WORDS, HOSTED_LATE_WORDS: HOSTED_LATE_WORDS, HOSTED_MOVED_WORDS: HOSTED_MOVED_WORDS, HOSTED_GONE_WORDS: HOSTED_GONE_WORDS, meetLeftMs: meetLeftMs, rowSits: rowSits, readTableSits: readTableSits, tableCountsGap: tableCountsGap, nextTables: nextTables, TABLE_COUNTS_KEEP_MS: TABLE_COUNTS_KEEP_MS, TABLE_LEFT_MS: TABLE_LEFT_MS, nextWindowWords: nextWindowWords, loadGame: loadGame, loadRound: loadRound, loadScreen: loadScreen, takesAstc: takesAstc, loadsFirst: loadsFirst, loadWords: loadWords, versionTakesStake: versionTakesStake, hostedNoDay: hostedNoDay, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
+         hostedKinds: hostedKinds, tileSteps: tileSteps, tileWords: tileWords, notTakenWords: notTakenWords, tileTapFree: tileTapFree, hostedPick: hostedPick, hostedEntriesOpen: hostedEntriesOpen, hostedEntryLead: hostedEntryLead, hostedLeaveAtMs: hostedLeaveAtMs, hostedEntryTooLate: hostedEntryTooLate, tooLateBeforeLock: tooLateBeforeLock, lateJoinEntryTooLate: lateJoinEntryTooLate, hostedStay: hostedStay, HOSTED_STAY_WORDS: HOSTED_STAY_WORDS, HOSTED_MOST_LEAD_MS: HOSTED_MOST_LEAD_MS, HOSTED_SLOW_WORDS: HOSTED_SLOW_WORDS, HOSTED_ARRIVING_WORDS: HOSTED_ARRIVING_WORDS, HOSTED_LATE_WORDS: HOSTED_LATE_WORDS, HOSTED_MOVED_WORDS: HOSTED_MOVED_WORDS, HOSTED_GONE_WORDS: HOSTED_GONE_WORDS, meetLeftMs: meetLeftMs, rowSits: rowSits, readTableSits: readTableSits, tableCountsGap: tableCountsGap, nextTables: nextTables, TABLE_COUNTS_KEEP_MS: TABLE_COUNTS_KEEP_MS, TABLE_LEFT_MS: TABLE_LEFT_MS, nextWindowWords: nextWindowWords, loadGame: loadGame, loadRound: loadRound, loadScreen: loadScreen, takesAstc: takesAstc, loadsFirst: loadsFirst, loadWords: loadWords, versionTakesStake: versionTakesStake, hostedNoDay: hostedNoDay, hostedAutoJoin: hostedAutoJoin, hostedPlayLabel: hostedPlayLabel, confirmStakeStarted: confirmStakeStarted, dayRunOf: dayRunOf, hostedResult: hostedResult,
          chainFileAhead: chainFileAhead, gameScripts: gameScripts, tileReadGap: tileReadGap, sharesWithFrames: sharesWithFrames, roundSeatsOf: roundSeatsOf, dayBoardStale: dayBoardStale, DAY_BOARD_KEPT_MS: DAY_BOARD_KEPT_MS, dayBoardsAhead: dayBoardsAhead,
          FRAME_BACK: FRAME_BACK, FRAME_FROM: FRAME_FROM, frameSpeaks: frameSpeaks, frameBackOf: frameBackOf, FRAME_NEXT: FRAME_NEXT, confirmWorkingWords: confirmWorkingWords, FRAME_SIZE: FRAME_SIZE, frameSizeOf: frameSizeOf, FRAME_UP: FRAME_UP, frameSaysUp: frameSaysUp, frameUpOf: frameUpOf, seatAnswers: seatAnswers, frameWatch: frameWatch,
          dayEntryOf: dayEntryOf, dayGameOf: dayGameOf, DAY_JOIN_LEAD_MS: DAY_JOIN_LEAD_MS, readDayBoards: readDayBoards, DAY_BOARD_WAIT_MS: DAY_BOARD_WAIT_MS, freshJoinTick: freshJoinTick, dayClockRefusal: dayClockRefusal,
@@ -43487,11 +45481,11 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          replayLinkFor: replayLinkFor, httpsOfEndpoint: httpsOfEndpoint,
          askForWinnings: askForWinnings, resendWinnings: resendWinnings, winningsAddressOf: winningsAddressOf,
          winningsQualify: winningsQualify,
-         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, orderPlacedSeats: orderPlacedSeats, checkAttestation: checkAttestation,
+         marketForRound: marketForRound, pickSheet: pickSheet, submitPick: submitPick, ENTRY_WAIT_MS: ENTRY_WAIT_MS, orderPlacedSeats: orderPlacedSeats, checkAttestation: checkAttestation,
          marketLines: marketLines, bookClaimOf: bookClaimOf, quietOrders: quietOrders, webCryptoEd25519: webCryptoEd25519, pickRecord: pickRecord,
          checkMarketOutcome: checkMarketOutcome, scalarValueLine: scalarValueLine, fetchSeriesTemplate: fetchSeriesTemplate, seriesRoundCheck: seriesRoundCheck, roundOfPick: roundOfPick,
          roundTakesStake: roundTakesStake, olderTakesStake: olderTakesStake, censusToVerify: censusToVerify, seatedCensusFor: seatedCensusFor,
-         handoffPendingAll: handoffPendingAll, keptMoveSession: keptMoveSession, keptMoveFind: keptMoveFind, keptMoveReveal: keptMoveReveal, keptMoveOpen: keptMoveOpen, keptMoveOver: keptMoveOver, keptStakeWatch: keptStakeWatch, keptLockHand: keptLockHand, lockRefusedByFederation: lockRefusedByFederation, keptStakeMaybe: keptStakeMaybe, keptStakeEntry: keptStakeEntry, keptStakeSettled: keptStakeSettled,
+         handoffPendingAll: handoffPendingAll, keptMoveSession: keptMoveSession, askRunBegun: askRunBegun, keptMoveFind: keptMoveFind, keptMoveReveal: keptMoveReveal, keptMoveOpen: keptMoveOpen, keptMoveOver: keptMoveOver, keptStakeWatch: keptStakeWatch, keptLockHand: keptLockHand, lockRefusedByFederation: lockRefusedByFederation, keptStakeMaybe: keptStakeMaybe, keptStakeEntry: keptStakeEntry, keptStakeSettled: keptStakeSettled,
          hiddenMove: hiddenMove, moveCommitment: moveCommitment, revealMove: revealMove, revealsOfRound: revealsOfRound, lockSetOfSeats: lockSetOfSeats, revealWhenCertified: revealWhenCertified, revealSignerOfPkcs8: revealSignerOfPkcs8,
          seasonView: seasonView, fetchSeason: fetchSeason, fetchSeasonSnapshot, seasonAskingHeader, seasonPath: seasonPath, seasonSats: seasonSats, seasonScore: seasonScore,
          SEASON_DAYS_CHOICES: SEASON_DAYS_CHOICES, SEASON_POLL_MS: SEASON_POLL_MS,
@@ -43503,7 +45497,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,
          entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, payoutWhenWords: payoutWhenWords, savedLockExpiration: savedLockExpiration,
          localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,
-         useRestorePoints: useRestorePoints, restorePoints: restorePoints, pocketMode: pocketMode, pocketLobby: pocketLobby, pocketOrderTooHigh: pocketOrderTooHigh, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries,
+         useRestorePoints: useRestorePoints, restorePoints: restorePoints, pocketMode: pocketMode, nameLeftLocks: nameLeftLocks, pocketLobby: pocketLobby, pocketOrderTooHigh: pocketOrderTooHigh, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries,
          framedRoundOf: framedRoundOf, noteFramedRound: noteFramedRound, framedSawFinal: framedSawFinal, framedRefused: framedRefused, pocketOrder: pocketOrder, pocketPaidBefore: pocketPaidBefore, pocketNext: pocketNext, collectFramedRound: collectFramedRound, framedHold: framedHold, backByItselfLine: backByItselfLine, earlierLine: earlierLine, EARLIER_HELP: EARLIER_HELP,
          locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,
          toHex: toHex, fromHex: fromHex };

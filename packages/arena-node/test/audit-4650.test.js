@@ -82,3 +82,56 @@ test('kanban #4650: more liars than the honest holders can spare still fails clo
   const got = await gatherCensusSignature({ request: {}, digest, publicKey, threshold: 4, urls: hs.map((h) => h.url), fetchFn });
   assert.equal(got.ok, false);
 });
+
+// kanban #6184, #6386: A COMMIT THAT IS NOT WHAT THE HOLDER ASKED WOULD SEND DOES NOT COUNT, and no honest holder is dropped for it
+const SEVEN = [1, 2, 3, 4, 5, 6, 7];
+const G = toHex(secp256k1.Point.BASE.multiply(5n).toBytes(true));
+/** Seven seats of one share each, seat `bad` answering the first round with `lie(its commit)`; `known` whether the filer is told each holder's key and share numbers. */
+async function lied(bad, lie, { known = true, tries = 3 } = {}) {
+  const hs = SEVEN.map((n) => holder(n, [n]));
+  const nodes = SEVEN.map((n) => toHex(schnorr.getPublicKey(secret(10 + n))));
+  const base = wire(hs, `http://h${bad}`);
+  const fetchFn = async (url, init) => {
+    const r = await base(url, init);
+    if (!url.startsWith(`http://h${bad}/`) || !url.endsWith('/commit')) return r;
+    const answer = await r.json();
+    return { json: async () => ({ ...answer, ...lie(answer, nodes) }) };
+  };
+  const generation = known ? { epoch: 1, holders: hs.map((h, i) => ({ key: nodes[i], url: h.url, ids: [i + 1] })), total: hs.length } : null;
+  const passes = [];
+  for (let i = 0; i < tries; i += 1) passes.push(await gatherCensusSignature({ request: {}, digest, publicKey, threshold: 4, urls: hs.map((h) => h.url), generation, fetchFn }));
+  return { passes, nodes, liar: `http://h${bad}`, open: hs.map((h) => h.signer.sessions()) };
+}
+function honestSign({ passes, liar, open }, why) {
+  for (const p of passes) {
+    assert.equal(p.ok, true, p.why);
+    assert.ok(schnorr.verify(p.signature, digest, publicKey));
+    assert.deepEqual(p.refused.map((r) => r.who), [liar], 'the liar alone is refused');
+    assert.match(p.refused[0].why, why);
+  }
+  assert.deepEqual(open, [0, 0, 0, 0, 0, 0, 0], 'no session is left open, the liar\'s handed back too (kanban #1187)');
+}
+
+for (const [what, lie, why] of [
+  ['a share the key does not have', (c) => ({ xs: [...c.xs, 99] }), /names 2 shares, that holder has 1/],
+  ['a very long list of shares (#6386)', () => ({ xs: Array.from({ length: 100000 }, (_, i) => i + 1) }), /names 100000 shares, that holder has 1/],
+  ['another holder\'s share number', () => ({ xs: [2] }), /shares that holder does not have/],
+  ['another holder\'s node key', (c, nodes) => ({ node: nodes[1] }), /another node than the holder asked/],
+  ['a commitment that is no curve point', () => ({ hiding: `02${'ff'.repeat(32)}` }), /no commitment that is a curve point/],
+]) {
+  test(`kanban #6184: a holder that names ${what} is refused alone and the six others sign`, async () => {
+    honestSign(await lied(1, lie), why);
+  });
+}
+
+for (const [what, commit, why] of [
+  ['no commitment (1 byte)', { hiding: '00' }, /curve point/],
+  ['33 zero bytes', { binding: '00'.repeat(33) }, /curve point/],
+  ['33 bytes that are no curve point', { hiding: `02${'ff'.repeat(32)}` }, /curve point/],
+  ['a node that is no key', { node: 'zz' }, /no node key/],
+  ['a share that is no number', { xs: ['1'] }, /no share number/],
+]) {
+  test(`kanban #6184: a filer that knows no share numbers refuses a commit with ${what}`, async () => {
+    honestSign(await lied(1, () => commit, { known: false, tries: 1 }), why);
+  });
+}

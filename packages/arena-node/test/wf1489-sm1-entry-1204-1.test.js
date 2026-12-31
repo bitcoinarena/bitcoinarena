@@ -19,6 +19,7 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { lockFieldsToJson } from '../src/stake-lock-signer-node.js';
 import { MARKET } from './plugins/market/index.js';
+import { post, enter, handBack } from './refused-lock-fixture.js';
 
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
 const STAKE = 1_000_000n;
@@ -29,9 +30,10 @@ const player = (n) => ({ ...LOSER, name: `p${n}`, key: b32(0x40 + n), worldSecre
 
 
 
-async function run({ postRefused }) {
+async function run({ postRefused, noteFirst = false }) {
+  let refusing = null;
   const w = await lockRound({ n: 3, stakeMsat: STAKE, round: ROUND, endMs: testNow() + 900000,
-    serveOpts: { plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
+    serveOpts: { refusedFor: () => refusing, plugins: [NEXTBLOCK, MARKET.registration], donationSets: [TEST_DONATION_SET_KEYS_REGTEST] } });
   skipTo(Number(w.c.committeeTimeMs) + 100);
   try {
     const [s0, s1, s2] = w.nodes;
@@ -39,7 +41,11 @@ async function run({ postRefused }) {
     await lockAndPlay(w, player(1), { noMarks: true, pick: 1 });
     const peers = [s0.verifier.peers, s1.verifier.peers];
     s0.verifier.peers = ['http://127.0.0.1:1']; s1.verifier.peers = ['http://127.0.0.1:1'];   // the hand-on reaches nobody (seat 2 down a moment)
-    const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [0, 1] });
+    const late = await lockAndPlay(w, player(2), { noMarks: true, pick: 0, only: [0, 1], ...(noteFirst ? { unreached: [2] } : {}) });
+    if (noteFirst) {   // the stake lock is kept at seat 2 as a refused one before the pick reaches it (kanban #7819)
+      assert.equal((await post(s2, '/handout', late.handoutBytes))[0], 201); refusing = 'test: refused'; const kept = await handBack(s2, w, late.outpoint, late.fields); refusing = null; assert.equal(kept[0], 201, kept[1]);
+      const got = await enter(s2, late.entry, late.session); assert.equal(got[0], 201, got[1]);
+    }
     await wait(2000);
     assert.ok(s0.round.stakeSeen(late.eid) && s1.round.stakeSeen(late.eid), 'precondition: seats 0 and 1 verified the pick\'s locks before the close');
     assert.equal(!!s2.round.stakeSeen(late.eid), false, 'precondition: the hand-on was cut');
@@ -70,4 +76,8 @@ test('#1489 sm1-entry-1204-1 a pool pick\'s lock two seats verified before the c
   const f = await run({ postRefused: true });
   assert.notEqual(f.refusedLock[0], 201, `seat 2 kept a lock two peers verified before the close as a refused-round lock: ${JSON.stringify(f)}`);
   assert.deepEqual(f.seen, [true, true, true], `the seats hold different stakes for the pick: ${JSON.stringify(f)}`);
+});
+test('#7819: at seat 2 the stake lock was kept as refused before the pick came: the note keeps nothing out, and seat 2 takes the locks from its two peers at its close', { timeout: 150000 }, async () => {
+  const f = await run({ postRefused: false, noteFirst: true });
+  assert.equal(f.keptAsRefusedAt2, true); assert.deepEqual(f.seen, [true, true, true], JSON.stringify(f));
 });

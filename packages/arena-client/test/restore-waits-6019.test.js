@@ -143,7 +143,7 @@ test('#6019 an order answered "no" at the close is dropped, not placed when the 
       URLSearchParams, Date: Clock, Promise, setTimeout, clearTimeout, setInterval, clearInterval, Object, JSON, String, Number, Array, Math, ARENACLIENT: { confirmOrderMost: () => 51 }, openMoney: async () => ({ ok: true }) };
     w.window = w;
     const rows = [{ id: R, joinable: true, stakeSats: 100, entryCloseMs: Real.now() + 200000 }];
-    w.showTheLobbyIfOneWasNamed = async () => { w.ARENA_LOBBY_ROWS = rows; w.ARENA_LOBBY_ACT = { join: (id) => { w.ARENA_JOIN = { state: 'joining', why: '', stage: 'opening your wallet', round: id, locking }; w.ARENA_JOIN_ANSWER = { ok: true }; return true; } }; return true; };
+    w.showTheLobbyIfOneWasNamed = async () => { w.ARENA_LOBBY_ROWS = rows; w.ARENA_LOBBY_ACT = { join: (id, { press }) => { w.ARENA_JOIN = press.join = { state: 'joining', why: '', stage: 'opening your wallet', round: id, locking }; w.ARENA_JOIN_ANSWER = { ok: true }; return true; } }; return true; };
     vm.createContext(w); vm.runInContext(PAGE.slice(a, b), w);
     const p = w.ARENA_CONFIRM_ACTS.order({ kind: 'order', round: R, side: 1, price: 50, size: 2, expiry: 0, costSats: 100 }, { game: G, index: 0 });
     await wait(400);

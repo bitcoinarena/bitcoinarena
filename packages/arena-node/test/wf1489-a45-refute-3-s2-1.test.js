@@ -67,7 +67,7 @@ function seven({ misbehave = () => undefined, seed = 0x74, boundMs = BOUND_MS, w
         return r;
       } });
     const bytes = { ok: true, message: MSG, claimPk: DEAL.groupPublicKey, needed: 5, nodes: [1, 2, 3, 4, 5, 6, 7].map((i) => `node${i}`), signerNode: { id: DEAL.shares[k].id, share: DEAL.shares[k].share } };
-    f.message = async () => bytes;
+    f.message = async () => ({ ...bytes, stakes: () => null });
     seats.push(f);
   }
   return { seats, refusals, wire };

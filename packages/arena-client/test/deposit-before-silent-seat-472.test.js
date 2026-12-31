@@ -19,7 +19,7 @@ test('a wallet short of the stake is asked for its deposit while a seat still ow
     fetchDonationSet: () => { asked(); return new Promise(() => {}); } };
   const named = { round: { federationId: new Uint8Array(32), stakeMsat: 100000n }, roundIdHex: 'ab'.repeat(32), nodes: [], federation: '' };
   const join = new Function('window', 'ARENACLIENT', 'named', 'location', 'console', `return (async () => {
-    const pays = true, seed = 'cd', player = { pubkey: new Uint8Array(32) }, vault = () => null, ROUND_PREP = new Map(), joinStep = (name, f) => f(), pageEd25519Verify = null, showDepositOffer = () => {};
+    const pays = true, seed = 'cd', player = { pubkey: new Uint8Array(32) }, kept0 = null, back = null, vault = () => null, ROUND_PREP = new Map(), joinStep = (name, f) => f(), pageEd25519Verify = null, showDepositOffer = () => {}, mustBeKnown = async () => {};   // kanban #8013: a confirmed round
     ${JOIN} })();`);
   join(window, client, named, { search: '' }, { log() {}, error() {} });
   await waiting;

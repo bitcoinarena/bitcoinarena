@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { buildSlashStart, checkSlashStart, slashStartDigest } from '../src/slash-start.js';
+import { SLASH_START_FEE_MAX, buildSlashStart, checkSlashStart, slashStartDigest } from '../src/slash-start.js';
 import { signSlashPresig, slashPresigDigest } from '../src/slash-presig.js';
 import { taggedHash, fromHex } from '../src/hash.js';
 
@@ -39,4 +39,26 @@ test('refused by name: another input, another output, another proof, a bent pres
   const bent = presig.slice(); bent[1] ^= 1;
   assert.match(check(b, { presig: bent }).why, /does not verify/);
   assert.match(check(built({ proofId: new Uint8Array(32).fill(9) })).why, /does not name that proof/);
+});
+
+test('kanban #7215: a start that pays its filer back, or pays its miner without a bound, is not signed', () => {
+  const back = (value, given) => { const b = built({ fee: { ...fee, value } }); b.tx.outputs.push({ value: given, script: fee.script }); return b; };
+  assert.match(check(back(90000n, 89300n)).why, /no change/);
+  const third = built(); third.tx.inputs.push({ txid: new Uint8Array(32).fill(5), vout: 0, sequence: third.tx.inputs[1].sequence }); third.prevouts.push({ value: 700n, script: fee.script });
+  assert.match(check(third).why, /no change/);
+  const burnt = built(); burnt.tx.outputs[1].value = 100n;
+  assert.match(check(burnt).why, /no change/);
+  assert.ok(check(built({ fee: { ...fee, value: SLASH_START_FEE_MAX } })).ok);
+  assert.match(check(built({ fee: { ...fee, value: SLASH_START_FEE_MAX + 1n } })).why, /over the 10000 sat/);
+});
+
+test('kanban #7215: a fee coin whose repayment no Bitcoin node relays is not signed', () => {
+  const coin = (value, script = fee.script) => check(built({ fee: { ...fee, value, script } }));
+  assert.ok(coin(700n).ok, coin(700n).why);
+  assert.ok(coin(330n).ok, coin(330n).why);
+  assert.match(coin(1n).why ?? 'signed', /P2TR coin of at least 330 sat/);
+  assert.match(coin(329n).why ?? 'signed', /P2TR coin of at least 330 sat/);
+  assert.match(coin(700n, fromHex('51')).why ?? 'signed', /P2TR coin of at least 330 sat/);
+  assert.match(coin(700n, fromHex(`0020${'44'.repeat(32)}`)).why ?? 'signed', /P2TR coin of at least 330 sat/);
+  assert.match(coin(700n, fromHex(`5120${'44'.repeat(33)}`)).why ?? 'signed', /P2TR coin of at least 330 sat/);
 });

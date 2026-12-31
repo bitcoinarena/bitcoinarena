@@ -11,6 +11,8 @@ import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import * as PL from '../src/page-lock.js';
+import { stakesOf, stakeWords } from '../src/stakes.js';
+import { inTabs, shown } from './page-join-fixture.mjs';
 import { stakeFor, playerFor } from '../src/join.js';
 import { pageCurve } from '../src/page-curve.js';
 import { TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
@@ -190,6 +192,50 @@ test('#1162 a tab closed between the submission and the save leaves the lock kep
   assert.equal(toHex(PL.savedLock(s3, who).lock.outpoint.txid), toHex(m3.outpoint.txid));
 });
 
+/** The intent of a tab that died after its lock client answered, `agoMs` ago: { iKey, tx, intent, disk(more) a browser with it }. */
+async function leftBehind({ agoMs = 660000, ...ask } = {}) {
+  const storage = browser(), a = lockClient(), iKey = `arena.lock.intent.${toHex(rid)}.${toHex(player).slice(0, 16)}`, put = storage.setItem; let last = null;
+  storage.setItem = (k, v) => { put(k, v); if (k === iKey && JSON.parse(v).txid) last = JSON.parse(v); };
+  await (await PL.lockStake({ round, roundId: rid, invite: INVITE, seed, stake: await dealt(), claimKey, playerPubkey: player, LockClient: a.LockClient, storage, keep: true, federationId: round.federationId, ...ask })).accepted;
+  const intent = { ...last, atMs: Date.now() - agoMs, pressedMs: Date.now() - agoMs };
+  return { iKey, tx: intent.txid, intent, disk: (more = {}) => { const s = browser(); s.setItem(iKey, JSON.stringify({ ...intent, ...more })); return s; } };
+}
+const takeUp = (s, client) => PL.takeUpStake(s, { round, ...who, seed, client }), NO_WORD = { lockAccepted: async () => { throw new Error('no such operation'); } };
+const says = (stored, more = {}) => ({ lockStatus: async () => JSON.stringify({ block_count: 1001, stored: stored ? { contract_id: 's1', blocks_left: 143 } : null }), ...NO_WORD, ...more });
+
+test('#7814 a stake a closed tab left that the federation holds is gone on with: its own press, wallet, order number and times stay with it, and another entry of the round waits for no answer', () => inTabs(async () => {
+  const press = { way: 'pick', choice: 'a' }, owner = { wallet: '01'.repeat(8), order: 2, framed: false }, left = await leftBehind({ press, owner, closeMs: 77 }), s = left.disk(); let named = false;
+  assert.equal(await takeUp(s, says(true, { lockStatus: async () => { await PL.onLockRecord(who, () => { named = true; }); return JSON.stringify({ stored: {} }); } })), 'held');
+  assert.ok(named, 'a step on the round\'s records while the federation is asked');
+  const { state, record } = PL.lockRecordOf(s, who); assert.deepEqual([state, record.outpoint.txid, record.press, record.owner, record.pressedMs, record.closeMs], ['accepted', left.tx, press, owner, left.intent.pressedMs, 77]);
+  assert.equal(s.getItem(left.iKey), null); assert.equal(await takeUp(s, {}), 'none');
+}));
+
+test('#7814 what a closed tab left is never paid a second time with that key, however long ago: only the guardians\' own refusal lets a new lock be made', async () => {
+  const stake = await dealt();
+  for (const agoMs of [180000, 660000, 86400000]) {
+    const left = await leftBehind({ agoMs, press: { way: 'pick', choice: 'a' } }), pays = async (s, answer) => { const c = lockClient(); Object.assign(c.LockClient.prototype, answer); const e = await pageLocks(s, c.LockClient, stake).then((m) => m.accepted).then(() => null, (x) => x.message); return [c.log.filter((l) => l.lockSubmit).length, e]; };
+    // held, or no answer: nothing is paid, and the intent still names its transaction
+    for (const [answer, why] of [[says(true), /already went out/], [says(false), /still being checked/], [{ lockStatus: async () => { throw new Error('offline'); }, ...NO_WORD }, /still being checked/]]) {
+      const s = left.disk(), [n, e] = await pays(s, answer); assert.equal(n, 0); assert.match(e, why); assert.ok([...s.m].some(([, v]) => v.includes(left.tx))); }
+    // no transaction known and nobody can say: asked again and again, it is never paid
+    const cut = left.disk({ txid: null, submitted: null, outputs: [], operation: '' });
+    for (let i = 0; i < 2; i++) { const [n, e] = await pays(cut, says(false)); assert.equal(n, 0); assert.match(e, /cannot tell whether your stake went out/); }
+    assert.ok(JSON.parse(cut.getItem(left.iKey)).closed);
+    // the guardians refused it for good: it holds nothing, its press is gone, and the next lock is made
+    const s = left.disk(), refuses = says(false, { lockAccepted: async () => { throw new Error('the guardians did not accept the lock transaction: spent inputs'); } });
+    assert.equal(await takeUp(s, refuses), 'refused'); assert.deepEqual(PL.keptLocks(s, toHex(rid)), []); assert.equal(JSON.parse(s.getItem(left.iKey)).press, undefined);
+    assert.deepEqual(await pays(s, {}), [1, null]);
+  }
+});
+
+test('#7814 an answer on a closed tab\'s stake is never written over what another tab did meanwhile', () => inTabs(async () => {
+  const left = await leftBehind();
+  const s = left.disk(), newer = JSON.stringify({ ...left.intent, submitTag: 'newer', txid: null });
+  await assert.rejects(takeUp(s, says(true, { lockStatus: async () => { s.setItem(left.iKey, newer); return JSON.stringify({ stored: {} }); } })), /still being checked/); assert.equal(s.getItem(left.iKey), newer);
+  const two = left.disk(), both = await Promise.all([takeUp(two, says(true)), takeUp(two, says(true))]); assert.ok(both.includes('held') && !both.includes('refused'), String(both)); assert.equal(PL.lockRecordOf(two, who).state, 'accepted');
+}));
+
 test('#1162 a lock the guardians refused is not reused on the reload: read in the federation, refused, and the next PLAY locks anew (old: reused on every reload, the round unjoinable)', async () => {
   const stake = await dealt();
   const storage = browser();
@@ -262,35 +308,30 @@ test('#1162 the transition function: terminal states never change, a step not in
     assert.throws(() => PL.lockRecordStep(from, to), /a stake lock goes/);
 });
 
-// KANBAN #1254 (audit 3 #1210 FIXES-13): the entry is named before it is posted; a post no seat took left the lock "staked" for good in a new tab
-test('#1254 a lock named in an entry no seat took is let go of when every seat answered without it; a seat naming it, or one silent seat, keeps it', async () => {
-  const stake = await dealt();
-  const storage = browser();
-  const made = await pageLocks(storage, lockClient().LockClient, stake);
-  await made.accepted;
-  const entryA = b32(0xa1);
-  PL.bindLockEntry(storage, { ...who, entryId: entryA });
-  const answered = (list, asked = 2, n = 2) => Object.assign(list, { asked, answered: n, said: [] });
-  const outpoint = PL.savedLock(storage, who).lock.outpoint;
-  // a seat names the lock under entry A: it is that entry's, kept
-  const named = PL.releaseUntakenEntry(storage, { ...who, locks: answered([{ entryId: toHex(entryA), outpoint, fields: {} }]) });
-  // one seat did not answer: nothing can be ruled out, kept
-  const silent = PL.releaseUntakenEntry(storage, { ...who, locks: answered([], 2, 1) });
-  const before = PL.keptLockUse(PL.savedLock(storage, who), { entry: null, beforeStart: true, beforeClose: true }).use;
-  // every seat answered no lock, but a seat holds the entry itself (kanban #1839): kept - "no lock listed" is not "no entry took it"
-  const none = { entryId: toHex(entryA), asked: 2, answered: 2, heldBy: [] };
-  const entryHeld = PL.releaseUntakenEntry(storage, { ...who, locks: answered([]), entries: { ...none, heldBy: ['http://seat-1'] } });
-  const noEntryAnswer = PL.releaseUntakenEntry(storage, { ...who, locks: answered([]) });
-  assert.equal(entryHeld, false); assert.equal(noEntryAnswer, false);
-  // every seat answered, none holds the lock or the entry: let go of, and the new tab uses the lock
-  const released = PL.releaseUntakenEntry(storage, { ...who, locks: answered([]), entries: none });
-  const after = PL.keptLockUse(PL.savedLock(storage, who), { entry: null, beforeStart: true, beforeClose: true }).use;
-  console.log('  FACTS #1254:', JSON.stringify({ namedBySeat: named, oneSilent: silent, useBefore: before, released, useAfter: after }));
-  assert.equal(named, false); assert.equal(silent, false); assert.equal(before, 'staked');
-  assert.equal(released, true); assert.equal(after, 'reuse');
-  // a committed lock is never let go of
-  PL.bindLockEntry(storage, { ...who, entryId: entryA }); PL.markLockCommitted(storage, { ...who, entryId: entryA });
-  assert.equal(PL.releaseUntakenEntry(storage, { ...who, locks: answered([]), entries: { entryId: toHex(entryA), asked: 2, answered: 2, heldBy: [] } }), false);
+// KANBAN #1254 (audit 3 #1210 FIXES-13), by the rule of #7814: a stake the page before the swap locked and named in an entry no seat took. It kept no press, so nobody can send that entry again
+test('#1254 a lock an older page named in an entry no seat took is not used again in that round: no other entry takes it, no other stake is made beside it, and the player reads that it comes back at its lock\'s end', async () => {
+  const storage = browser(), made = await pageLocks(storage, lockClient().LockClient, await dealt()); await made.accepted;
+  PL.bindLockEntry(storage, { ...who, entryId: b32(0xa1) });
+  assert.equal(PL.keptLockUse(PL.savedLock(storage, who), { entry: null, beforeStart: true, beforeClose: true }).use, 'staked');
+  const of = (x) => stakesOf(storage, toHex(rid), { tab16: toHex(seed).slice(0, 16), oneEntry: true, ...x }), [mine, ...more] = of(), { expiration } = mine.record.fields;
+  assert.deepEqual([more.length, mine.row, mine.may, mine.blocks, mine.collect], [0, 8, 'wait', true, true]);
+  for (const closeMs of [0, Date.now() - 1000]) assert.equal(shown({ ARENA_STAKE_WORDS: (_, words) => words }, stakeWords(of({ closeMs }), 'Nothing was locked.', { height: Number(expiration) - 144 })),
+    'Your stake is locked already. No other stake was made now. If the round does not take it, it comes back to your wallet while Arena is open in this browser, at the latest once its lock has expired, in about a day.');
+  const next = lockClient(); await assert.rejects(pageLocks(storage, next.LockClient, await dealt())); assert.deepEqual(next.log.filter((l) => l.lockSubmit), [], 'no second lock');
+});
+
+test('#7814 the guardians\' answer is written on the lock it was asked for, and never over what another tab noted meanwhile', async () => {
+  const id = b32(0x5e), tx = 'ee'.repeat(32), read = (s) => PL.lockRecordOf(s, who);
+  const newer = (s) => { const { key, record } = read(s); s.setItem(key, JSON.stringify({ ...record, outpoint: { txid: tx, outIdx: '0' } })); };
+  for (const [name, meanwhile, state] of [['a commit', (s) => PL.markLockCommitted(s, { ...who, entryId: id }), 'committed'], ['a newer lock', newer, 'submitted']]) for (const stored of [true, false]) {
+    const storage = browser(), { LockClient } = lockClient(), made = await pageLocks(storage, LockClient, await dealt()); await made.accepted; await new Promise((r) => setTimeout(r, 20));
+    const { key, record } = read(storage); assert.equal(record.state, 'accepted'); storage.setItem(key, JSON.stringify({ ...record, state: 'submitted' }));
+    let first = true; const client = { lockStatus: async () => { if (first) { first = false; meanwhile(storage); } return JSON.stringify({ stored: stored ? {} : null }); } };
+    await PL.reconcileKeptLock(storage, { ...who, client, waitMs: 0 }).catch((e) => assert.match(`${stored} ${e.message}`, /^false .*still being checked/)); assert.equal(read(storage).state, state, `${name}, ${stored ? 'stored' : 'not stored'}`);
+  }
+  // the lock client's own word, that comes after another tab's commit
+  const storage = browser(), { LockClient } = lockClient(), made = await pageLocks(storage, LockClient, await dealt()); PL.markLockCommitted(storage, { ...who, entryId: id });
+  await made.accepted; await new Promise((r) => setTimeout(r, 20)); assert.equal(read(storage).state, 'committed');
 });
 
 test('#7545 a lock kept from an order of 100 sat is not put under an order of 500 sat, and is taken for one of 100', async () => {
@@ -298,11 +339,11 @@ test('#7545 a lock kept from an order of 100 sat is not put under an order of 50
   const cut = (a, b) => { const i = html.indexOf(a), j = html.indexOf(b, i); assert.ok(i > 0 && j > i, a); return html.slice(i, j); };
   // the page's own two pieces: what it asks of a kept lock, and what it does before anything is dealt or locked
   const asks = cut('      const keptUseOf = (kept) =>', '      // handout run while the player pays');
-  const stops = cut('        { const other = keptUseOf(keptEarly);', '        // kanban #6656: only where every seat');
+  const stops = cut('        const { no } = keptUseOf(keptEarly);', '        if (keptUseOf(keptEarly).use === \'new\') funding');
   const press = (storage, orderMsat) => {
     const window = {}, named = { roundIdHex: toHex(rid), round: { ...round, startTimeMs: BigInt(Date.now() + 60000), ...(orderMsat ? { orderStakeMsat: orderMsat } : {}) } };
-    const went = new Function('window', 'ARENACLIENT', 'named', 'keptSentEntry', 'closeMsOf', 'keptEarly', 'console', `${asks}\n${stops}\nreturn keptUseOf(keptEarly).use;`)(
-      window, PL, named, () => null, () => Date.now() + 1e6, PL.savedLock(storage, who), { error: () => {} });
+    const went = new Function('window', 'ARENACLIENT', 'named', 'keptSentEntry', 'closeMsOf', 'keptEarly', 'refuseKept', 'const back = null, kept0 = null, blocked = () => false;\n' + `${asks}\n${stops}\nreturn keptUseOf(keptEarly).use;`)(
+      window, PL, named, () => null, () => Date.now() + 1e6, PL.savedLock(storage, who), () => { window.ARENA_JOIN_REFUSED = 'what is known of the stake'; });
     return { went: went || null, said: window.ARENA_JOIN_REFUSED || null };
   };
   const order = { ...round, orderStakeMsat: 100000n };
@@ -315,14 +356,14 @@ test('#7545 a lock kept from an order of 100 sat is not put under an order of 50
   assert.deepEqual(press(storage, 100000n), { went: 'reuse', said: null }, 'the same order goes on with its lock');
   const no = press(storage, 500000n);
   assert.equal(no.went, null, 'the join went on with a lock of 100 sat under an order of 500');
-  assert.match(no.said, /100 sat in this round was locked and not placed\. Nothing was locked for this one: tap again/);
+  assert.equal(no.said, 'what is known of the stake');
   // and tapping again is what helps: both doors of the page count the number up before the join, and the next number is another player key, with no lock kept
   assert.equal(html.split("window.sessionStorage.setItem(k, String(orderIndex + 1));").length - 1, 2);
   const next = playerFor({ ...round, id: rid }, { seed, curve: pageCurve, order: 1 }), first = playerFor({ ...round, id: rid }, { seed, curve: pageCurve, order: 0 });
   assert.notEqual(toHex(next.pubkey), toHex(first.pubkey));
   assert.equal(PL.keptLockUse(PL.savedLock(storage, { roundId: rid, playerPubkey: next.pubkey }), { orderMsat: 500000n }).use, 'new');
   assert.equal(press(storage, null).went, 'reuse', 'a round that is no order has no amount to compare');
-  // a lock kept by an older page names no stake: taken as before
+  // a lock kept by an older page names no stake: what its outputs add up to says it
   const k = [...storage.m.keys()].find((x) => x.startsWith('arena.lock.saved.')), old = JSON.parse(storage.m.get(k)); delete old.stakeMsat; storage.m.set(k, JSON.stringify(old));
-  assert.equal(press(storage, 500000n).went, 'reuse');
+  assert.equal(PL.savedLock(storage, who).stakeMsat, 100000n); assert.deepEqual([press(storage, 100000n).went, press(storage, 500000n).went], ['reuse', null]);
 });

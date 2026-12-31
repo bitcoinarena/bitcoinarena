@@ -52,11 +52,11 @@ function join({ taken = [], seatSays = () => null, peerSays = () => [] } = {}) {
 }
 const settle = () => later(5);
 test('the board read ahead is the entry\'s: nothing of the day is asked after the tap, and the round\'s seats alone are waited for', async () => {
-  const w = join({ taken: [0] }); w.ahead(); w.ahead(); await settle(); assert.equal(w.reads, 4, 'four seats, once'); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 4); assert.deepEqual(w.joined, [1]); assert.equal(JSON.stringify(w.clients[0].roundSeats.map((c) => [c.need, c.of.length])), '[[5,7],[5,7]]');
-  await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 11, 'one entry uses it, the next asks all seats');
+  const w = join({ taken: [0] }); w.ahead(); w.ahead(); await settle(); assert.equal(w.reads, 5, 'five seats, once: as many as a run needs (kanban #6092)'); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 5); assert.deepEqual(w.joined, [1]); assert.equal(JSON.stringify(w.clients[0].roundSeats.map((c) => [c.need, c.of.length])), '[[5,7],[5,7]]');
+  await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 12, 'one entry uses it, the next asks all seats');
 });
 test('no board ahead, one still on its way, or one older than half an hour: read at the entry as before', async () => {
-  const w = join(); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 7); w.ahead(); await settle(); assert.equal(w.reads, 11); w.now += 1800001; await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 18); w.ahead(); await w.ARENA_HOSTED_GO(R); assert.ok(w.reads >= 25, String(w.reads)); assert.equal(w.joined.length, 3);
+  const w = join(); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 7); w.ahead(); await settle(); assert.equal(w.reads, 12); w.now += 1800001; await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 19); w.ahead(); await w.ARENA_HOSTED_GO(R); assert.ok(w.reads >= 25, String(w.reads)); assert.equal(w.joined.length, 3);
 });
 test('another tab played since: the seats refuse, the board is read again and the next attempt is entered, once', async () => {
   const taken = [], w = join({ taken, seatSays: (e) => (e.attempt === 0 ? 'that player already holds attempt 0 of this day round' : null) }); w.ahead(); await settle(); taken.push(0); await w.ARENA_HOSTED_GO(R); assert.deepEqual(w.joined, [0, 1]);
@@ -73,7 +73,7 @@ test('ahead: one seat after the other, four of seven, a silent or levelless one 
   assert.equal(await D.dayBoardsAhead(of((i) => (i < 5 ? null : ok(i)))), null);
 });
 
-test('#7690 a silent first seat does not hold a free entry: the round\'s other seats take it, the same bytes, each asked once; a staked one waits as before', { timeout: 60000 }, async () => {
+test('#7690 a silent first seat does not hold a free entry: the round\'s other seats take it, the same bytes, each asked once; a staked one goes to all of them at once', { timeout: 60000 }, async () => {
   const { Client } = await import('../src/client.js'), { entryId, encodeEntryContract } = await import('../../arena-protocol/src/contracts.js');
   const b32 = (n) => new Uint8Array(32).fill(n), out = () => ({ txid: b32(0), outIdx: 0n });
   const ENTRY = { roundId: b32(0x41), playerPubkey: b32(0x42), sessionPubkey: b32(0x43), stakeCommitment: b32(0), stakeMsat: 0n, feeMsat: 0n, donationMsat: 0n, joinTick: 0, worldSecret: b32(0), vssSharesRef: b32(0),
@@ -104,7 +104,7 @@ test('#7690 a silent first seat does not hold a free entry: the round\'s other s
   const few = await go({ homeMs: 1500, peersOk: 4 }); assert.equal(few.r, 'in'); assert.ok(few.ms >= 1495, `four of seven are too few: the first seat is waited for (${few.ms} ms)`); once(few);
   assert.match((await go({ homeMs: 150, peersOk: 0, homeSays: 'no' })).r, /refused the entry: no/, 'a refusal nobody bears against stands');
   const beside = (o) => o.posts.filter((p) => p.n !== 1).every((p) => p.ms >= 995);
-  const paid = await go({ homeMs: 1000, lock: true }); assert.equal(paid.r, 'in'); assert.ok(beside(paid), 'a staked entry: nobody else before the home seat answered'); once(paid);
+  const paid = await go({ homeMs: 1000, lock: true }); assert.equal(paid.r, 'in'); assert.ok(paid.posts.every((p) => p.ms < 500), `a staked entry: every seat at once, ${paid.posts.map((p) => p.ms)} ms`); assert.equal(paid.base, at(1), 'the home seat stays'); once(paid);
   const unknown = await go({ homeMs: 1000, seats: false }); assert.equal(unknown.r, 'in'); assert.ok(beside(unknown), 'seats not known: as before'); once(unknown);
 });
 test('#7690 a committee drawn after the entry went out: its seats count from then on, the grace is not waited out', async () => {

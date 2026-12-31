@@ -29,8 +29,8 @@ function acts({ roundStakeSats }) {
       // the lobby lists the round with ITS stake: a paid round of `roundStakeSats`
       w.ARENA_LOBBY_ROWS = [{ id: R, joinable: true, free: false, stakeSats: roundStakeSats }];
       // the page's join stakes the round's own stake (index.html: named.round.stakeMsat), whatever the request said
-      w.ARENA_LOBBY_ACT = { join: (id) => { joined.push({ id, stakedSats: roundStakeSats, asked: w.ARENA_STAKE_ASKED && w.ARENA_STAKE_ASKED.stakeSats });
-        setTimeout(() => { w.ARENA_STAKE_DONE = { round: id, ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => { joined.push({ id, stakedSats: roundStakeSats, asked: press.asked.stakeSats });
+        setTimeout(() => { press.done = { ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
       return true;
     },
   });

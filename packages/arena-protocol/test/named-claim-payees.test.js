@@ -97,6 +97,32 @@ test('the node row above the fee locks the transaction claims is false, though e
   assert.match(r.why, /node row is paid \d+ msat and the fee locks the transaction claims hold 10000/);
 });
 
+test('#6641 a claim with a spend whose lock was not read is not judged by a cap or a key: unread, never false', () => {
+  const W = entry(1, DELIVERED, 3), L = entry(2, FAILED, 0), M = entry(3, FAILED, 0);
+  const plan = lockSettlement({ roundId: RID, entries: [W, L, M], minScore: 1, fees: NO_FEES, feeBps: 500, contract: ROUND,
+    signerNodes: { gameVerify: SEATS, settlement: SEATS }, locks: new Map([lockFor(W, 1), lockFor(L, 2), lockFor(M, 3)]), feeLocks: new Map([feeLockFor(W, 1), feeLockFor(L, 2), feeLockFor(M, 3)]) });
+  assert.equal(plan.ok, true, plan.why);
+  const entries = [contractOf(W), contractOf(L), contractOf(M)], entryKeys = entryPayeeKeys(entries);
+  const payees = { nodeKeys: seatKeys(), donationKeys, reserveKeys: new Set() };
+  const all = readOf(plan);
+  assert.equal(claimPayees({ spends: all, entryKeys, payees }).false, false, 'read in full it is honest');
+  // two fee locks funded below the first session read: the reader lists their spends without a lock and, the first input being one, without the set's key
+  const cut = new Set([1, 2].map((n) => `${toHex(b32(0x60 + n))}:0`));
+  const part = [...all.filter((s) => !cut.has(s.outpoint)), ...all.filter((s) => cut.has(s.outpoint)).map((s) => ({ ...s, lock: null, named_keys: null }))];
+  for (const spends of [part, part.map((s) => ({ ...s, agg_key: null }))]) {
+    const r = claimPayees({ spends, entryKeys, payees });
+    assert.equal(r.false, false, r.why);
+    assert.match(r.unread.join(' '), /lock .* is not read here/);
+    const read = [];
+    assert.deepEqual(unpayableClaims({ spends, roundId: toHex(RID), entries, payees, read }), []);
+    assert.equal(read.length, 1);
+    assert.match(read[0].unread.join(' '), /lock .* is not read here/);
+  }
+  // what no settlement makes is false whatever the lock holds
+  const module = part.map((s) => ({ ...s, outputs: [...s.outputs, { out_idx: 99, module: 'mint', amount_msat: 5000 }] }));
+  assert.match(claimPayees({ spends: module, entryKeys, payees }).why, /which no settlement makes/);
+});
+
 test('an output no settlement makes, and a send refunding anywhere but the signer set, are false', () => {
   const base = { kind: 'claim', txid: 'aa'.repeat(32), session: 1, named_keys: [], agg_key: AGG, lock: { round_id: toHex(RID), amount_msat: 1000, refund_pk: '02' + '01'.repeat(32), payment_image: { hash: '00' } } };
   const payees = { nodeKeys: new Set(), donationKeys: new Set(), reserveKeys: new Set() };
@@ -247,4 +273,69 @@ test('#1331 the auditors\' unpaid remainder goes to the reserves, not back to th
   assert.ok(sum(one, 'auditor') > 0n);
   assert.ok(toReserve(one) < toReserve(none), 'a paid auditor\'s share also went to the reserves');
   assert.ok(none.payouts.find((p) => p.auditRemainder).payoutPk === RK);
+});
+
+// KANBAN #6641, a list or a split this seat could not read: what is judged on it is "cannot say". One fee lock of 1000 msat under a 4/4/2 split - the seat
+// gets 400, the donation set 400, the reserves 200 - claimed alone, or with `stakeTo` a stake lock beside it, paid to that key. (Beside a stake lock paid to
+// a player the second reading's remainder room hides the reserve case, so it is read on the fee lock alone.)
+const SPLIT = { nodes: 4000, protocolDevs: 2000, gameDevs: 2000, reserves: 2000 };
+const RESERVE_PK = Uint8Array.from([0x02, ...b32(0x5a)]);
+function giftsClaim(feeRows, stakeTo = null) {
+  const claim = (kind, n, amountMsat) => ({ kind, outpoint: { txid: b32(n), outIdx: 0n }, amountMsat, pubkey: pk(1) });
+  return readOf({ claims: [...(stakeTo ? [claim('stake', 0x40, 100000n)] : []), claim('fee', 0x60, 1000n)],
+    payouts: [...(stakeTo ? [{ payoutPk: stakeTo, msat: 100000n }] : []), ...feeRows.map(([payoutPk, msat]) => ({ payoutPk, msat }))] });
+}
+const claimEntries = entryPayeeKeys([contractOf(entry(1, DELIVERED, 3))]);
+
+test('#6641 the reserve key unread, and a donation set names it: the honest 4/4/2 split is not false, it is unread', () => {
+  const spends = giftsClaim([[refundKeyOf(SEATS[0]), 400n], [NET_KEY, 400n], [RESERVE_PK, 200n]]);
+  const named = new Set([toHex(NET_KEY), toHex(RESERVE_PK)]);
+  const read = { nodeKeys: seatKeys(), donationKeys: named, reserveKeys: new Set([toHex(RESERVE_PK)]), gifts: SPLIT };
+  assert.deepEqual(claimPayees({ spends, entryKeys: claimEntries, payees: read }), { false: false, unread: [] }, 'control: with the reserve key read it is clean');
+  const r = claimPayees({ spends, entryKeys: claimEntries, payees: { ...read, reserveKeys: null } });
+  assert.equal(r.false, false, r.why);
+  assert.equal(r.unread.length, 1);
+});
+
+test('#6641 the reserve key unread: keys of both the node row and a donation set paid over what the two leave is unread, not false', () => {
+  const both = refundKeyOf(SEATS[1]);
+  const spends = giftsClaim([[refundKeyOf(SEATS[0]), 400n], [NET_KEY, 400n], [both, 700n]]);
+  const read = { nodeKeys: seatKeys(), donationKeys: new Set([toHex(NET_KEY), toHex(both)]), reserveKeys: new Set([toHex(RESERVE_PK)]), gifts: SPLIT };
+  assert.equal(claimPayees({ spends, entryKeys: claimEntries, payees: read }).false, true, 'with every list read it is false');
+  const r = claimPayees({ spends, entryKeys: claimEntries, payees: { ...read, reserveKeys: null } });
+  assert.equal(r.false, false, r.why);
+  assert.equal(r.unread.length, 1);
+});
+
+test('#6641 the split unread: what a donation set is paid cannot be judged here, the claim is unread, never silently clean', () => {
+  // a walk-away: the whole stake to the donation set, no qualifier paid
+  const spends = giftsClaim([[refundKeyOf(SEATS[0]), 400n]], NET_KEY);
+  const payees = { nodeKeys: seatKeys(), donationKeys, reserveKeys: new Set(), gameDonationKeys: null, gifts: null };
+  const r = claimPayees({ spends, entryKeys: claimEntries, payees });
+  assert.equal(r.false, false, r.why);
+  assert.equal(r.unread.length, 1);
+  // a claim that pays no donation key needs no split: nothing of it is unread
+  assert.deepEqual(claimPayees({ spends: giftsClaim([[refundKeyOf(SEATS[0]), 400n]]), entryKeys: claimEntries, payees }), { false: false, unread: [] });
+});
+
+test('#6641 a pool market\'s donation is held to its fee locks: the rest of an honest split is clean, a msat of stake beside it is false', () => {
+  const gameKey = Uint8Array.from([0x02, ...b32(0x6e)]), W = entry(1, DELIVERED, 3), L = entry(2, FAILED, 0);
+  const keys = entryPayeeKeys([contractOf(W), contractOf(L)]);
+  const payees = { nodeKeys: seatKeys(), donationKeys, reserveKeys: new Set(), gameDonationKeys: new Set([toHex(gameKey)]), market: { nodeBps: 50, donationBps: 50, pool: true } };
+  // three fee locks of 10001 msat, the node table floored: the donation is the rest, above its rate's share of them
+  const fee = 30003n, node = 15000n, donated = fee - node;
+  const claimOf = (e, n, kind, amountMsat) => ({ pubkey: e.pubkey, outpoint: { txid: b32(n), outIdx: 0n }, amountMsat, kind });
+  const claims = [claimOf(W, 1, 'fee', 10001n), claimOf(L, 2, 'fee', 20002n)];
+  const paid = (payoutPk, msat) => ({ payoutPk, msat });
+  const honest = [paid(refundKeyOf(SEATS[0]), node), paid(gameKey, donated)];
+  const read = (c, payouts) => claimPayees({ spends: readOf({ claims: c, payouts }), entryKeys: keys, payees });
+  const clean = read(claims, honest);
+  assert.equal(clean.false, false, clean.why);
+  assert.deepEqual(clean.unread, []);
+  // the loser's stake claimed too, and the donation above the fee locks by one msat
+  const stake = claimOf(L, 3, 'stake', 1000000n);
+  const winner = paid(refundKeyOf(W.pubkey), 1000000n - (fee - donated) - 1n);
+  const greedy = read([...claims, stake], [paid(gameKey, fee + 1n), winner]);
+  assert.equal(greedy.false, true);
+  assert.match(greedy.why, /donation/);
 });

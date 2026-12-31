@@ -8,6 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { broadcastKeysHash, ownKeysRefusal } from '../src/broadcast-keys.js';
 
 const src = readFileSync(new URL('../tools/arbiter.mjs', import.meta.url), 'utf8');
 const from = src.indexOf('async function verifyTheft'), to = src.indexOf('const haltOfListing');
@@ -19,13 +20,15 @@ const HONEST = { federationId: Buffer.from(FID, 'hex'), mark: { kind: 'unbacked-
 // the stubbed bytes: 'good' hashes to PROOF_ID and decodes; 'junk' hashes to something else
 const theftProofId = (b) => Buffer.from(b === 'good' ? PROOF_ID : 'cd'.repeat(32), 'hex');
 
+const KEYS = [1, 2, 3, 4].map((i) => Uint8Array.from([2, ...new Uint8Array(32).fill(i)]));   // the federation's own keys, held by the arbiter (kanban #8028)
+
 function build(seats, get) {
   const decodeTheftProof = (b) => { if (b !== 'good') throw new Error('not a TheftProof'); return HONEST; };
   const rpc = async (m) => m === 'getrawtransaction' ? { confirmations: 10, blockhash: '00'.repeat(32) } : { height: 352 };
   return new Function('state', 'seats', 'get', 'decodeTheftProof', 'theftProofId', 'toHex', 'rpc', 'spendStands', 'runTheftVerify', 'theftVerifyInput',
-    'THEFT_VERIFY_MODE', 'sessionsShowMark', 'capOf', 'keep', 'say', 'capWhy', 'THEFT_IDS_PER_SEAT', 'THEFT_READ_MS', `${src.slice(from, to)}\nreturn verifyTheft;`)(
-    {}, seats, get, decodeTheftProof, theftProofId, toHex, rpc, () => ({ ok: true }), async () => ({ mode: MODE }), () => ({}), MODE,
-    () => ({ ok: true, why: 'shown' }), async () => null, () => {}, () => {}, new Map(), 64, 180000);
+    'THEFT_VERIFY_MODE', 'sessionsShowMark', 'capOf', 'keep', 'say', 'capWhy', 'THEFT_IDS_PER_SEAT', 'THEFT_READ_MS', 'recordInviteSource', 'verifySig', 'guardianKeysFor', 'ownKeysRefusal', `${src.slice(from, to)}\nreturn verifyTheft;`)(
+    {}, seats, get, decodeTheftProof, theftProofId, toHex, rpc, () => ({ ok: true }), async () => ({ mode: MODE, broadcastKeysHash: broadcastKeysHash(KEYS) }), () => ({}), MODE,
+    () => ({ ok: true, why: 'shown' }), async () => null, () => {}, () => {}, new Map(), 64, 180000, () => null, () => true, async () => KEYS, ownKeysRefusal);
 }
 const seats = ['http://hostile', ...Array.from({ length: 6 }, (_, i) => `http://honest${i}`)];
 

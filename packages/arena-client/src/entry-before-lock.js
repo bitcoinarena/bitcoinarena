@@ -37,20 +37,21 @@ export async function entryChoice(round, { asked = null, hiding = null, chosen =
     const stakeSats = Number(BigInt(round.stakeMsat || 0) / 1000n);
     if (!Number.isSafeInteger(asked.stakeSats) || asked.stakeSats !== stakeSats)
       throw new Error('the request named a stake of ' + asked.stakeSats + ' sat; this round stakes ' + stakeSats + ' sat' + (lockKept ? '' : ' - nothing was locked'));
-    return { way: 'asked', asked, commit, pick, sessionPubkey: fromHex(asked.session),
+    return { way: 'asked', asked, commit, pick, keep: {}, sessionPubkey: fromHex(asked.session),
       choice: 'asked:' + asked.session + ':' + (asked.commit !== undefined ? asked.commit : '') + ':' + (pick !== null ? pick : '') };
   }
-  if (!hiding && !chosen) return { way: 'run', choice: '' };
+  if (!hiding && !chosen) return { way: 'run', choice: '', keep: {} };
   const order = !hiding && !!chosen.limitPrice;
   // a browser without WebCrypto Ed25519: random bytes, as no mark is ever checked against them - but an order is cancelled with its key
   const spare = random(32), key = await Promise.resolve().then(order ? orderKey : newKey).catch(() => null);
   if (order && !key) throw new Error('this browser cannot make the Ed25519 key an order is cancelled with');
   const sessionPubkey = key ? key.pub : spare, keyPkcs8 = key ? key.pkcs8Hex : null;
+  const keep = { key: key ? key.pkcs8Hex : null };   // what is kept of the key with the lock (kept-press.js)
   if (hiding) {
     const hidden = hiddenMove(hiding.move, random);
-    return { way: 'move', hiding, hidden, sessionPubkey, keyPkcs8, commit: moveCommitment({ roundId: round.id, sessionPubkey, move: hidden.move, salt: hidden.salt }), choice: 'move:' + hiding.move };
+    return { way: 'move', hiding, hidden, sessionPubkey, keyPkcs8, keep, commit: moveCommitment({ roundId: round.id, sessionPubkey, move: hidden.move, salt: hidden.salt }), choice: 'move:' + hiding.move };
   }
-  return { way: 'pick', chosen, pick: chosen.pick, ...(order ? { limitPrice: chosen.limitPrice, keyPkcs8 } : { keyPkcs8: null, priv: key && key.priv }), sessionPubkey,
+  return { way: 'pick', chosen, pick: chosen.pick, ...(order ? { limitPrice: chosen.limitPrice, keyPkcs8 } : { keyPkcs8: null, priv: key && key.priv }), keep, sessionPubkey,
     choice: 'pick:' + chosen.pick + ':' + (chosen.limitPrice || '') };
 }
 

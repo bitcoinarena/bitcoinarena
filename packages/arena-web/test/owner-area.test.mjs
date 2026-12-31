@@ -64,7 +64,10 @@ test('the emergency code only on a press; none without the words', () => {
   const a = area();
   assert.match(a.html(), /<b id="emcode">hidden<\/b><\/div><button type="button" id="emshow">Show the code<\/button>/);
   a.m.setState({ emShown: true });
-  assert.match(a.html(), /<b id="emcode">EMER-GENC-YCOD<\/b><\/div><p class="sub">The code only takes your node out/);
+  assert.match(a.html(), /<b id="emcode">EMER-GENC-YCOD<\/b><\/div><p class="sub">Keep this code as safe as your 24 words\./);
+  // kanban #4765: the code is the bond's owner key, so the page never calls it harmless and never sends its owner to a stranger's node
+  assert.match(a.html(), /can also claim your bond once its lock time is over/);
+  assert.doesNotMatch(a.html(), /move money/);
   assert.match(area({ emergencyCode: null }).html(), /You signed in without your 24 words or nsec, so this browser can.{1,6}t show the code\./);
 });
 

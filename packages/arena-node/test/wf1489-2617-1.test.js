@@ -8,6 +8,7 @@
 // guardians - both claims refused "after drain_blocks", the remainder split at once, 7,500,000 to that seat's node. On 2.0 the remainder goes
 // to the reserves and the window is liquidationClaimBlocks (halt + 100 on regtest): a halt moved to 800 closes it at 900 - every claim refused.
 // Safe: the halt record a strict majority of the seats list, verified against the federation's guardian keys; the clocks computed here.
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -20,7 +21,7 @@ import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { signSpentSet, encodeSpentSet } from '../../arena-protocol/src/spent-set.js';
 
 const FED = new Uint8Array(32).fill(0x37), FID = toHex(FED);
-const NET = new Uint8Array(32).fill(0x10);
+const NET = NETWORK_ID_REGTEST;
 const INVITE = inviteForGuardians(FED, Array.from({ length: 7 }, (_, i) => ({ peer: i, url: `wss://g${i}.example` })));
 const inviteFederationId = (inv) => fromHex(readInvite(inv).federationId);
 const P1 = '02' + '12'.repeat(32), P2 = '02' + '22'.repeat(32);

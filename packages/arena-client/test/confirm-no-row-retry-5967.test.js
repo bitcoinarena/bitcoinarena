@@ -34,11 +34,11 @@ function acts({ missing = 0, code = 'no-row', closeInMs = 600000 } = {}) {
     ARENACLIENT: { confirmOrderMost: () => 51 },
     openMoney: async () => ({ ok: true }),
     showTheLobbyIfOneWasNamed: async () => {
-      w.ARENA_LOBBY_ACT = { join: (id) => {
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => {
         joins.push({ id, at: RealDate.now() });
         if (joins.length <= missing) { w.ARENA_JOIN_ANSWER = { ok: false, why: code === 'no-row' ? NO_ROW : 'too late for this round', code, round: id }; return false; }
         w.ARENA_JOIN_ANSWER = { ok: true, why: 'hosted-look', code: 'hosted-look', round: id };
-        setTimeout(() => { w.ARENA_STAKE_DONE = { round: id, ok: true, entry: E1 }; }, 20);
+        setTimeout(() => { press.done = { ok: true, entry: E1 }; }, 20);
         return true;
       } };
       w.ARENA_LOBBY_ROWS = rows;

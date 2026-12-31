@@ -11,6 +11,8 @@ import * as S from '../../arena-client/src/sync-crypto.js';
 import * as W from '../../arena-client/src/sync-wallet.js';
 import { createSyncService, SYNC_TRY_SPACING_MS } from '../src/sync-service.js';
 import { openStore } from '../src/store.js';
+import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
 
 const toHex = (b) => Buffer.from(b).toString('hex');
 const fill = (n, v) => new Uint8Array(n).fill(v);
@@ -20,8 +22,8 @@ let counter = 1;
 const rng = (n) => { const b = new Uint8Array(n); for (let i = 0; i < n; i++) { counter = (counter * 1103515245 + 12345) >>> 0; b[i] = counter >>> 24; } return b; };
 
 /** `n` sync servers, each its own operator and host (or as given), behind one fetch; `down` names hosts that do not answer. */
-function network(n, { operators = null, bonds = null, hosts = null } = {}) {
-  const now = { t: 1_800_000_000_000 };
+function network(n, { operators = null, bonds = null, hosts = null, clock = null } = {}) {
+  const now = clock || { t: 1_800_000_000_000 };
   const down = new Set(), failPut = new Set(), calls = [];
   const nodes = [];
   for (let i = 0; i < n; i++) {
@@ -99,7 +101,8 @@ test('#3995 create with name + PIN (2 of 3 over different operators), sign in an
   assert.deepEqual(got.seed, SEED);
   assert.deepEqual(got.set, c.set);
   assert.equal(got.needsReshare, false);
-  assert.equal(net.evals() - before, 2, 'a threshold of servers asked, no more');
+  // kanban #6131: every holder of the name is asked, the wallet's own set included - its maker chose that set, so it excuses nobody
+  assert.equal(net.evals() - before, 3, 'every holder asked, once');
   // the tries were forgiven by the opens: a manual evaluation now is try 1
   const x = net.nodes.find((n) => toHex(n.node.pubkey) === c.set[0]);
   const id = S.lookupId(x.node.pubkey, 'alice.w');
@@ -355,4 +358,746 @@ test('#5193 the limit of new records per address: said with the soonest wait, an
   assert.match(W.limitedSay(2400), /in about 40 minutes\.$/);
   assert.match(W.limitedSay(86400), /in about 24 hours\.$/);
   assert.match(W.limitedSay(null), /again later\.$/);
+});
+
+// kanban #6131, #6132: records other people put under the same name - strangers, or a second player creating at the same moment
+const rnd = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n));
+function sharedNames(n) {
+  const sv = Array.from({ length: n }, () => {
+    const secret = rnd(32), pubkey = schnorr.getPublicKey(secret), oprf = S.oprfKeyPair();
+    return { svc: createSyncService({ db: new DatabaseSync(':memory:'), oprf, node: { pubkey, secret } }),
+      row: { node: toHex(pubkey), nodeKey: pubkey, operatorId: 'one', bondSats: 635000n, oprfPub: oprf.publicKey, atMs: 1 } };
+  });
+  sv.sort((a, b) => (a.row.node < b.row.node ? -1 : 1));   // as syncServersFrom answers
+  sv.forEach((s, i) => { s.row.root = `https://s${i}.example`; s.row.host = `s${i}.example`; });
+  const evals = [];   // the server of every evaluation
+  const fetcher = async (url, init = {}) => {
+    const u = new URL(url), i = Number(u.hostname.slice(1, u.hostname.indexOf('.'))), { svc } = sv[i], body = init.body ? JSON.parse(init.body) : null;
+    await new Promise((r) => setTimeout(r, Math.random() * 3));   // so that two creations really run into each other
+    if (u.pathname === '/sync/eval') evals.push(i);
+    const r = u.pathname === '/sync/record' ? (body ? svc.put(body, 'p') : svc.record(u.searchParams.get('id')))
+      : u.pathname === '/sync/eval' ? svc.evaluate(body, 'p') : u.pathname === '/sync/open' ? svc.open(body) : svc.forget(body, 'p');
+    return { status: r.status, headers: new Headers(r.headers || {}), json: async () => r.body };
+  };
+  const servers = sv.map((s) => s.row);
+  const create = async (pin) => {
+    const seed = rnd(32);
+    try { return { seed: toHex(seed), made: await W.createPortableWallet({ name: 'alice', pin, seed, servers, fewOk: true, fetcher }) }; }
+    catch (e) { return { seed: toHex(seed), code: e.code }; }
+  };
+  const signIn = async (pin) => {
+    const from = evals.length;
+    let r;
+    try { r = { seed: toHex((await W.signInPortableWallet({ name: 'alice', pin, servers, fetcher })).seed) }; } catch (e) { r = { code: e.code }; }
+    const asked = evals.slice(from);
+    assert.equal(new Set(asked).size, asked.length, 'no server is asked twice in one sign-in');
+    return { ...r, evals: asked.length };
+  };
+  // a stranger's records (own owner keys, random shares) at up to `most` servers outside `set`
+  const squat = (set, { rev = 1000, most = 3, owners = 1, threshold = 2, count = 3 } = {}) => {
+    const keys = Array.from({ length: owners }, () => S.ownerKeyOf(rnd(32)));
+    let k = 0;
+    for (const s of sv) {
+      if (k === most || set.includes(s.row.node)) continue;
+      const o = keys[k % owners]; k++;
+      const id = S.lookupId(s.row.nodeKey, 'alice'), noise = () => rnd(32);
+      const record = S.encodeSyncRecord({ version: S.SYNC_RECORD_VERSION, id, rev, threshold, count, index: ((k - 1) % count) + 1,
+        authPub: S.recordAuthKeyOf(noise(), id).pub, ownerPub: o.pub, encShare: S.maskShare(rnd(64), id, noise()), blob: fill(300, 7) }, { signer: S.SIGNER_OWNER, secret: o.secret });
+      assert.equal(s.svc.put({ record: toHex(record) }, 'stranger').status, 201);
+    }
+    assert.equal(k, most);
+  };
+  return { create, signIn, squat, fetcher, servers };
+}
+
+for (const [what, shape] of [
+  ['three records at a higher rev', {}],
+  ['eleven records of one key at a higher rev', { most: 11 }],
+  ['eleven records of eleven keys at a higher rev', { most: 11, owners: 11 }],
+  ['eleven records at the same rev', { most: 11, rev: 2 }],
+  ['eleven records of a 5 of 5 shape', { most: 11, threshold: 5, count: 5 }],
+]) {
+  test(`#6131 strangers put ${what} under the name: the right password opens the wallet, a wrong one is refused`, async (t) => {
+    const N = sharedNames(14), a = await N.create(PIN);
+    N.squat(a.made.set, shape);
+    const right = await N.signIn(PIN), wrong = await N.signIn('wrong-pass');
+    t.diagnostic(`right: ${right.seed ? 'opens' : right.code}, ${right.evals} evaluations; wrong: ${wrong.code}, ${wrong.evals} evaluations`);
+    assert.equal(right.seed, a.seed);
+    assert.equal(wrong.code, 'wrong-name-or-pin');
+  });
+}
+
+test('#6131 a wallet alone under its name: a wrong password still costs three tries', async () => {
+  const N = sharedNames(14);
+  await N.create(PIN);
+  const wrong = await N.signIn('wrong-pass');
+  assert.deepEqual([wrong.code, wrong.evals], ['wrong-name-or-pin', 3]);
+});
+
+test('#6132 two people create one name at the same moment with their own passwords: both wallets open (20 rounds)', async (t) => {
+  let both = 0;
+  for (let k = 0; k < 20; k++) {
+    const N = sharedNames(14);
+    const [a, b] = await Promise.all([N.create(PIN), N.create('other-password')]);
+    if (!(a.made && b.made)) continue;
+    both++;
+    assert.equal((await N.signIn(PIN)).seed, a.seed, `round ${k}: the first`);
+    assert.equal((await N.signIn('other-password')).seed, b.seed, `round ${k}: the second`);
+  }
+  t.diagnostic(`both told created in ${both} of 20 rounds`);
+  assert.ok(both > 0, 'no round had two creations');
+});
+
+test('#6131 same name AND same password by two people, with and without strangers\' records: stopped, neither wallet opens (#4748)', async (t) => {
+  let both = 0;
+  for (let k = 0; k < 20; k++) {
+    const N = sharedNames(14);
+    const [a, b] = await Promise.all([N.create(PIN), N.create(PIN)]);
+    if (!(a.made && b.made)) continue;
+    both++;
+    if (k % 2) N.squat([...a.made.set, ...b.made.set], { most: 4, rev: k % 4 === 1 ? 2 : 1000 });
+    assert.equal((await N.signIn(PIN)).code, 'two-wallets', `round ${k}`);
+  }
+  t.diagnostic(`both told created in ${both} of 20 rounds`);
+  assert.ok(both > 0, 'no round had two creations');
+});
+
+// wallets that really open under a password, each made on servers of its own (`at`: indexes) - as somebody who guessed a password makes them;
+// signIn says where /sync/open was called and with which time limit every evaluation was asked
+function planted(t) {
+  const N = sharedNames(14);
+  t.mock.method(AbortSignal, 'timeout', (ms) => { const signal = new AbortController().signal; signal.ms = ms; return signal; });
+  const createOn = async (pin, at) => {
+    const seed = rnd(32);
+    const made = await W.createPortableWallet({ name: 'alice', pin, seed, servers: at.map((i) => N.servers[i]), fewOk: true, fetcher: N.fetcher });
+    return { seed: toHex(seed), nodes: made.set };
+  };
+  const nodeAt = (i) => N.servers[i].node;
+  const signIn = async (pin, { locked = [], silent = [] } = {}) => {
+    const opened = [], evals = [];
+    const fetcher = async (url, init = {}) => {
+      const u = new URL(url), i = Number(u.hostname.slice(1, u.hostname.indexOf('.')));
+      if (u.pathname === '/sync/open') opened.push(nodeAt(i));
+      if (u.pathname === '/sync/eval') {
+        evals.push({ node: nodeAt(i), ms: init.signal.ms });
+        if (silent.includes(i)) throw new Error('timed out');
+      }
+      const r = await N.fetcher(url, init);
+      if (u.pathname !== '/sync/record' || !locked.includes(i)) return r;
+      const b = await r.json();
+      return { ...r, json: async () => ({ ...b, locked: true }) };
+    };
+    let out;
+    try { out = { seed: toHex((await W.signInPortableWallet({ name: 'alice', pin, servers: N.servers, fetcher })).seed) }; } catch (e) { out = { code: e.code }; }
+    assert.equal(new Set(evals.map((e) => e.node)).size, evals.length, 'no server is asked twice in one sign-in');
+    return { ...out, opened, evals };
+  };
+  return { createOn, signIn, nodeAt };
+}
+
+test('#6131 five wallets planted under guessed passwords: /sync/open only at the servers of the wallet returned, and at every wallet that opened when it ends in two-wallets', async (t) => {
+  const N = planted(t);
+  const first = await N.createOn(PIN, [0, 1, 2]);
+  const guesses = ['guess-one', 'guess-two', PIN, 'guess-four', 'guess-five'];
+  const made = [];
+  for (const [k, guess] of guesses.entries()) made.push(await N.createOn(guess, [3 + 2 * k, 4 + 2 * k]));
+  const both = await N.signIn(PIN);
+  assert.equal(both.code, 'two-wallets');
+  assert.deepEqual([...both.opened].sort(), [...first.nodes, ...made[2].nodes].sort(), 'both wallets that opened have their tries back, nobody else');
+  // a password that opens none of them but the owner's own
+  const M = planted(t);
+  const own = await M.createOn(PIN, [0, 1, 2]);
+  for (const [k, guess] of ['guess-one', 'guess-two', 'guess-three', 'guess-four', 'guess-five'].entries()) await M.createOn(guess, [3 + 2 * k, 4 + 2 * k]);
+  const right = await M.signIn(PIN);
+  assert.equal(right.seed, own.seed);
+  assert.ok(right.opened.length >= 2, 'the tries are forgiven at the own servers');
+  assert.equal(new Set(right.opened).size, right.opened.length, 'each server is opened once');
+  assert.deepEqual(right.opened.filter((n) => !own.nodes.includes(n)), []);
+});
+
+for (const [what, mineAt, locked] of [
+  ['one own server is locked', [0, 3, 4], [4]],
+  ['the own wallet is 2 of 2', [0, 3], []],
+]) {
+  test(`#6131 a second wallet under the same password while ${what}: two-wallets, never the stranger's seed`, async (t) => {
+    const N = planted(t);
+    const one = await N.createOn(PIN, [1, 2]);
+    const two = await N.createOn(PIN, mineAt);
+    const r = await N.signIn(PIN, { locked });
+    assert.deepEqual([r.code, r.seed], ['two-wallets', undefined]);
+    assert.deepEqual([...r.opened].sort(), [...one.nodes, ...two.nodes].filter((n) => !locked.map(N.nodeAt).includes(n)).sort());
+  });
+}
+
+test('#6131 every evaluation of a sign-in is waited for 4 s: a silent server costs that and no more', async (t) => {
+  const N = planted(t);
+  const mine = await N.createOn(PIN, [1, 2, 3]);
+  await N.createOn('guess-one', [4, 5]);
+  const r = await N.signIn(PIN, { silent: [1] });
+  assert.equal(r.seed, mine.seed);
+  assert.ok(r.evals.some((e) => e.node === N.nodeAt(1)) && r.evals.length >= 5, 'the silent one and the holders outside the wallet were asked');
+  assert.deepEqual([...new Set(r.evals.map((e) => e.ms))], [4000]);
+});
+
+// kanban #6131, third step. `lockAt`: ten wrong tries at one server, as anybody who knows the name can make them
+function lockAt(net, i, name) {
+  const x = net.nodes[i], id = S.lookupId(x.node.pubkey, name);
+  for (let k = 0; k < 10; k++) {
+    if (k >= 5) net.now.t += SYNC_TRY_SPACING_MS[k - 5];
+    assert.equal(x.svc.evaluate({ id: toHex(id), blinded: toHex(S.blindPin('000000', id, x.oprf.publicKey).blinded) }, '8.8.8.8').status, 200);
+  }
+  net.now.t += 61_000;
+  assert.equal(x.svc.record(toHex(id)).body.locked, true);
+}
+const memStore = () => { const m = new Map(); return { m, get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); return true; }, del: (k) => { m.delete(k); } }; };
+const UNREAD_SAY = "This name's records could not be read. Please sign in with your 12 or 24 words.";
+/** The owner's 3 of 5 on the servers 0..4 and a stranger's 2 of 3 under the same name and password on 5, 6 and 7. */
+async function ownAndPlanted(name) {
+  const net = network(8);
+  const make = (seed, at, threshold) => W.createPortableWallet({ name, pin: PIN, seed, servers: at.map((i) => net.servers[i]), threshold, count: at.length, fetcher: net.fetcher, random: rng });
+  await make(SEED, [0, 1, 2, 3, 4], 3);
+  await make(fill(32, 0x33), [5, 6, 7], 2);
+  net.calls.length = 0;
+  const signIn = async (mark = null) => {
+    try { return { seed: toHex((await W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher, mark })).seed) }; }
+    catch (e) { return { code: e.code, say: e.message, detail: e.detail }; }
+  };
+  const byWords = () => W.unlockPortableWallet({ name, seed: SEED, servers: net.servers, fetcher: net.fetcher, nowMs: () => net.now.t });
+  const opens = () => net.calls.filter((c) => c.endsWith('/sync/open')).length;
+  return { net, signIn, byWords, opens };
+}
+
+test('#6131 a wallet of a stranger that names the owner\'s servers in its own set: they are asked all the same, two-wallets', async () => {
+  const net = network(5), other = network(5);
+  await W.createPortableWallet({ name: 'ivy', pin: PIN, seed: SEED, servers: net.servers.slice(2), fetcher: net.fetcher, random: rng });
+  // the stranger's blob names all five; only his shares at 0 and 1 stand under the name
+  await W.createPortableWallet({ name: 'ivy', pin: PIN, seed: fill(32, 0x33), servers: other.servers, threshold: 2, count: 5, fetcher: other.fetcher, random: rng });
+  for (const i of [0, 1]) net.nodes[i].svc = other.nodes[i].svc;
+  net.calls.length = 0;
+  await assert.rejects(W.signInPortableWallet({ name: 'ivy', pin: PIN, servers: net.servers, fetcher: net.fetcher }), (e) => e.code === W.SIGNIN_CODE.TWO_WALLETS);
+  assert.deepEqual(asksOf(net, '/sync/open').sort(), [0, 1, 2, 3, 4], 'both wallets opened: each has its tries back');
+  assert.equal(net.evals(), 5, 'every holder once');
+});
+
+test('#6131 every own server locked and a planted wallet under the right password: it opens and says unread; after the words the mark opens the own one', async () => {
+  const N = await ownAndPlanted('jan');
+  for (const i of [0, 1, 2, 3, 4]) lockAt(N.net, i, 'jan');
+  const got = await W.signInPortableWallet({ name: 'jan', pin: PIN, servers: N.net.servers, fetcher: N.net.fetcher });
+  assert.deepEqual([toHex(got.seed), got.unread], [toHex(fill(32, 0x33)), true]);
+  // the owner's words open the own records again, never the stranger's; his wallet still answers to the password: the mark the words leave
+  // says which of the two is the owner's (ruled: after the words the next password sign-in works)
+  const u = await N.byWords();
+  assert.deepEqual([u.length, u.filter((r) => r.ok).length], [5, 5]);
+  const after = await N.signIn(W.walletMarkOf(SEED));
+  assert.deepEqual([after.code, after.seed], [undefined, toHex(SEED)]);
+});
+
+/** A stranger's records under `name` at the servers `at` (his own owner keys, random shares). */
+function junk(net, at, name, { rev = 1000, threshold = 2, count = 3, index = (k) => (k % count) + 1 } = {}) {
+  const owner = S.ownerKeyOf(rnd(32));
+  for (const [k, i] of at.entries()) {
+    const x = net.nodes[i], id = S.lookupId(x.node.pubkey, name);
+    const record = S.encodeSyncRecord({ version: S.SYNC_RECORD_VERSION, id, rev, threshold, count, index: index(k),
+      authPub: S.recordAuthKeyOf(rnd(32), id).pub, ownerPub: owner.pub, encShare: S.maskShare(rnd(64), id, rnd(32)), blob: fill(300, 7) }, { signer: S.SIGNER_OWNER, secret: owner.secret });
+    assert.equal(x.svc.put({ record: toHex(record) }, 'stranger').status, 201);
+  }
+}
+/** `times` sign-ins of the right password on new devices (all servers, no mark), a day apart: what each answered. */
+async function newDevices(net, name, times) {
+  const out = [];
+  for (let k = 0; k < times; k++) {
+    net.now.t += 86_400_000;
+    try { const r = await W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher }); out.push({ seed: toHex(r.seed), unread: r.unread }); }
+    catch (e) { out.push({ code: e.code }); }
+  }
+  return out;
+}
+const recordAt = (net, i, name) => net.nodes[i].svc.record(toHex(S.lookupId(net.nodes[i].node.pubkey, name))).body;
+const range = (from, to) => Array.from({ length: to - from }, (_, k) => from + k);
+
+test('#6131 a stranger without the password puts 20 junk records under the name and locks them all: the owner\'s password opens his wallet', async () => {
+  const net = network(23);
+  await W.createPortableWallet({ name: 'tess', pin: PIN, seed: SEED, servers: net.servers.slice(0, 3), fetcher: net.fetcher, random: rng });
+  const shapes = [{ rev: 2 }, { rev: 1000 }, { threshold: 3, count: 5 }, { threshold: 5, count: 5 }, { rev: 2, threshold: 2, count: 2 }];
+  for (const [k, shape] of shapes.entries()) junk(net, range(3 + 4 * k, 7 + 4 * k), 'tess', shape);
+  for (const i of range(3, 23)) lockAt(net, i, 'tess');
+  const [got] = await newDevices(net, 'tess', 1);
+  assert.deepEqual([got.code, got.seed], [undefined, toHex(SEED)]);
+});
+
+test('#6131 two locked junk records under the name: ten sign-ins on new devices open, no own server gets locked', async () => {
+  const net = network(5);
+  await W.createPortableWallet({ name: 'uma', pin: PIN, seed: SEED, servers: net.servers.slice(0, 3), fetcher: net.fetcher, random: rng });
+  junk(net, [3, 4], 'uma');
+  for (const i of [3, 4]) lockAt(net, i, 'uma');
+  const got = await newDevices(net, 'uma', 12);
+  assert.deepEqual(got, got.map(() => ({ seed: toHex(SEED), unread: true })));
+  assert.deepEqual([0, 1, 2].map((i) => recordAt(net, i, 'uma').locked), [false, false, false]);
+});
+
+test('#6131 the stranger\'s records stay locked after the owner\'s words: the password opens by this browser\'s mark, a fresh browser opens too and says unread', async () => {
+  const N = await ownAndPlanted('kai');
+  for (const i of [0, 1, 2, 3, 4, 5, 6, 7]) lockAt(N.net, i, 'kai');
+  assert.equal((await N.signIn()).code, 'locked', 'all locked and nothing opens: as before');
+  assert.equal((await N.byWords()).filter((r) => r.ok).length, 5);
+  const store = memStore();
+  assert.equal(W.keepWalletMark({ name: 'Kai', store, seed: SEED, random: rng }), true);
+  const mark = W.keptWalletMark({ name: 'kai', store });
+  assert.equal(mark, W.walletMarkOf(SEED));
+  const text = JSON.stringify([...store.m]);
+  for (const secret of [toHex(SEED), toHex(S.ownerKeyOf(SEED).pub), PIN, 'kai']) assert.ok(!text.includes(secret), 'the mark is one-way and names nobody');
+  assert.equal((await N.signIn(mark)).seed, toHex(SEED));
+  assert.ok(N.opens() >= 3, 'the tries are forgiven again');
+  const fresh = await W.signInPortableWallet({ name: 'kai', pin: PIN, servers: N.net.servers, fetcher: N.net.fetcher });
+  assert.deepEqual([toHex(fresh.seed), fresh.unread], [toHex(SEED), true]);
+  W.forgetWalletMark({ name: 'kai', store });
+  assert.equal(W.keptWalletMark({ name: 'kai', store }), null);
+});
+
+test('#6131 a browser that keeps the mark of one wallet takes no other under this name', async () => {
+  const net = network(3);
+  await W.createPortableWallet({ name: 'lea', pin: PIN, seed: fill(32, 0x33), servers: net.servers, fetcher: net.fetcher, random: rng });
+  net.calls.length = 0;
+  await assert.rejects(W.signInPortableWallet({ name: 'lea', pin: PIN, servers: net.servers, fetcher: net.fetcher, mark: W.walletMarkOf(SEED) }), (e) => e.code === W.SIGNIN_CODE.UNREAD && e.message === UNREAD_SAY);
+  assert.deepEqual(asksOf(net, '/sync/open').sort(), [0, 1, 2], 'the password was right for the wallet that opened: its tries are back');
+});
+
+test('#6131 the own wallet with two of five locked opens as before', async () => {
+  const net = network(5);
+  await W.createPortableWallet({ name: 'mia', pin: PIN, seed: SEED, servers: net.servers, threshold: 3, count: 5, fetcher: net.fetcher, random: rng });
+  for (const i of [1, 3]) lockAt(net, i, 'mia');
+  assert.deepEqual((await W.signInPortableWallet({ name: 'mia', pin: PIN, servers: net.servers, fetcher: net.fetcher })).seed, SEED);
+});
+
+// kanban #6131, fourth step: a planted wallet that stays unlocked under the same password. The mark says which wallet is the owner's
+const hostOf = (call) => Number(/ s(\d+)\./.exec(call)[1]);
+const asksOf = (net, path) => net.calls.filter((c) => c.endsWith(path)).map(hostOf);
+/** Re-share the wallet held on the servers `at` among them alone: its rev goes from 2 to 3. */
+async function bumpRev(net, name, at) {
+  const servers = at.map((i) => net.servers[i]);
+  const signedIn = await W.signInPortableWallet({ name, pin: PIN, servers, fetcher: net.fetcher });
+  const r = await W.resharePortableWallet({ name, pin: PIN, signedIn, servers, fetcher: net.fetcher, random: rng, nowMs: () => net.now.t });
+  assert.deepEqual([r.rev, r.failed], [3n, null]);
+}
+
+for (const [what, name, bumped] of [['an equal', 'ned', null], ['a higher', 'ole', [5, 6, 7]], ['a lower', 'pia', [0, 1, 2, 3, 4]]]) {
+  test(`#6131 a planted wallet at ${what} rev under the same password: the mark opens the owner's wallet, without it two-wallets`, async () => {
+    const N = await ownAndPlanted(name);
+    if (bumped) await bumpRev(N.net, name, bumped);
+    N.net.calls.length = 0;
+    const bare = await N.signIn();
+    assert.deepEqual([bare.code, bare.seed], ['two-wallets', undefined]);
+    assert.deepEqual(asksOf(N.net, '/sync/open').sort(), [0, 1, 2, 3, 4, 5, 6, 7]);
+    // the planted wallet's servers first in the list as well: at an equal rev it is then the one that opens first
+    for (const order of [[0, 1, 2, 3, 4, 5, 6, 7], [5, 6, 7, 0, 1, 2, 3, 4]]) {
+      N.net.calls.length = 0;
+      const got = await W.signInPortableWallet({ name, pin: PIN, servers: order.map((i) => N.net.servers[i]), fetcher: N.net.fetcher, mark: W.walletMarkOf(SEED) });
+      assert.deepEqual(got.seed, SEED);
+      const asked = asksOf(N.net, '/sync/eval');
+      assert.deepEqual([asked.length, new Set(asked).size], [8, 8], 'every holder once');
+      const opened = asksOf(N.net, '/sync/open');
+      assert.ok(opened.length >= 3, 'the tries are forgiven at the own servers');
+      assert.deepEqual(opened.filter((i) => i > 4), [], 'the planted wallet is forgiven nothing');
+    }
+  });
+}
+
+test('#6131 the mark is kept and only the planted wallet answers, or the own one is locked: records-unread, the opened one forgiven', async () => {
+  const silent = await ownAndPlanted('quin');
+  for (const i of [0, 1, 2, 3, 4]) silent.net.down.add(`s${i}.sync.example.org`);
+  const a = await silent.signIn(W.walletMarkOf(SEED));
+  assert.deepEqual([a.code, a.seed, a.say], ['records-unread', undefined, UNREAD_SAY]);
+  assert.deepEqual([asksOf(silent.net, '/sync/eval'), asksOf(silent.net, '/sync/open')], [[5, 6, 7], [5, 6, 7]]);
+
+  const locked = await ownAndPlanted('rosa');
+  for (const i of [0, 1, 2, 3, 4]) lockAt(locked.net, i, 'rosa');
+  locked.net.calls.length = 0;
+  const b = await locked.signIn(W.walletMarkOf(SEED));
+  assert.deepEqual([b.code, b.seed, b.say], ['records-unread', undefined, UNREAD_SAY]);
+  assert.match(b.detail, /5 locked.*3 of 5/);
+  assert.deepEqual([asksOf(locked.net, '/sync/eval'), asksOf(locked.net, '/sync/open')], [[5, 6, 7], [5, 6, 7]]);
+});
+
+test('#6131 the re-share after a sign-in beside a planted wallet writes the owner\'s records over his own servers only', async () => {
+  const N = await ownAndPlanted('sven');
+  await bumpRev(N.net, 'sven', [5, 6, 7]);
+  const theirs = () => [5, 6, 7].map((i) => N.net.nodes[i].svc.record(toHex(S.lookupId(N.net.nodes[i].node.pubkey, 'sven'))).body);
+  const before = theirs();
+  const mark = W.walletMarkOf(SEED);
+  const signedIn = await W.signInPortableWallet({ name: 'sven', pin: PIN, servers: N.net.servers, fetcher: N.net.fetcher, mark });
+  N.net.calls.length = 0;
+  const r = await W.resharePortableWallet({ name: 'sven', pin: PIN, signedIn, servers: N.net.servers, fetcher: N.net.fetcher, random: rng, nowMs: () => N.net.now.t });
+  assert.deepEqual([r.rev, r.failed], [3n, null]);
+  const written = N.net.calls.filter((c) => c.startsWith('PUT ')).map(hostOf);
+  assert.deepEqual([...new Set(written)].sort(), [0, 1, 2, 3, 4]);
+  assert.deepEqual(theirs(), before);
+  assert.equal((await N.signIn(mark)).seed, toHex(SEED));
+});
+
+test('#6131 two re-shares with one seat down each, then 25 sign-ins on new devices: all open, the old records are never asked', async () => {
+  const net = network(8), name = 'vera';
+  await W.createPortableWallet({ name, pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const stale = [];
+  for (let k = 0; k < 2; k++) {
+    const signedIn = await W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher });
+    const gone = net.servers.findIndex((s) => signedIn.set.includes(s.node));
+    net.down.add(net.nodes[gone].host); stale.push(gone);
+    const again = await W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher });
+    const r = await W.resharePortableWallet({ name, pin: PIN, signedIn: again, servers: net.servers, fetcher: net.fetcher, random: rng, nowMs: () => net.now.t });
+    assert.deepEqual([r.rev, r.failed], [BigInt(3 + k), null]);
+    net.down.delete(net.nodes[gone].host);
+  }
+  assert.deepEqual(stale.map((i) => recordAt(net, i, name).rev), ['2', '3'], 'two old records, each alone at its rev');
+  net.calls.length = 0;
+  const got = await newDevices(net, name, 25);
+  assert.deepEqual(got, got.map(() => ({ seed: toHex(SEED), unread: undefined })));
+  assert.deepEqual(asksOf(net, '/sync/eval').filter((i) => stale.includes(i)), [], 'no try at a record that cannot make a wallet');
+});
+
+test('#6131 a re-share cut off after its first write, three servers in all: the next sign-in re-shares over the lone newer record too', async () => {
+  const net = network(3), name = 'wim';
+  await W.createPortableWallet({ name, pin: PIN, seed: SEED, servers: net.servers, fetcher: net.fetcher, random: rng });
+  const a = await W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  let puts = 0;
+  const cut = async (url, init = {}) => {
+    if (init.method === 'PUT' && ++puts > 1) throw new Error('fetch failed');
+    return net.fetcher(url, init);
+  };
+  const half = await W.resharePortableWallet({ name, pin: PIN, signedIn: a, servers: net.servers, fetcher: cut, random: rng, nowMs: () => net.now.t });
+  assert.ok(half.failed);
+  const b = await W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  assert.deepEqual([b.seed, b.rev, b.needsReshare], [SEED, 2n, true]);
+  const r = await W.resharePortableWallet({ name, pin: PIN, signedIn: b, servers: net.servers, fetcher: net.fetcher, random: rng, nowMs: () => net.now.t });
+  assert.deepEqual([r.rev, r.failed, r.set.length], [4n, null, 3]);
+  assert.deepEqual([0, 1, 2].map((i) => recordAt(net, i, name).rev), ['4', '4', '4']);
+});
+
+test('#6131 two different wallets open: every sign-in stops, and the owner\'s servers keep their tries', async () => {
+  const N = await ownAndPlanted('xaver');
+  const got = await newDevices(N.net, 'xaver', 12);
+  assert.deepEqual(got, got.map(() => ({ code: 'two-wallets' })));
+  // ten tries in all at a server: without the tries given back they would be locked here
+  assert.deepEqual([0, 1, 2, 3, 4].map((i) => recordAt(N.net, i, 'xaver').locked), [false, false, false, false, false]);
+});
+
+test('#6131 a stop with a mark gives the tries back to the wallet that opened', async () => {
+  const net = network(3), name = 'yara';
+  await W.createPortableWallet({ name, pin: PIN, seed: fill(32, 0x33), servers: net.servers, fetcher: net.fetcher, random: rng });
+  for (let k = 0; k < 12; k++) {
+    net.now.t += 86_400_000;
+    await assert.rejects(W.signInPortableWallet({ name, pin: PIN, servers: net.servers, fetcher: net.fetcher, mark: W.walletMarkOf(SEED) }), (e) => e.code === W.SIGNIN_CODE.UNREAD);
+  }
+  assert.deepEqual([0, 1, 2].map((i) => recordAt(net, i, name).locked), [false, false, false]);
+});
+
+// kanban #6131: A RE-SHARE THAT BREAKS OFF NEVER COSTS THE OWNER HIS WALLET - the order of the writes and what a refusing member does
+const revsOf = (net, name) => net.servers.map((_, i) => { const r = recordAt(net, i, name); return r.exists ? r.rev + (r.locked ? 'L' : '') : '-'; }).join(' ');
+const indexOfNode = (net, node) => net.servers.findIndex((s) => s.node === node);
+const later = async (net, name, pin = PIN) => { net.now.t += 86400000; try { return await W.signInPortableWallet({ name, pin, servers: net.servers, fetcher: net.fetcher }); } catch (e) { return { code: e.code }; } };
+const again = (net, name, r, more = {}) => W.resharePortableWallet({ name, pin: PIN, signedIn: r, servers: net.servers, fetcher: net.fetcher, random: rng, nowMs: () => net.now.t, ...more });
+const makeOn = (net, name, count = 3, threshold = 2) => W.createPortableWallet({ name, pin: PIN, seed: SEED, servers: net.servers.slice(0, count), count, threshold, fetcher: net.fetcher, random: rng });
+/** The write of a real record (rev >= 2; placeholders are not counted) `hit` says so about fails: 'silent', 'refused' or 'lost' (it arrives, its answer does not). */
+function failingWrites(real, hit, mode = 'silent') {
+  let n = 0;
+  return async (url, init = {}) => {
+    if (init.method !== 'PUT' || S.decodeSyncRecord(Buffer.from(JSON.parse(init.body).record, 'hex')).rev < 2n || !hit(++n, new URL(url).hostname)) return real(url, init);
+    if (mode === 'refused') return { status: 403, json: async () => ({ why: 'no' }), headers: { get: () => null } };
+    if (mode === 'lost') await real(url, init);
+    throw new Error('fetch failed');
+  };
+}
+async function cutReshare(net, name, r, hit, mode, more) {
+  const real = net.fetcher;
+  net.fetcher = failingWrites(real, hit, mode);
+  try { return await again(net, name, r, more); } catch (e) { return { threw: e.code }; } finally { net.fetcher = real; }
+}
+/** A stranger's record under the name at server `i`, which lost what it held. */
+function strangerAt(net, i, name, rev = 1000, threshold = 2, count = 3, blank = network(i + 1, { clock: net.now })) {
+  net.nodes[i].svc = blank.nodes[i].svc;
+  junk(net, [i], name, { rev, threshold, count });
+}
+
+test('#6131 a server of the set gone for good, one write fails in each of two re-shares: the password still opens', async () => {
+  const net = network(6), name = 'anna';
+  const m = await makeOn(net, name);
+  net.down.add(net.nodes[indexOfNode(net, m.set[0])].host);
+  const s1 = await later(net, name); assert.deepEqual(s1.seed, SEED);
+  const last = net.nodes[indexOfNode(net, m.set[2])].host;
+  await cutReshare(net, name, s1, (n, host) => host === last);
+  const s2 = await later(net, name); assert.deepEqual(s2.seed, SEED, revsOf(net, name));
+  await cutReshare(net, name, s2, (n) => n >= 2);
+  const s3 = await later(net, name); assert.deepEqual(s3.seed, SEED, revsOf(net, name));
+});
+
+test('#6131 the middle server of the set lost its data and a stranger wrote there: the re-share replaces it, the set is full again', async () => {
+  const net = network(6), name = 'bert';
+  const m = await makeOn(net, name);
+  const c = indexOfNode(net, m.set[1]);
+  strangerAt(net, c, name);
+  const s1 = await later(net, name); assert.deepEqual(s1.seed, SEED);
+  const r1 = await again(net, name, s1);
+  assert.equal(r1.failed, null, revsOf(net, name));
+  assert.equal(r1.written.length, 3);
+  assert.ok(!r1.set.includes(m.set[1]), 'another server in its place');
+  const s2 = await later(net, name); assert.deepEqual(s2.seed, SEED, revsOf(net, name));
+  assert.equal(s2.needsReshare, false);
+});
+
+test('#6131 a stranger locked the middle record, the write to its replacement fails: the password still opens', async () => {
+  const net = network(4), name = 'cleo';
+  const m = await makeOn(net, name);
+  lockAt(net, indexOfNode(net, m.set[1]), name);
+  const s1 = await later(net, name); assert.deepEqual(s1.seed, SEED);
+  await cutReshare(net, name, s1, (n, host) => host === net.nodes[3].host);
+  const s2 = await later(net, name); assert.deepEqual(s2.seed, SEED, revsOf(net, name));
+});
+
+// kanban #6131: records somebody planted under the name, all with one blob. A wallet writes at most `count` records with one blob, so no
+// more are joined, whatever share numbers they claim - the joins are counted, not the time
+for (const [what, index] of [['in turn', undefined], ['mostly the same ones', (k) => (k === 36 ? 5 : (k % 4) + 1)]]) {
+  test(`37 planted records of one owner, share numbers ${what}: a few joins, and the wallet opens`, async () => {
+    const net = network(40); await makeOn(net, 'alice');
+    junk(net, range(3, 40), 'alice', { rev: 1000, threshold: 5, count: 5, ...(index ? { index } : {}) });
+    const real = globalThis.crypto.subtle.decrypt; let opens = 0;
+    globalThis.crypto.subtle.decrypt = function (...a) { if (++opens > 200) throw new Error('too many joins'); return real.apply(this, a); };
+    let got; try { got = await W.signInPortableWallet({ name: 'alice', pin: PIN, servers: net.servers, fetcher: net.fetcher }); }
+    finally { globalThis.crypto.subtle.decrypt = real; }
+    assert.deepEqual(got.seed, SEED);
+    assert.ok(opens <= 40, `${opens} decrypts`);
+  });
+}
+
+// kanban #6131: records that were not judged (locked, or waiting) and could be the player's own wallet decide before a stranger's records
+const tryAt = (net, i, name, k) => { const x = net.nodes[i], id = S.lookupId(x.node.pubkey, name); for (let j = 0; j < k; j++) assert.equal(x.svc.evaluate({ id: toHex(id), blinded: toHex(S.blindPin('000000', id, x.oprf.publicKey).blinded) }, '8.8.8.8').status, 200); };
+for (const [what, states, code] of [['locked', ['lock', 'lock', 'lock'], 'LOCKED'], ['waiting', ['wait', 'wait', 'wait'], 'WAIT'], ['one locked, two waiting', ['lock', 'wait', 'wait'], 'WAIT']]) {
+  test(`right password, own records ${what}, three planted records: not "wrong"`, async () => {
+    const net = network(6); await makeOn(net, 'alice'); junk(net, [3, 4, 5], 'alice');
+    states.forEach((st, i) => (st === 'lock' ? lockAt(net, i, 'alice') : tryAt(net, i, 'alice', 5)));
+    await assert.rejects(W.signInPortableWallet({ name: 'alice', pin: PIN, servers: net.servers, fetcher: net.fetcher }), (e) => e.code === W.SIGNIN_CODE[code]);
+  });
+}
+
+test('a wrong password with one own record locked, fewer than the threshold: "wrong"', async () => {
+  const net = network(3); await makeOn(net, 'alice'); lockAt(net, 0, 'alice');
+  await assert.rejects(W.signInPortableWallet({ name: 'alice', pin: '000000', servers: net.servers, fetcher: net.fetcher }), (e) => e.code === W.SIGNIN_CODE.WRONG);
+});
+
+// kanban #6131: the words ask every record there is, so one answer proves that this wallet has a record under the name
+test('unlock with every record asked: the owner is taken, another wallet\'s words are refused', async () => {
+  const net = network(3); await makeOn(net, 'alice');
+  const own = await W.unlockPortableWallet({ name: 'alice', seed: SEED, servers: net.servers, fetcher: net.fetcher, every: true, nowMs: () => net.now.t });
+  assert.deepEqual(own.map((u) => u.ok), [true, true, true]);
+  net.now.t += 1000;
+  const other = await W.unlockPortableWallet({ name: 'alice', seed: fill(32, 0x77), servers: net.servers, fetcher: net.fetcher, every: true, nowMs: () => net.now.t });
+  assert.deepEqual(other.map((u) => u.ok), [false, false, false]);
+});
+
+// kanban #6131: the login page's "words" button, its own handler run with stubs. The words of another wallet typed while the name field still
+// holds this name (the browser fills it in) change no mark: the mark is kept only once a server took this wallet's unlock under the name
+async function wordsGo(net, store, { name, seed }) {
+  const VP = readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
+  const from = VP.indexOf("  $('words-go').onclick"), to = VP.indexOf('  // LOGIN WITH NOSTR');
+  assert.ok(from > 0 && to > from, 'the handler found');
+  const els = new Map(), $ = (id) => { if (!els.has(id)) els.set(id, { value: id === 'name' ? name : '' }); return els.get(id); };
+  let unlocking; const forgot = [];
+  const env = { $, refusal: null, seedFromPhrase: () => ({ ok: true, seed }), say: () => {}, typedNwc: () => ({ uri: null }), nwc: null, stateBad: () => {}, store,
+    W: { ...W, forgetAccountServers: (o) => { forgot.push(o.name); return W.forgetAccountServers(o); }, unlockPortableWallet: (o) => W.unlockPortableWallet({ ...o, fetcher: net.fetcher, nowMs: () => net.now.t }) },
+    signed: (s, how, u) => { unlocking = u; }, servers: async () => net.servers };
+  new Function(...Object.keys(env), VP.slice(from, to))(...Object.values(env));
+  net.now.t += 1000; $('words-go').onclick(); await unlocking;
+  return { forgot, mark: W.keptWalletMark({ name, store }) };
+}
+for (const [what, words, down, kept] of [['of another wallet', fill(32, 0x77), false, false], ['of this wallet', SEED, false, true], ['of this wallet, no server answering', SEED, true, false]]) {
+  test(`words ${what} typed with this name: the mark ${kept ? 'is kept' : 'stays as it was'}, the right password signs in`, async () => {
+    const net = network(3); await makeOn(net, 'alice'); const store = memStore();
+    if (words === SEED) W.keepWalletMark({ name: 'alice', store, seed: fill(32, 0x33) });   // an older mark, to see the change
+    else W.keepWalletMark({ name: 'alice', store, seed: SEED });
+    const before = W.keptWalletMark({ name: 'alice', store });
+    if (down) for (const x of net.nodes) net.down.add(x.host);
+    const r = await wordsGo(net, store, { name: 'alice', seed: words });
+    assert.equal(r.mark, kept ? W.walletMarkOf(SEED) : before);
+    assert.deepEqual(r.forgot, kept ? ['alice'] : []);
+    net.down.clear();
+    if (words === SEED && !kept) return;
+    const got = await W.signInPortableWallet({ name: 'alice', pin: PIN, servers: net.servers, fetcher: net.fetcher, mark: r.mark });
+    assert.deepEqual(got.seed, SEED);
+  });
+}
+
+test('unlock with every record asked: the owner is said at the first ok, not after a server that hangs', async () => {
+  const net = network(3); await makeOn(net, 'alice');
+  let release; const gate = new Promise((x) => { release = x; });
+  let told; const first = new Promise((x) => { told = x; });
+  const fetcher = async (url, init) => { if (new URL(url).hostname === net.nodes[0].host) await gate; return net.fetcher(url, init); };
+  let done = false;
+  const all = W.unlockPortableWallet({ name: 'alice', seed: SEED, servers: net.servers, fetcher, every: true, nowMs: () => net.now.t, onOwner: () => told() }).then((u) => { done = true; return u; });
+  await first;
+  assert.equal(done, false);
+  release();
+  assert.deepEqual((await all).map((u) => u.ok), [true, true, true]);
+});
+
+/** kanban #6131: what a sign-in says - the wallet it opened, or the code and words of its error. */
+const saidBy = async (net, name, pin = PIN) => {
+  try { const r = await W.signInPortableWallet({ name, pin, servers: net.servers, fetcher: net.fetcher }); return `OPENED ${toHex(r.seed)}`; } catch (e) { return `${e.code}: ${e.message}`; }
+};
+const ownAt = (net, at, name, o = {}) => W.createPortableWallet({ name, pin: PIN, seed: SEED, servers: at.map((i) => net.servers[i]), fetcher: net.fetcher, random: rng, ...o });
+/** A stranger who knows only the name reads a public record and writes copies naming its owner key and blob, signed by auth keys of his own. */
+function authCopies(net, from, at, name) {
+  const v = net.nodes[from], vid = S.lookupId(v.node.pubkey, name);
+  const ev = v.svc.evaluate({ id: toHex(vid), blinded: toHex(S.blindPin('zzzzzz', vid, v.oprf.publicKey).blinded) }, '8.8.8.8');
+  const r = S.decodeSyncRecord(new Uint8Array(Buffer.from(ev.body.record, 'hex')));
+  for (const [k, i] of at.entries()) {
+    const x = net.nodes[i], id = S.lookupId(x.node.pubkey, name), auth = S.recordAuthKeyOf(rnd(32), id);
+    const rec = S.encodeSyncRecord({ version: S.SYNC_RECORD_VERSION, id, rev: r.rev, threshold: r.threshold, count: r.count, index: (k % r.count) + 1,
+      authPub: auth.pub, ownerPub: r.ownerPub, encShare: S.maskShare(rnd(64), id, rnd(32)), blob: r.blob }, { signer: S.SIGNER_AUTH, secret: auth.secret });
+    assert.equal(x.svc.put({ record: toHex(rec) }, 'stranger').status, 201, 'the server takes it for a free id');
+  }
+}
+
+test('kanban #6131: three auth-signed copies asked before my own records: my password opens my wallet', async () => {
+  const net = network(6); await ownAt(net, [3, 4, 5], 'alice'); authCopies(net, 3, [0, 1, 2], 'alice');
+  assert.equal(await saidBy(net, 'alice'), `OPENED ${toHex(SEED)}`);
+});
+
+test('kanban #6131: one auth-signed copy asked before my own records, two after the first of mine: my password opens my wallet', async () => {
+  const net = network(6); await ownAt(net, [2, 4, 5], 'alice'); authCopies(net, 2, [0, 1, 3], 'alice');
+  assert.equal(await saidBy(net, 'alice'), `OPENED ${toHex(SEED)}`);
+});
+
+test('kanban #6131: 2 of 2, one own record locked, three planted: the right password is not told wrong', async () => {
+  const net = network(20); const c = await ownAt(net, [0], 'alice', { servers: net.servers.slice(0, 2), fewOk: true }); assert.equal(c.count, 2);
+  lockAt(net, 0, 'alice'); junk(net, [3, 4, 5], 'alice');
+  assert.match(await saidBy(net, 'alice'), /^locked: /);
+});
+
+test('kanban #6131: two of my three servers silent, three planted: the right password is not told wrong; all answering, a wrong one is', async () => {
+  const net = network(6); await ownAt(net, [0, 1, 2], 'alice'); junk(net, [3, 4, 5], 'alice');
+  assert.equal(await saidBy(net, 'alice', '000000'), 'wrong-name-or-pin: Wrong username or password.');
+  net.down.add(net.nodes[0].host); net.down.add(net.nodes[1].host);
+  assert.equal(await saidBy(net, 'alice'), `records-unread: ${SILENT_SAY}`);
+});
+
+// kanban #6131: the login page's own "words" handler and its own signed(), on a clock the test moves (the page's timers and the door waits)
+const SILENT_SAY = "Either the password is wrong, or nodes with this name's records do not answer. Try again in a minute, or sign in with your 12 or 24 words.";
+const pageCut = (VP, from, to) => { const a = VP.indexOf(from), b = VP.indexOf(to); assert.ok(a > 0 && b > a, `found ${from}`); return VP.slice(a, b); };
+const pageSrc = () => readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
+function fakeClock(t) {
+  let now = 0; const due = [];
+  const set = (fn, ms) => { due.push({ at: now + ms, fn }); };
+  const settle = async () => { for (let i = 0; i < 50; i++) await new Promise((r) => setImmediate(r)); };
+  const to = async (at) => {
+    for (;;) { await settle(); due.sort((a, b) => a.at - b.at); if (!due.length || due[0].at > at) break; const d = due.shift(); now = d.at; d.fn(); }
+    now = at; await settle();
+  };
+  t.mock.method(AbortSignal, 'timeout', (ms) => { const c = new AbortController(); set(() => c.abort(), ms); return c.signal; });
+  return { set, to };
+}
+async function wordsSignIn(t, net, { dead = [], listAt = 0 } = {}) {
+  const VP = pageSrc(), clock = fakeClock(t), store = memStore(), sent = []; let moved = false;
+  const src = pageCut(VP, '  const signed = async', '  // EVERY STEP OF A SIGN-IN') + pageCut(VP, "  $('words-go').onclick", '  // LOGIN WITH NOSTR');
+  const els = new Map(), $ = (id) => { if (!els.has(id)) els.set(id, { value: id === 'name' ? 'alice' : '' }); return els.get(id); };
+  const fetcher = (url, init = {}) => {
+    const u = new URL(url);
+    if (dead.some((i) => net.nodes[i].host === u.hostname)) return new Promise((_, no) => init.signal.addEventListener('abort', () => no(new Error('timed out'))));
+    if (u.pathname === '/sync/unlock') sent.push(u.hostname);
+    return net.fetcher(url, init);
+  };
+  const env = { $, refusal: null, seedFromPhrase: () => ({ ok: true, seed: SEED }), say: () => {}, typedNwc: () => ({ uri: null }), nwc: null, stateBad: () => {}, store,
+    W: { ...W, unlockPortableWallet: (o) => W.unlockPortableWallet({ ...o, fetcher, nowMs: () => net.now.t }) },
+    servers: () => new Promise((res) => clock.set(() => res(net.servers), listAt)), setTimeout: clock.set,
+    nostrIn: null, seedMade: null, hex: toHex, newWalletMs: 0, seed: null, rememberKv: null, pocket: null, redirectMode: false, checked: null,
+    goNodeSite: () => { moved = true; }, runApp: () => { moved = true; } };
+  new Function(...Object.keys(env), src)(...Object.values(env));
+  net.now.t += 1000; $('words-go').onclick();
+  return { to: clock.to, sent, moved: () => moved, mark: () => W.keptWalletMark({ name: 'alice', store }) };
+}
+
+test('kanban #6131: words with one dead server: the probe gives up after 3 s and the page moves on', async (t) => {
+  const net = network(3); await makeOn(net, 'alice');
+  const r = await wordsSignIn(t, net, { dead: [0] });
+  await r.to(2999);
+  assert.deepEqual([r.sent.length, r.moved()], [2, false]);
+  await r.to(3000);
+  assert.equal(r.moved(), true);
+});
+
+test('kanban #6131: words with a slow server list: the unlock is still sent before the page moves on', async (t) => {
+  const net = network(3); await makeOn(net, 'alice');
+  const r = await wordsSignIn(t, net, { listAt: 6000 });
+  await r.to(5999);
+  assert.deepEqual([r.sent.length, r.moved()], [0, false]);
+  await r.to(6000);
+  assert.deepEqual([r.sent.length, r.moved(), r.mark()], [3, true, W.walletMarkOf(SEED)]);
+});
+
+test('kanban #6131: words with no server list: the page moves on after 8 s', async (t) => {
+  const net = network(3); await makeOn(net, 'alice');
+  const r = await wordsSignIn(t, net, { listAt: 60000 });
+  await r.to(7999);
+  assert.equal(r.moved(), false);
+  await r.to(8000);
+  assert.equal(r.moved(), true);
+});
+
+test('kanban #6131: words with a list at once and servers that hang after their probe: the page moves on 4 s after the list', async (t) => {
+  const net = network(3); await makeOn(net, 'alice');
+  const real = net.fetcher; net.fetcher = (url, init) => (new URL(url).pathname === '/sync/unlock' ? new Promise(() => {}) : real(url, init));
+  const r = await wordsSignIn(t, net, { listAt: 1000 });
+  await r.to(4999);
+  assert.equal(r.moved(), false);
+  await r.to(5000);
+  assert.equal(r.moved(), true);
+});
+
+// kanban #6131: the page's own sign-in handler with servers kept on this device - the silent case is said once, no second round of tries
+test('kanban #6131: silent nodes with kept servers: the true words are shown, no try spent again, the next try asks all servers', async () => {
+  const net = network(6); await ownAt(net, [0, 1, 2], 'alice'); junk(net, [3, 4, 5], 'alice');
+  net.down.add(net.nodes[0].host); net.down.add(net.nodes[1].host);
+  const els = new Map(), $ = (id) => { if (!els.has(id)) els.set(id, { value: { name: 'alice', pin: PIN }[id] || '' }); return els.get(id); };
+  let asked = 0, forgot = 0, shown = null;
+  const step = () => {};
+  const env = { $, refusal: null, typedNwc: () => ({ uri: null }), nwc: null, stateOk: () => {}, stateBad: (x) => { shown = x; }, store: memStore(),
+    stepsList: () => ({ step, fail: step, done: step }), mayHoldShares: () => null, localOk: false, servers: async () => net.servers,
+    W: { ...W, keptAccountServers: () => net.servers, forgetAccountServers: () => { forgot++; },
+      signInPortableWallet: (o) => { asked++; return W.signInPortableWallet({ ...o, fetcher: net.fetcher }); } },
+    SIGNIN_PROBE_MS: 4000, SIGNIN_LIMIT_MS: 90000, signed: () => { shown = 'OPENED'; } };
+  new Function(...Object.keys(env), pageCut(pageSrc(), "  $('signin').onclick", '  // ONE CREATION AT A TIME'))(...Object.values(env));
+  await $('signin').onclick();
+  assert.deepEqual([shown, asked, forgot], [SILENT_SAY, 1, 1]);
+});
+
+test('kanban #6131: two planted locked records: a wrong password is told both, that it may be wrong or the wallet locked', async () => {
+  const net = network(5); await ownAt(net, [0, 1, 2], 'alice'); junk(net, [3, 4], 'alice'); lockAt(net, 3, 'alice'); lockAt(net, 4, 'alice');
+  net.now.t += 30 * 86400e3;
+  assert.equal(await saidBy(net, 'alice', '000000'), 'locked: Either the password is wrong, or this wallet is locked after too many tries. Check the password, or open the wallet with your 12 or 24 words.');
+});
+
+test('kanban #6131: right password, my three records locked, one planted record waits: the lock or the words are named', async () => {
+  const net = network(6); await ownAt(net, [0, 1, 2], 'alice'); junk(net, [3, 4, 5], 'alice');
+  for (const i of [0, 1, 2]) lockAt(net, i, 'alice');
+  tryAt(net, 5, 'alice', 5); for (const s of [0, 1, 2, 3]) { net.now.t += SYNC_TRY_SPACING_MS[s]; tryAt(net, 5, 'alice', 1); }
+  const said = await saidBy(net, 'alice');
+  assert.match(said, /others have locked this wallet\. Try again .*, or open it with your 12 or 24 words/);
+});
+test('kanban #6131: my wallet moved, the servers this device keeps are locked: the second press asks the new servers', async () => {
+  const net = network(6); await ownAt(net, [0, 1, 2], 'alice');
+  net.down.add(net.nodes[0].host); net.down.add(net.nodes[1].host);
+  // the third server alone cannot open: move with one server down, twice
+  net.down.delete(net.nodes[1].host);
+  const all = () => W.signInPortableWallet({ name: 'alice', pin: PIN, servers: net.servers, fetcher: net.fetcher });
+  let r = await again(net, 'alice', await all());
+  net.down.delete(net.nodes[0].host); net.down.add(net.nodes[1].host);
+  r = await again(net, 'alice', await all()); net.down.clear();
+  for (const i of [0, 1, 2]) lockAt(net, i, 'alice');
+  const els = new Map(), $ = (id) => { if (!els.has(id)) els.set(id, { value: { name: 'alice', pin: PIN }[id] || '' }); return els.get(id); };
+  let kept = net.servers.slice(0, 3), shown = null; const step = () => {};
+  const env = { $, refusal: null, typedNwc: () => ({ uri: null }), nwc: null, stateOk: () => {}, stateBad: (x) => { shown = x; }, store: memStore(),
+    stepsList: () => ({ step, fail: step, done: step }), mayHoldShares: () => null, localOk: false, servers: async () => net.servers,
+    W: { ...W, keptAccountServers: () => kept, forgetAccountServers: () => { kept = null; }, keepAccountServers: () => {}, signInPortableWallet: (o) => W.signInPortableWallet({ ...o, fetcher: net.fetcher }),
+      resharePortableWallet: async () => ({}) },
+    SIGNIN_PROBE_MS: 4000, SIGNIN_LIMIT_MS: 90000, signed: () => { shown = 'OPENED'; } };
+  new Function(...Object.keys(env), pageCut(pageSrc(), "  $('signin').onclick", '  // ONE CREATION AT A TIME'))(...Object.values(env));
+  for (let k = 0; k < 2; k++) await $('signin').onclick();
+  assert.equal(shown, 'OPENED');
 });

@@ -21,7 +21,9 @@ import { bondTransaction, advertUpdateTransaction } from '../../arena-protocol/t
 import { chainOf } from '../../arena-protocol/tools/chainview.js';
 import { NEXTBLOCK_GAME_ID } from '../../nextblock/plugin/nextblock.js';
 import { tweakPoint, bondSetFor } from '../src/curve.js';
-import { bondsInReach, createSlashStarter } from '../src/slash-start-run.js';
+import { gathersOf } from './census-sign-gathered.js';
+const { bondsInReach, createSlashStarter } = await import('../src/slash-start-run.js');   // after the spy above
+const { seatUrl } = await import('../src/census-sign.js');
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const tag = (n) => taggedHash('ARENA/test/StepOutSlash', Uint8Array.of(n));
@@ -76,12 +78,12 @@ const said = { ok: true, kind: 'named', roundId: null, contract: null, nodePubke
 const judge = Object.assign(async () => ({ verdict: true, why: 'stands' }), { read: () => said });
 
 /** One pass of a seat that holds a true proof and all of the census key's shares: it files, and signs as the holder it asks. */
-async function startOf(at, tip) {
+async function startOf(at, tip, over = {}) {
   const census = censusAt(at, tip), sent = [], logs = [];
   const starter = createSlashStarter({ key: holder, network: 'regtest', db: new DatabaseSync(':memory:'), store: { held: () => held }, thresholdOf: () => 4, totalOf: () => 8, tipHeight: async () => tip,
     entriesAtTip: async () => census.entries, bondsAtTip: async () => bondsInReach(census), heldProofs: async () => [{ proofId, bytes: proofBytes, seenMs: 0 }], bytesOf: () => null, judge,
     holdsFor: () => ({ holds: [{ script: built.hold.script }], presig, holdScript: built.hold.script }), feeCoin: async (_spk, value) => ({ ok: true, txid: 'ab'.repeat(32), vout: 0, value: BigInt(value) }),
-    send: async (hex) => { sent.push(hex); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, urlsOf: () => [], fetchFn: async () => { throw new Error('no peer'); }, stepMs: 0, log: (l) => logs.push(l) });
+    send: async (hex) => { sent.push(hex); return toHex([...parseTransaction(fromHex(hex)).txid].reverse()); }, urlsOf: () => [], fetchFn: async () => { throw new Error('no peer'); }, stepMs: 0, log: (l) => logs.push(l), ...over });
   await starter.pass();
   return { census, sent, logs };
 }
@@ -105,3 +107,27 @@ test('#7187 a bond spent by its owner is not in reach, nor an output the census 
   assert.equal(bondsInReach({ entries: [], excluded: [out({ script: undefined }), out({ advert: undefined }), out({ advert: { ...e.advert, bondScriptTemplateVersion: 2 } })] }).length, 0);
   assert.equal(bondsInReach({ entries: [e], excluded: [out({ vout: 1 })] }).length, 2);
 });
+
+const urlsOf = (entries) => entries.map((e) => seatUrl(e.advert.endpoint));
+const generationAt = () => ({ epoch: 3, height: 1 });
+const holdersOf = async () => [{ key: toHex(holder), ids: [1, 2, 3, 4, 5, 6, 7] }, { key: toHex(accused), ids: [8] }];
+
+test('the slash start is asked with the generation its holders sign with, and the total the node reads (kanban #6184)', { timeout: 60000 }, async () => {
+  const before = gathersOf(undefined).length;
+  const r = await startOf(bonded, START, { generationAt, holdersOf, urlsOf });
+  assert.equal(r.sent.length, 1, r.logs.join(' | '));
+  const mine = gathersOf(undefined).slice(before);
+  assert.equal(mine.length, 1);
+  const [{ generation, total }] = mine;
+  assert.deepEqual([generation.epoch, generation.total, total], [3, 8, 8]);
+  assert.deepEqual(generation.holders.map((h) => [h.key, h.ids, h.url]), [[toHex(accused), [8], urlsOf(r.census.entries)[0]]]);
+});
+
+for (const [name, over] of [['holdersOf', { generationAt, holdersOf: async () => { throw new Error('not read'); } }], ['generationAt', { generationAt: () => { throw new Error('not read'); }, holdersOf }]]) {
+  test(`a slash start is filed where ${name} throws: no generation is named (kanban #6184)`, { timeout: 60000 }, async () => {
+    const before = gathersOf(undefined).length;
+    const r = await startOf(bonded, START, { ...over, urlsOf });
+    assert.equal(r.sent.length, 1, r.logs.join(' | '));
+    assert.deepEqual(gathersOf(undefined).slice(before).map((g) => g.generation), [null]);
+  });
+}

@@ -66,11 +66,12 @@ test('#1489 sm9 federation-1: an evacuation that stopped with every note still t
     return migrateFromDraining({ from, to, record: { status: f.status, successorId: toId }, toFederationId: toId, fromFederationId: fromId,
       storage, onState, chunkMsat, gateways });
   };
-  const ARENACLIENT = { toHex: hex, evacuatePlayerWallet, safeFederation, ledgerFederations: () => [OLD], federationIsKnown: () => true, federationConfirmed: () => true };
+  const ARENACLIENT = { toHex: hex, evacuatePlayerWallet, safeFederation, ledgerFederations: () => [OLD], federationIsKnown: () => true, federationConfirmed: () => true,
+    mayMoveByItself: async () => ({ ok: true }) };   // kanban #8017: the census stands here; move-by-itself-8017.test.js holds that decision
   const window = { ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }), ARENA_BROWSER_STORE: () => ({}), ARENA_LEDGER_GATEWAYS: [] };
   const quiet = { log: () => {}, warn: () => {} };
-  const run = new Function('window', 'ARENACLIENT', 'walletSeed', 'vault', 'console', HTML.slice(a, b) + '\nreturn window.ARENA_EVACUATE;');
-  const evacuate = run(window, ARENACLIENT, () => new Uint8Array(32).fill(7), () => null, quiet);
+  const run = new Function('window', 'ARENACLIENT', 'walletSeed', 'vault', 'console', 'location', HTML.slice(a, b) + '\nreturn window.ARENA_EVACUATE;');
+  const evacuate = run(window, ARENACLIENT, () => new Uint8Array(32).fill(7), () => null, quiet, { origin: '' });
   const all = new Map([[OLD, { federation: OLD, status: 'DRAINING', successorId: NEW, invite: 'inv-old' }], [NEW, { federation: NEW, status: 'OPEN', load: 0.1, invite: 'inv-new' }]]);
 
   // status read 1: the gateway refunds every send - the move stops, nothing moved, the notes all still in OLD

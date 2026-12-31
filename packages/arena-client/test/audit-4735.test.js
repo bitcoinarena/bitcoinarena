@@ -41,7 +41,7 @@ test('a stranger link\'s three unbonded hosts do not stop the page from asking i
   const r = await buildNodeList({ extra: [EVIL[0]] });
   assert.equal(r.chain.ok, false, 'the stranger hosts gave no census to check');
   const askedCompiled = asked.some((u) => compiledRoots.includes(new URL(u).origin));
-  const kept = JSON.parse(mem.get('arena.verify.nodes') || '[]').map((n) => n.endpoint);
+  const kept = JSON.parse(mem.get('arena.verify.nodes.2') || '[]').map((n) => n.endpoint);
   console.log('compiled hints asked:', askedCompiled, '| kept for the next visit:', kept, '| listed:', [...r.listed, ...r.apart].map((n) => n.endpoint));
   assert.ok(askedCompiled, 'the bundle\'s compiled hints (honest nodes) were never asked: three self-declared stranger operators ended the hint search');
   assert.deepEqual(kept.filter((e) => EVIL.includes(e)), [], 'stranger hosts the chain never checked were kept as arena.verify.nodes for every later visit');

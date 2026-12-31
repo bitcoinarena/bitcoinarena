@@ -5,17 +5,15 @@
 // signed, or one under another key, made the seat fan out to every seat of the network, and each of those read and answered its FINALs.
 // SAFE: the buyer's signature is checked at the door; an unsigned or forged purchase is refused before any seat is asked, an honest one
 // is still checked against every seat's served list, kept and handed on.
-import { test } from 'node:test';
+import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { serve } from '../src/server.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { donationContractFields } from '../src/stake-lock-signer-node.js';
 import { testDevKey } from './plugins/sign.js';
-import { opts } from './window-fixture.js';
 import { signManifest } from '../../arena-donor/src/manifest-sign.js';
 import { NEXTBLOCK, TRUCK_CORE_HASH, TRUCK_V3_CONFIG_HASH } from '../../nextblock/plugin/nextblock.js';
 import { BLOCK_TICKS } from '../../nextblock/src/rules/gate.js';
@@ -28,6 +26,13 @@ import { donationSetId, vestedShares } from '../../arena-protocol/src/donation.j
 import { encodePurchase, purchaseId, purchaseImage, purchaseOutputs } from '../../arena-protocol/src/purchase.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+
+// kanban #7598: the end of the purchase layouts before 38 is a block height; the test gives it at the door
+const end = { on: false };
+const purchaseServedModule = await import('../src/purchase-served.js');
+mock.module('../src/purchase-served.js', { namedExports: { ...purchaseServedModule, purchaseLayoutEnded: () => end.on } });
+const { serve } = await import('../src/server.js');
+const { opts } = await import('./window-fixture.js');   // it imports server.js too: after the mock
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const DEV = testDevKey('items dev 4020');
@@ -115,5 +120,23 @@ test('an unsigned or forged item purchase is refused at the door and asks no oth
     assert.ok(peer.seen.includes('POST /item-purchase'), 'the honest purchase is handed on to the other seat');
     const items = await (await fetch(`${at0}/items?player=${toHex(p.playerPubkey)}`)).json();
     assert.deepEqual(items.items.map((x) => x.itemId), ['large-truck'], 'the buyer owns the item');
+    // KEPT HERE (kanban #7598): handed again it is answered before any other seat is asked - also once its layout has ended
+    for (const ended of [false, true]) {
+      end.on = ended; peer.seen.length = 0;
+      const [s2, b2] = await post(toHex(schnorr.sign(purchaseId(p), BUYER)));
+      assert.equal(s2, 200, `the kept purchase, layout ended ${ended} (${b2})`);
+      assert.deepEqual(JSON.parse(b2), { id: toHex(purchaseId(p)), kept: 'held' });
+      await new Promise((ok) => setTimeout(ok, 100));
+      assert.deepEqual(peer.seen, [], `the kept purchase made the seat ask the other seat ${peer.seen.join(', ')}`);
+    }
+    // A NEW ONE OF AN ENDED LAYOUT is refused before any seat is asked
+    const q = { ...p, txid: b32(0x7b) };
+    peer.seen.length = 0;
+    const res = await fetch(`${at0}/item-purchase`, { method: 'POST', body: JSON.stringify({ purchase: toHex(encodePurchase(q)), signature: toHex(schnorr.sign(purchaseId(q), BUYER)) }) });
+    const why = await res.text();
+    assert.equal(res.status, 422, why);
+    assert.match(why, /purchase layout/);
+    await new Promise((ok) => setTimeout(ok, 100));
+    assert.deepEqual(peer.seen, [], `the purchase of an ended layout made the seat ask the other seat ${peer.seen.join(', ')}`);
   } finally { await d.close(); await peer.close(); }
 });

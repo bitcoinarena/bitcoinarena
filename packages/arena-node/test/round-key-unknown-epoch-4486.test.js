@@ -13,7 +13,7 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Dkg, keyEpochId } from '../src/dkg.js';
-import { keyEpochTrigger, keyEpochToJoin, parseOpenEpoch, KEY_EPOCH_SHORT_MS } from '../src/key-epochs.js';
+import { keyEpochTrigger, keyEpochToJoin, parseOpenEpoch, keyEpochSlotAt, keyEpochSlotStart, KEY_EPOCH_SHORT_MS } from '../src/key-epochs.js';
 import { roundKeyHeld, roundLockKeyOf } from '../src/settlement.js';
 import { feldmanGroup, tweakPoint } from '../src/curve.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
@@ -29,7 +29,8 @@ const K5 = { needed: 5 };
 const RID = new Uint8Array(32).fill(0x45);
 
 function committee({ size = 7 } = {}) {
-  const clock = { now: 1_000_000 };
+  // kanban #6202 (ruling 22024): an epoch's number and start come from the clock alone, in slots from a fixed moment: the clock is inside one
+  const clock = { now: keyEpochSlotStart(100) + 2 * 60000 };   // 30 minutes on is then in the first half of the next slot
   const dkgs = [];
   const dead = new Set();
   const fetcherOf = () => async (url, o = {}) => {
@@ -110,15 +111,15 @@ async function liveTableKey() {
   return { c, key0 };
 }
 
-/** Open epoch `e` at `opener` (the clock its trigger names) and let `joiners` hear of it, as keyEpochWatch does from the opener's header. */
-function openAndJoin(c, e, opener, joiners) {
-  const clockMs = Math.ceil(c.clock.now / 60000) * 60000;
-  const o = c.dkgs[opener].openKeyEpoch(c.nodes, e, clockMs);
+/** Open the running slot's epoch at `opener` (its number and start) and let `joiners` hear of it, as keyEpochWatch does from the opener's header. */
+function openAndJoin(c, opener, joiners) {
+  const { keyEpoch, clockMs } = keyEpochSlotAt(c.clock.now);
+  const o = c.dkgs[opener].openKeyEpoch(c.nodes, keyEpoch, clockMs);
   assert.equal(o.ok, true, o.why);
-  const header = `${e}:${o.seatingCloseMs}`;
+  const header = `${keyEpoch}:${o.seatingCloseMs}`;
   for (const j of joiners) {
-    const join = keyEpochToJoin([parseOpenEpoch(header)], { openNow: c.dkgs[j].keyEpochOf(c.nodes), clockOf: (k) => c.dkgs[j].keyEpochClockOf(c.nodes, k) });
-    assert.ok(join, `member ${j} joins key epoch ${e}`);
+    const join = keyEpochToJoin([parseOpenEpoch(header)], { openNow: c.dkgs[j].keyEpochOf(c.nodes), nowMs: c.clock.now });
+    assert.deepEqual(join, { keyEpoch, clockMs }, `member ${j} joins the slot's key epoch`);
     assert.equal(c.dkgs[j].openKeyEpoch(c.nodes, join.keyEpoch, join.clockMs).ok, true);
   }
   return o;
@@ -129,7 +130,7 @@ test('sm1-round-1: the returned epoch-0 holder picks the same round key as every
   c.dead.add(4); c.dead.delete(5);
   const live = [0, 1, 2, 3, 5];
   c.clock.now += KEY_EPOCH_SHORT_MS;
-  const o = openAndJoin(c, 1, 0, [1, 2, 3, 5]);
+  const o = openAndJoin(c, 0, [1, 2, 3, 5]);
   await c.settle(2, 1000);
   c.clock.now = Math.max(c.clock.now, o.seatingCloseMs + DEADLINE);
   await c.settleUntil(live, 1);
@@ -144,7 +145,7 @@ test('sm1-round-1: the returned epoch-0 holder picks the same round key as every
   const at = (i) => toHex(roundLockKeyOf(r, RID, c.dkgs[i], c.nodes)).slice(0, 16);
   const before = at(4);
   console.log(`  returned holder 4: claimKeyEpoch(K0)=${c.dkgs[4].claimKeyEpoch(c.nodes, key0)} claimKeyEpoch(K1)=${c.dkgs[4].claimKeyEpoch(c.nodes, key1)}; round key at 0: ${at(0)}, at 4: ${before} (K0 ${toHex(key0).slice(0, 16)}, K1 ${toHex(key1).slice(0, 16)})`);
-  const join = keyEpochToJoin([parseOpenEpoch(`1:${o.seatingCloseMs}`)], { openNow: c.dkgs[4].keyEpochOf(c.nodes), clockOf: (k) => c.dkgs[4].keyEpochClockOf(c.nodes, k) });
+  const join = keyEpochToJoin(live.map((i) => ({ key: `n${i}`, ...parseOpenEpoch(`${o.keyEpoch}:${o.seatingCloseMs}`) })), { openNow: c.dkgs[4].keyEpochOf(c.nodes), nowMs: c.clock.now });
   if (join) c.dkgs[4].openKeyEpoch(c.nodes, join.keyEpoch, join.clockMs);
   await c.settle(4, WINDOW);
   console.log(`  after it joined epoch 1 and ran 4 windows: claimKeyEpoch(K1) at 4 = ${c.dkgs[4].claimKeyEpoch(c.nodes, key1)}; round key at 4: ${at(4)}; roundKeyHeld at 4: ${(() => { const h = roundKeyHeld(c.dkgs[4], r, RID, c.nodes); return h.ok ? 'ok' : h.why; })()}`);

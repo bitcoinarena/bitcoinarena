@@ -168,7 +168,7 @@ const sliceOf = (head) => { const at = TEXT.indexOf(head); assert.ok(at >= 0, he
 
 test('the page\'s bare root boots from the hints with no daily.json: kept nodes first, then the compiled hints', async () => {
   const asked = [];
-  const store = new Map([['arena.nodes.lobby', JSON.stringify(['https://kept.example'])]]);
+  const store = new Map([['arena.nodes.lobby.2', JSON.stringify(['https://kept.example'])]]);
   const window = { ARENA_BROWSER_STORE: () => ({ getItem: (k) => store.get(k) || null }), ARENA_BOOTSTRAP_HINTS: ['https://c1.example', 'https://c2.example'] };
   const n = net({
     'https://kept.example': { roles: { node: k64('1'), nodes: [] } },

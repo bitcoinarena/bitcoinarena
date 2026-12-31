@@ -20,6 +20,7 @@ import { settlementCommitBody, signSettlementCommit } from '../../arena-protocol
 import { TAG } from '../../arena-protocol/src/constants.js';
 import { DELIVERED, FAILED, computePayoutTable } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
+import { ackAskStands } from './seat-ask.js';
 import { toHex, fromHex, sha256, taggedHash } from '../../arena-protocol/src/hash.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 
@@ -93,6 +94,7 @@ function world({ down = [], spoil = [] } = {}) {
     const ask = opts.headers && opts.headers['x-settlement-ask'] ? fromHex(opts.headers['x-settlement-ask']) : null;
     const answer = (got, bytes, headers = {}) => ({ ok: got.ok, status: got.ok ? 200 : got.status || 409, text: async () => got.why || '',
       arrayBuffer: async () => bytes, headers: { get: (h) => headers[h] || null } });
+    if (u.pathname === '/settle-ack' && !ackAskStands(u, opts.headers, seatKeys)) return answer({ ok: false, status: 403, why: 'bad ack ask' });   // the asker signs its ack ask (kanban #7903)
     if (u.pathname === '/settle-ack') { const got = await ls.ack(r8, { txid: u.searchParams.get('txid'), fallback }); return answer(got, got.bytes); }
     if (u.pathname === '/settle-commit') {
       const got = await ls.commit(r8, { txid: u.searchParams.get('txid'), acks: body, door: true, ask, fallback });

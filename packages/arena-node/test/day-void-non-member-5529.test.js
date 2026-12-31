@@ -18,7 +18,7 @@ const keys = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => { const secret = new Uint8Array
 const committee = keys.slice(0, 7), outsider = keys[7];
 const bytes = encodeRoundContract({ ...decodeRoundContract(Buffer.from(CONTRACT_HEX, 'hex')), nodes: committee.map((k) => k.pubkey), gameVerifySlots: 7, startTimeMs: BigInt(START) });
 const rid = roundIdOf(decodeRoundContract(bytes));
-const seat = (key) => new DayLevel({ identity: key, get: () => ({ contract: bytes }) }, { dayRound: () => true });
+const seat = (key) => new DayLevel({ identity: key, get: () => ({ contract: bytes }) }, { dayRound: () => true, now: () => START + 1000 });   // in the round's first hour: a level posted later is no answer of one seat (kanban #6107)
 
 function certificate() {
   const readingId = dayLevelReadingId({ roundId: rid, dayStartS: DAY, candles });

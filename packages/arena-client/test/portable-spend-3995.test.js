@@ -12,6 +12,7 @@ import { openPlayerWallet, walletStoreFor, walletSecretFor, setElsewhereSettleMs
 
 setElsewhereSettleMs(5);
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { sha256, toHex } from '../../arena-protocol/src/hash.js';
 
 const INVITE = 'fed11qgqzc2nhwden5te0vejkg6tdd9h8gepwvejkg6tdd9h8garhduhx6at5d9h8jmn9wshxxmmd9uqqzgxg6s3evnr6m9zdxr6hxkdkukexpcs3mn7mj3g5pc5dfh63l4tj6g9zk4er';
 const storage = () => { const m = new Map(); return { m, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k),
@@ -141,4 +142,31 @@ test('#6019 spent elsewhere, and other steps running: e-cash, an invoice in, a t
 test('#6019 the payment that was itself refused as spent leaves its step for a moment: waited for, then recovered and paid', async () => {
   setElsewherePaysMs(2000); let first = true; const { F, w } = await stale([], { client: (own) => ({ withdraw: async () => { if (!first) return 'paid'; first = false; own.put(OUT('0000'), '00'); setTimeout(() => own.remove(OUT('0000')), 250); throw new Error('invalid input: 0-The note is already spent'); } }) });
   assert.equal(await w.withdraw('lnbc1', '1'), 'paid'); assert.equal(F.recovers(), 1);
+});
+
+// kanban #7958: A FAILED PAYMENT IS PAID BACK BY A TRANSACTION. Its send step has ended (a2 <operation> 0000 ...), and until the refund is accepted only the
+// transaction's running step is left: the store is not emptied before that, and no copy that holds it is written over
+const ENDED = `a2${OP}0000fd0213${OP}c93725f3d1250400`, REFUND = `a1${OP}fdffff${OP}00fd066b030254009486d1`;
+test('#7958 spent elsewhere while a refund is on its way: its step stays, the player is told why, and once the refund is accepted the wallet is read back as before', async () => {
+  setElsewherePaysMs(30);
+  for (const more of [[], ['ff0020aa']]) {   // also a wallet once recovered
+    const { F, w, st, has } = await stale([ENDED, REFUND, ...more]); await assert.rejects(w.sendEcash('300'), /a Lightning payment out of it is still running\. Nothing was paid now/);
+    assert.ok(has(REFUND), 'the refund step stays'); assert.equal(F.recovers(), 0);
+    st().remove(REFUND); assert.equal(JSON.parse(await w.sendEcash('300')).note, 'aa01c'); assert.equal(F.recovers(), 1);
+  }
+});
+test('#7958 a send step that ended with no transaction running, or a transaction step of another operation, holds nothing up', async () => {
+  setElsewherePaysMs(30);
+  for (const rows of [[ENDED], [ENDED, REFUND.replaceAll(OP, 'b'.repeat(64))], [`a2${OP}0001fd01af${OP}0020302a0000`, REFUND], [ENDED, `a2${OP}fdffff${OP}00fd066b030254009486d1`]]) {
+    const { F, w } = await stale(rows); assert.equal(JSON.parse(await w.sendEcash('300')).note, 'aa01c', rows.join().slice(0, 40)); assert.equal(F.recovers(), 1);
+  }
+});
+test('#7958 a copy that holds a refund is not written over by a later read-back', async () => {
+  setElsewherePaysMs(30);
+  const { F, B, w } = await stale([]); const secret = walletSecretFor(seed, TEST_FEDERATION_ID);
+  const copy = `arena.walletstale.${toHex(TEST_FEDERATION_ID).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
+  const old = JSON.stringify({ atMs: 1, rows: [[ENDED, '00'], [REFUND, '00']] }); B.setItem(copy, old);
+  assert.equal(JSON.parse(await w.sendEcash('300')).note, 'aa01c'); assert.equal(F.recovers(), 1);
+  assert.equal(B.getItem(copy), old, 'the only way back of the refund stays');
+  assert.ok(B.getItem(`${copy}.after`), 'the newer copy stands beside it');
 });

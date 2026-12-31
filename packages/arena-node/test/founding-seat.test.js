@@ -119,7 +119,7 @@ test('load: every OPEN federation at or above 80 % of its cap for abandon_blocks
 // (it guards G, OPEN). A notice that does not stand, or that leaves the federation OPEN, triggers nothing.
 import { buildFederationRecord, statusFor } from '../../arena-protocol/src/federation-record.js';
 import { signDeparture } from '../../arena-protocol/src/absence.js';
-import { noticeTriggers, guardingOpenOf } from '../src/founding-seat.js';
+import { noticeTriggers, guardingOpenOf, openGuardingOf } from '../src/founding-seat.js';
 import { setTagNetwork } from '../../arena-protocol/src/tag-switch.js';
 setTagNetwork('testnet4');   // the tags its fixtures check are testnet4's: this process names its network (tag-switch.js, kanban #5012)
 
@@ -163,6 +163,16 @@ test('guardingOpenOf: an OPEN federation at load >= 1 holds nobody back (2026-10
   const bothSlot = (lf, lg) => [...guardingOpenOf({ entries: slotted, held: [{ federation: toHex(F), status: 'OPEN', load: lf }, { federation: toHex(G), status: 'OPEN', load: lg }], except: null })].sort();
   assert.deepEqual(bothSlot(4.33, 4.33), [], 'both overloaded and every node has a free slot: every guardian is free for a founding');
   assert.deepEqual(bothSlot(0.5, 0.5), all, 'a free slot frees nobody from a federation under load');
+});
+
+test('openGuardingOf: only a node the held record of an OPEN federation seats is its guard (kanban #8032)', () => {
+  const nodes = Array.from({ length: 10 }, (_, i) => ({ pubkey: key(`g${i}`).pub, operator: `gop${i}`, advert: { operatorId: `gop${i}`, guardianOf: [{ federationId: F, guardianKey: peerKeyOf(i) }] } }));
+  const record = { guardians: nodes.slice(0, 7).map((e, i) => ({ nodePubkey: e.pubkey, peerKey: peerKeyOf(i) })) };
+  const counted = openGuardingOf({ entries: nodes, held: [{ federation: toHex(F), status: 'OPEN', record }] });
+  assert.equal(counted.size, 7, 'the three the record does not seat are no guards');
+  assert.deepEqual([...counted.values()], [1, 1, 1, 1, 1, 1, 1]);
+  assert.equal(openGuardingOf({ entries: nodes, held: [{ federation: toHex(F), status: 'OPEN' }] }).size, 0, 'held without a record: nobody');
+  assert.equal(openGuardingOf({ entries: nodes, held: [{ federation: toHex(F), status: 'DRAINING', record }] }).size, 0, 'no OPEN federation: an empty map');
 });
 
 test('guardingOpenOf: operators whose adverts name a federation held OPEN, other than the one succeeded', () => {
@@ -253,7 +263,8 @@ test('a cohort (protocol 2026.0.14) while federation B is OPEN: ten new operator
   const entriesWith = (slot) => all.map((k, i) => ({ pubkey: k.pub, txid: taggedHash('TEST/ctx', Uint8Array.of(i)), vout: 0, bondSats: 1000000n,
     operator: `cop${i}`, advert: { operatorId: `cop${i}`, guardianCapable: true, guardianEndpoint: `wss://c${i}`, ...(i < 4 && slot ? { foundingSlot: true } : {}),
       guardianOf: i < 4 ? [{ federationId: Uint8Array.from(Buffer.from(bFed, 'hex')), guardianKey: new Uint8Array(33) }] : [] } }));
-  const held = [{ federation: bFed, status: 'OPEN', height: 300 }];
+  // B's record seats its four guardians: only those count as its guards (kanban #8032)
+  const held = [{ federation: bFed, status: 'OPEN', height: 300, record: { guardians: all.slice(0, 4).map((k) => ({ nodePubkey: k.pub, peerKey: new Uint8Array(33) })) } }];
   const run = async (slot) => {
     const cEntries = entriesWith(slot), w = { tip: 300 };
     const s = createFoundingSeat({ records: () => held, entriesAt: async (h) => (h >= 300 ? cEntries : cEntries.slice(0, 4)),

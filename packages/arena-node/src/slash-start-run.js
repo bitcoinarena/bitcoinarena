@@ -14,7 +14,7 @@ import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { tweakPoint } from './curve.js';
 import { bondKeyOf } from './bond-withdraw.js';
-import { createCensusSigner, gatherCensusSignature, rosterOfRecord } from './census-sign.js';
+import { createCensusSigner, gatherCensusSignature, rosterOfRecord, signingGeneration, seatUrl } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { slashMark, SLASH_OFFENCE_CODE } from '../../arena-protocol/src/served-file.js';
 import { slashMarkOf } from '../../arena-protocol/src/census.js';
@@ -55,7 +55,7 @@ export const filerRank = (proofId, keys, me) => [...keys].sort((a, b) => (toHex(
  * THE REPAID FEE (sweep): `txOut(txid display, vout)` a confirmed unspent output { sats, script hex } or null (bitcoind's gettxout without the mempool); `returnScript()` this node's own wallet
  * script; `ownServed(start)` this seat's own GET /slash-release answer, if it built the release or the fallback itself.
  */
-export function createSlashStarter({ asker = null, key, network, db, store, thresholdOf, totalOf = () => null, tipHeight, entriesAtTip, bondsAtTip = entriesAtTip, heldProofs, bytesOf, judge, holdsFor, feeCoin, send, urlsOf, checkOther = null, feeSecret = () => schnorr.utils.randomSecretKey(), stepMs = 600000, judgeAgainMs = 600000, feeSats = 700n, fetchFn = fetch, now = Date.now, log = () => {},
+export function createSlashStarter({ asker = null, key, network, db, store, thresholdOf, totalOf = () => null, holdersOf = async () => [], generationAt = () => null, tipHeight, entriesAtTip, bondsAtTip = entriesAtTip, heldProofs, bytesOf, judge, holdsFor, feeCoin, send, urlsOf, checkOther = null, feeSecret = () => schnorr.utils.randomSecretKey(), stepMs = 600000, judgeAgainMs = 600000, feeSats = 700n, fetchFn = fetch, now = Date.now, log = () => {},
   txOut = null, returnScript = async () => null, ownServed = null, sweepEveryMs = 60000, feeFind = null }) {
   // kanban #4756: every answer a holder or peer gives this run (/census-sign, /slash-pegin, /slash-release, ...) is read up to a cap, whatever
   // fetch the caller handed in (server.js hands none: the default fetch caps no body)
@@ -220,7 +220,10 @@ export function createSlashStarter({ asker = null, key, network, db, store, thre
     if (!threshold) return { ok: false, why: `this seat reads no threshold for key ${keyHex.slice(0, 16)}` };
     const request = { proof: toHex(bytes), presig: toHex(presig), tx: txJson(tx), prevouts: coinsJson(prevouts) };
     const digest = slashStartDigest({ tx, prevouts, nodeKey, censusKey });
-    const got = await gatherCensusSignature({ asker, request, digest, publicKey: censusKey, threshold, urls: urlsOf(entries), own: store.held(censusKey) ? signer : null, fetchFn });
+    // the holders of the key's newest record are asked first, each by its own address (kanban #6184); where they give no signature, or are not read: every census seat, as before
+    const urls = urlsOf(entries), at = new Map((entries || []).filter((e) => e.advert?.endpoint).map((e) => [toHex(e.pubkey), seatUrl(e.advert.endpoint)]));
+    const generation = await signingGeneration({ keyHex, generationAt, holdersOf, urlOf: (k) => (urls.includes(at.get(k)) ? at.get(k) : null), me: toHex(key) });
+    const got = await gatherCensusSignature({ asker, request, digest, publicKey: censusKey, threshold, urls, generation, total: totalOf(keyHex), own: store.held(censusKey) ? signer : null, fetchFn });
     if (!got.ok) return got;
     const feeWitness = scriptPathWitness({ stack: [schnorr.sign(tapSighash({ ...tx, prevouts, inputIndex: 1, leafHash: fee.leafHash }), fee.secret)], script: fee.leaf, controlBlock: fee.control });
     const control = controlBlockFor('slash', bondKeyOf(nodeKey, entry.advert.bondMaturityHeight, network, censusKey, entry.advert.ownerPubkey)).controlBlock;

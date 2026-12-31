@@ -4,7 +4,7 @@
 // confirmed order waited its fixed 180 s (confirmJoin in index.html) and was answered "no seat took the entry in 180 s" at 13:04:18Z - the
 // game said "not asked". The join it had started went on and seated the entry at 13:04:20.97Z on all 7 seats, its money locked and refunded at
 // the close, and the game showed no order. confirmJoin was never given `mine` for orders, so the #5858 look for this page's own seated entry
-// never ran. Now: an order's entries are kept by its number (ARENA_ORDER_MADE) and passed as `mine`; past the wait, while the join it started is
+// never ran. Now: an order's entries are kept with its press (press.made) and passed as `mine`; past the wait, while the join it started is
 // still going, its own result is waited for, or the round's close, whichever comes first, before "not asked" is said.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
@@ -38,9 +38,9 @@ function acts({ closeInMs = 600000, held = [] } = {}) {
         const id = entryIds.find((e) => held.includes(e)); return id ? { entryId: id, heldBy: nodes.slice() } : null; } },
     openMoney: async () => ({ ok: true }),
     showTheLobbyIfOneWasNamed: async () => {
-      w.ARENA_LOBBY_ACT = { join: (id) => {
-        joins.push({ id, orderIndex: w.ARENA_PICK_CHOSEN && w.ARENA_PICK_CHOSEN.orderIndex });
-        w.ARENA_JOIN = { state: 'joining', why: '', stage: '', round: id, kindKnown: true };
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => {
+        joins.push({ id, orderIndex: press.orderIndex, press });
+        w.ARENA_JOIN = press.join = { state: 'joining', why: '', stage: '', round: id, kindKnown: true };
         w.ARENA_JOIN_ANSWER = { ok: true, why: '', code: '', round: id };
         return true;
       } };
@@ -51,11 +51,10 @@ function acts({ closeInMs = 600000, held = [] } = {}) {
   vm.createContext(w);
   vm.runInContext(PAGE.slice(a, b), w);
   w.showTheLobbyIfOneWasNamed();
-  // what index.html's order join does before its entry goes out: the entry kept by the round and the order's number, with the round's seats
-  const made = (index, id) => { const m = w.ARENA_ORDER_MADE = w.ARENA_ORDER_MADE || {}; const r = m[R + ':' + index] = m[R + ':' + index] || { entries: [], nodes: [] };
-    r.entries.push(id); r.nodes = NODES.slice(); };
-  // what the join does when the seats took the order: ARENA_PICKED under the order's number, and the join no longer 'joining'
-  const seated = (id) => { w.ARENA_PICKED = { round: R, entryIdHex: id, pick: 1, state: 'placed', orderIndex: Number(w.ARENA_PICK_CHOSEN.orderIndex) || 0 }; w.ARENA_JOIN.state = 'picked'; };
+  // what index.html's order join does before its entry goes out: the entry kept with its press, with the round's seats
+  const made = (press, id) => { const r = press.made = press.made || { round: R, entries: [], nodes: [] }; r.entries = r.entries.concat(id); r.nodes = NODES.slice(); };
+  // what the join does when the seats took the order: its press names the entry, and the join no longer 'joining'
+  const seated = (id) => { joins.at(-1).press.picked = { entryIdHex: id, state: 'placed' }; w.ARENA_JOIN.state = 'picked'; };
   return { w, joins, looked, made, seated, skip: (ms) => { off += ms; } };
 }
 const req = { kind: 'order', round: R, side: 1, price: 50, size: 2, expiry: 0, costSats: 100 };
@@ -68,7 +67,7 @@ test('#5979 the order\'s join seats its entry at 185 s -> the order is ok, with 
   const p = w.ARENA_CONFIRM_ACTS.order(req, { game: G, index: 0 });
   await wait(100);
   assert.equal(joins.length, 1);
-  made(0, E1);
+  made(joins.at(-1).press, E1);
   skip(185000);                 // the fixed 180 s have passed; the join it started is still going
   await wait(600);
   seated(E1);                   // the join's own result: the seats took the order
@@ -77,10 +76,10 @@ test('#5979 the order\'s join seats its entry at 185 s -> the order is ok, with 
 });
 
 test('#5979 the join still going at the round\'s close, its entry held by the seats -> ok with that entry (the #5858 look, given for orders)', async () => {
-  const { w, made, looked, skip } = acts({ closeInMs: 200000, held: [E1] });
+  const { w, joins, made, looked, skip } = acts({ closeInMs: 200000, held: [E1] });
   const p = w.ARENA_CONFIRM_ACTS.order(req, { game: G, index: 0 });
   await wait(100);
-  made(0, E1);
+  made(joins.at(-1).press, E1);
   skip(185000);
   await wait(400);
   skip(20000);                  // the round's close has passed, the join still says nothing
@@ -90,10 +89,10 @@ test('#5979 the join still going at the round\'s close, its entry held by the se
 });
 
 test('#5979 the join still going at the round\'s close, nothing held -> "no seat took the entry", by the close and not later', async () => {
-  const { w, made, skip } = acts({ closeInMs: 200000 });
+  const { w, joins, made, skip } = acts({ closeInMs: 200000 });
   const p = w.ARENA_CONFIRM_ACTS.order(req, { game: G, index: 0 });
   await wait(100);
-  made(0, E1);
+  made(joins.at(-1).press, E1);
   skip(185000);
   await wait(400);
   assert.deepEqual(plain(await settle(p, 300)), { pending: true }, 'waited while the join was going and the round open');
@@ -105,16 +104,8 @@ test('#5979 the join already over at 180 s -> said at once, and an earlier order
   const { w, made, skip } = acts({ held: [E0] });
   const p = w.ARENA_CONFIRM_ACTS.order(req, { game: G, index: 0 });
   await wait(100);
-  made(1, E0);                  // another order's number
+  made({}, E0);                 // another order's press
   w.ARENA_JOIN.state = 'refused';
   skip(185000);
   assert.deepEqual(plain(await settle(p, 3000)), { ok: false, why: 'no seat took the entry in 180 s' });
-});
-
-test('#5979 the order join keeps its entry by the round and the order\'s number before it goes out', () => {
-  const at = PAGE.indexOf('const made = window.ARENA_ORDER_MADE');
-  assert.ok(at > 0, 'the order join keeps its entries for the confirmation');
-  const near = PAGE.slice(at, at + 400);
-  assert.match(near, /named\.roundIdHex \+ ':' \+ \(Number\(chosen\.orderIndex\) \|\| 0\)/);
-  assert.ok(at < PAGE.indexOf('sent = await ARENACLIENT.submitPick({ entry, stakeLock', at), 'kept before the entry is sent');
 });

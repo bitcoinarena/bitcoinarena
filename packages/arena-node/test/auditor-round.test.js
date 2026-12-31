@@ -71,6 +71,12 @@ test('1. five seats signed the run the replay gives: the AUDIT is posted inside 
     assert.deepEqual([again.status, (await again.text()).trim()], [200, 'already held']);
     const stranger = await fetch(`${base}/audit`, { method: 'POST', body, headers: { 'x-audit-seat': key, 'x-audit-forward': '00'.repeat(64) } });
     assert.deepEqual([stranger.status, (await stranger.text()).trim()], [403, 'a forwarded AUDIT counts only from a seat of its round']);
+    // A THROW INSIDE THE DOOR IS NOT A NO (kanban #7818): 503, so the auditor asks again; 400 would count as a refusal
+    w.holder.round.db.exec('ALTER TABLE audits RENAME TO audits_away');
+    try {
+      const broken = await fetch(`${base}/audit`, { method: 'POST', body: body.slice() });
+      assert.equal(broken.status, 503, await broken.text());
+    } finally { w.holder.round.db.exec('ALTER TABLE audits_away RENAME TO audits'); }
     // AFTER THE CLOSE nothing more is taken
     skipTo(Number(win.closeMs) + 10);
     const late = await fetch(`${base}/audit`, { method: 'POST', body: body.slice() });
@@ -91,9 +97,14 @@ test('2. five seats signed a false run: the auditor files the objection, it hold
     w.sign('dissents', (r) => ({ score: r.score + 7 }));                 // five keys sign a run nobody played
     skipTo(Number(windowsOf(w.contract).openMs) + 1000);
     const did = await auditor.auditor.pass();
+    // THE OBJECTION RUNS BESIDE THE PASS (kanban #2596): the pass's report gets the seats' word when it ended, which is inside the window
+    await auditor.auditor.settled();
     console.log('  AUDIT PASS (2):', JSON.stringify(did));
+    assert.ok(auditor.round.now() < Number(windowsOf(w.contract).closeMs), 'every seat asked judged it before the window closed');
     const eid = w.runs.dissents.eid;
     assert.deepEqual(did, [{ round: toHex(w.rid), objected: toHex(eid), taken: true }], 'the objection for the false run, taken');
+    const noted = auditor.round.db.prepare('SELECT entry_id, taken FROM audit_objections').all().map((o) => [toHex(o.entry_id), o.taken]);
+    assert.deepEqual(noted, [[toHex(eid), 1]], 'the auditor\'s own book: one objection, taken');
     assert.equal(w.holder.round.objected(w.rid, eid), true);
     assert.equal(resultFinality(w.holder.round, w.rid, eid).state, SUSPENDED, 'the objection suspends the run, as any objector\'s');
     assert.deepEqual(await audits(w.holder, w.rid), [], 'an auditor that objects posts no AUDIT');

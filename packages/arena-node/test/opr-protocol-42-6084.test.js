@@ -76,7 +76,7 @@ test('#6084 the build takes the library Next Block v16 is proven with', { todo: 
 test('#6084 the lobby: a day at 42 is entered as before, and a wallet that stays at the login page takes the round only from 42 on', () => {
   assert.equal(dayGameOf(body), true);
   const d = { attempts: 5, runTicks: 10800, entryOpen: new Date(Number(DAY0) + 600000).toISOString(), entryClose: new Date(Number(DAY0) + 86000000).toISOString() };
-  assert.equal(dayEntryOf({ boards: [1, 2, 3, 4].map(() => ({ day: d, level: {}, runs: [] })), seats: 7, playerHex: 'aa', startMs: Number(DAY0), nowMs: Number(DAY0) + 700000 }).ok, true);
+  assert.equal(dayEntryOf({ boards: [1, 2, 3, 4, 5].map(() => ({ day: d, level: {}, runs: [] })), seats: 7, playerHex: 'aa', startMs: Number(DAY0), nowMs: Number(DAY0) + 700000 }).ok, true);
   const hex = (v) => toHex(encodeRoundContract(dayContract({ protocolVersion: v }))); assert.equal(pocketPaysRound(hex(42)).ok, true); assert.equal(pocketPaysRound(hex(40)).ok, false);
 });
 test('#6084 a day round at 42 at a seat: entered with the round key\'s consent, played by the client\'s own batches, receipted, replayed to the core\'s result', () => {

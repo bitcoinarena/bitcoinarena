@@ -3,7 +3,7 @@
 // A CONFIRMED ORDER REFUSED ONLY FOR MONEY STILL MERGING IN (kanban #5978, daily play test 2026-12-20, WebKit, Up or Down b2ed0cd1): player A's
 // order was refused at 13:02:17Z "3,000 sat of your balance are still merging in from your other wallets in this browser and cannot be spent
 // yet" - the welcome note not yet received (arena.ecash.pending.*). The money was in at 13:03:51Z and the window stayed open until 13:15Z, but
-// the game asks only once, so A had no order. The page now marks that refusal where it is said (ARENA_JOIN_NOT_SPENDABLE), and the confirmation
+// the game asks only once, so A had no order. The page now marks that refusal where it is said (the press's `notSpendable`), and the confirmation
 // (confirmJoin in index.html) waits until nothing is merging in - no later than the round's close - and runs the join once more. Any other
 // refusal stays final.
 import { test } from 'node:test';
@@ -27,10 +27,10 @@ async function spendableCheck({ haveMsat = 0n, merging = 3000, held = 0 } = {}) 
     ARENA_MERGE_STATE: { [FED]: { state: 'merging', why: 'the welcome note is not received yet' } },
   };
   const named = { roundIdHex: R, round: { federationId: Uint8Array.from(Buffer.from(FED, 'hex')), stakeMsat: 100000n } };
-  const run = new (Object.getPrototypeOf(async () => {}).constructor)('window', 'ARENACLIENT', 'named', 'donation', 'earlyDeposit', PAGE.slice(a, b));
-  let threw = null;
-  try { await run(w, { notSpendableYet }, named, { donationMsat: 0n }, null); } catch (e) { threw = e.message; }
-  return { threw, marked: w.ARENA_JOIN_NOT_SPENDABLE };
+  const run = new (Object.getPrototypeOf(async () => {}).constructor)('window', 'ARENACLIENT', 'named', 'donation', 'earlyDeposit', 'pressed', PAGE.slice(a, b));
+  let threw = null; const pressed = {};
+  try { await run(w, { notSpendableYet }, named, { donationMsat: 0n }, null, pressed); } catch (e) { threw = e.message; }
+  return { threw, marked: pressed.notSpendable };
 }
 
 // the confirmation acts (from their comment to openMoney), run as confirm-no-row-retry-5967.test.js runs them; the lobby's join is the test's:
@@ -54,17 +54,17 @@ function acts({ answers, mergedAfterMs = 1500, closeInMs = 600000, said }) {
     ARENACLIENT: { confirmOrderMost: () => 51 },
     openMoney: async () => ({ ok: true }),
     showTheLobbyIfOneWasNamed: async () => {
-      w.ARENA_LOBBY_ACT = { join: (id) => {
-        const chosen = w.ARENA_PICK_CHOSEN;
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => {
+        const chosen = press.chosen;
         const kind = answers[joins.length] || 'other';
         joins.push({ id, at: Date.now(), orderIndex: chosen && chosen.orderIndex, merging: w.ARENA_WALLET_BALANCE.merging });
         w.ARENA_JOIN_ANSWER = { ok: true, why: '', code: '', round: id };
         setTimeout(() => {
           if (kind === 'merging') {
-            w.ARENA_JOIN_NOT_SPENDABLE = { round: id, mergingSat: 3000, said };
-            w.ARENA_JOIN_REFUSED = 'this round\'s stake goes into a federation lock, and it was not made: ' + said.slice(0, 140) + '. Tap PLAY again.';
-          } else if (kind === 'other') w.ARENA_JOIN_REFUSED = 'the seats refused the pick: that order\'s expiry has passed';
-          else w.ARENA_PICKED = { round: id, entryIdHex: E1, pick: chosen.pick, state: 'placed', orderIndex: Number(chosen.orderIndex) || 0 };
+            press.notSpendable = { round: id, mergingSat: 3000, said };
+            press.refused = 'this round\'s stake goes into a federation lock, and it was not made: ' + said.slice(0, 140) + '. Tap PLAY again.';
+          } else if (kind === 'other') press.refused = 'the seats refused the pick: that order\'s expiry has passed';
+          else press.picked = { round: id, entryIdHex: E1, pick: chosen.pick, state: 'placed', orderIndex: Number(chosen.orderIndex) || 0 };
         }, 20);
         return true;
       } };
@@ -85,7 +85,6 @@ test('#5978 the spendable check marks a refusal whose only reason is money still
   const { threw, marked } = await spendableCheck({ merging: 3000 });
   assert.match(String(threw), /^3,000 sat of your balance are still merging in from your other wallets in this browser and cannot be spent yet/);
   assert.ok(marked, 'the merging-only refusal is marked for the confirmation');
-  assert.equal(marked.round, R);
   assert.equal(marked.said, threw);
 });
 

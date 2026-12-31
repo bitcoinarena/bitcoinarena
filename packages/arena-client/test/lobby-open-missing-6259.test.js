@@ -4,6 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchLobby } from '../src/lobby.js';
+import { keepRoundContract } from '../src/join.js';
 
 const NOW = 1_800_000_000_000, GAME = 'ee'.repeat(32);
 const seats = (rounds) => async (url) => {
@@ -19,4 +20,10 @@ test('#6259 an open round named without its contract is counted; a closed one, a
   assert.equal((await read([{ id: '3c'.repeat(32), entryCloseMs: String(NOW + 60000), game: { id: 'ff'.repeat(32) } }], { preferGames: [GAME] })).why.openMissing, 0);
   const none = await read([]);
   assert.deepEqual([none.why.openMissing, none.failed.length, none.asked], [0, 0, 2]);
+});
+
+test('#6259 #6991 a listed open round whose contract is here and not yet signed for by its nodes is not counted as missing', async () => {
+  const id = '4d'.repeat(32);
+  keepRoundContract(id, { nodes: [], gameId: new Uint8Array(32).fill(0xee), entryCloseMs: BigInt(NOW + 60000), startTimeMs: BigInt(NOW + 90000) }, 'http://a');
+  assert.equal((await read([{ id, entryCloseMs: String(NOW + 60000), game: { id: GAME } }])).why.openMissing, 0);
 });

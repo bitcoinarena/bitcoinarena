@@ -10,7 +10,7 @@ import vm from 'node:vm';
 
 const HTML = fs.readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const START = HTML.indexOf('        let early = null;');
-const TAIL = "window.ARENA_JOIN_REFUSED = 'the seats refused the pick: ' + sent.why; return;\n        }";
+const TAIL = "refuse('the seats refused the pick: ' + sent.why); return;\n        }";
 const END = HTML.indexOf(TAIL, START);
 const SRC = HTML.slice(START, END + TAIL.length);
 const POCKET_PROOF = /    const pocketProof = [\s\S]*?: proof\);\n/.exec(HTML)[0];
@@ -25,7 +25,7 @@ async function run(submitPick, handout) {
     document: { getElementById: () => (made ? el : null), createElement: () => { made = true; return el; }, body: { appendChild() {} } },
     setTimeout: (f, ms) => { timers.push({ f, ms }); return timers.length; }, clearTimeout() {},
     ARENACLIENT: { submitPick, toHex: (x) => x, entryId: () => 'e' },
-    named: { roundIdHex: 'ab'.repeat(32), nodes: [] }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0, press: {}, putP: handout, handedOut: {},
+    named: { roundIdHex: 'ab'.repeat(32), nodes: [], round: { protocolVersion: 42 } }, chosen: { pick: 1 }, entry: {}, stakeLock: {}, t0: 0, press: {}, pressed: {}, refuse() {}, signedOnce: (entry, proof, sign) => sign(), putP: handout, handedOut: {}, seatsSaid: (sent) => sent, back: null,
     player: { order: 0 }, sessionKeyPkcs8: 'aa', sessionPriv: null, pickChoice: 'pick:1:',
     placedIds: new Set(), rememberPick() {}, recordOf: () => ({}), readPicks: () => [],
   });

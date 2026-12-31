@@ -29,14 +29,15 @@ import { mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync, exists
 import { daySlotOf, targetDay, anchorHeight, dutyDrawOrder, dutyMarkerOutput, dayMarkersOf, postedSeriesOf, itemTag, DUTY_DAY_MS, DUTY_COMMITTEE_LEAD_MS,
   DUTY_DAY_MS as DUTY_DAY_MS_UTC, DUTY_COMMITTEE_LEAD_MS as DUTY_COMMITTEE_LEAD_MS_UTC,
   backupMarkerOutput, backupPostDue, DUTY_BACKUP_COMMITTEE_LEAD_MS, DUTY_BACKUP_CENSUS_DEPTH, DUTY_BACKUP_RANK_CAP,
-  dayStartMs, DUTY_BACKUP_AFTER_MS, DUTY_FALLBACK_MS } from '../../arena-protocol/src/duty.js';
+  dayStartMs, DUTY_BACKUP_AFTER_MS, DUTY_FALLBACK_MS, DUTY_POST_BY_MS } from '../../arena-protocol/src/duty.js';
 import { medianTimePast } from '../../arena-protocol/src/beacon.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
-import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { marketExpiryBlocks } from '../../arena-protocol/src/lock-expiry.js';
 import { TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';
 import { DUTY_KIND } from '../../arena-protocol/src/manifest.js';
 import { beaconBlockIn } from './publication-wait.js';
+import { readHeld, heldText, writeHeld, keepOrder } from './duty-held.js';
 import * as guard from './duty-guard.js';
 import { jsonUpTo, binaryUpTo, listedGames, PEER_LISTING_BYTES, PEER_ROUNDS_BYTES, PEER_ROUNDS_ROWS, PEER_HEADERS_SLACK, PEER_HEADERS_BYTES } from './peer-read.js';   // kanban #1723, #2018, #2052
 
@@ -437,14 +438,22 @@ export function createDayDuty(o) {
         c = info.creator; gameId = info.gameId ? String(info.gameId).toLowerCase() : null;
         beaconMs = Number(info.committeeTimeMs) || null;
       } else { try { c = await creatorOf(id); } catch { c = null; } if (!c) unread = true; }
-      if (c) { const s = { creator: String(c).toLowerCase(), gameId, beaconMs, unread: false }; speakerOfTx.set(key, s); if (speakerOfTx.size > 5000) speakerOfTx.delete(speakerOfTx.keys().next().value); return s; }
+      if (c) { const s = { creator: String(c).toLowerCase(), gameId, beaconMs, unread: false }; speakerOfTx.set(key, s); return s; }
     }
     return { creator: null, gameId: null, beaconMs: null, unread };
   };
   // WHEN THIS NODE FIRST SAW EACH MARKER'S TRANSACTION (kanban #1219): the mempool read's time, else its block's time
   const seenAt = new Map();
-  const noteSeen = (txid, ms) => { if (!txid || seenAt.has(txid)) return; seenAt.set(txid, ms); if (seenAt.size > 20000) seenAt.delete(seenAt.keys().next().value); };
+  const noteSeen = (txid, ms) => { if (!txid || seenAt.has(txid)) return; seenAt.set(txid, ms); };
+  // A RAISED FEE KEEPS ITS PLACE (kanban #7976): a posting that spends an input of one that left or was given up is as old as that one when places are
+  // given - only its writer can make it. Never read as `seen`: when it was seen itself decides whether it counts
+  const kinAge = new Map();
+  const ageOf = (txid) => kinAge.get(txid) ?? seenAt.get(txid);
+  const spentBy = (raw) => parseTransaction(raw).inputs.map((i) => `${toHex(Uint8Array.from(i.previousTxid))}:${i.vout}`);
   const emergencyTagOf = () => emergencyTag;
+  // the markers that counted at some read (kanban #6108): what may be held when it leaves the mempool
+  const counted = new Set();
+  const countedKey = (m) => `${m.txid}:${m.slot}:${m.tag}`;
   /** The markers with their standing (MARKER) and whether they count, by the duty order of each one's day (`orders`: { slot: { order } }). */
   const standingOf = async (markers, orders) => {
     const own = new Map();
@@ -467,6 +476,7 @@ export function createDayDuty(o) {
         const seen = seenAt.get(m.txid);
         if (seen !== undefined && seen < dueMs - MARKER_EARLY_SLACK_MS) standing = MARKER.FOREIGN;
       }
+      if (markerCounts(standing)) { counted.add(countedKey(m)); }
       out.push({ ...m, creator, gameId, beaconMs, unread, standing, counts: markerCounts(standing) });
     }
     return out;
@@ -599,27 +609,267 @@ export function createDayDuty(o) {
         // the block's time, for a marker this node never saw in the mempool (kanban #1219)
         try { const h = view.blocks[i].header; noteSeen(txid, new DataView(h.buffer, h.byteOffset, h.byteLength).getUint32(68, true) * 1000); } catch { /* no header */ } }
     }
-    return { tip, at, markers };
+    return { tip, tipHeader: view.blocks.length ? view.blocks[view.blocks.length - 1].header : null, at, markers };
   };
   // AND THE MEMPOOL'S MARKERS - one transaction gone between the list and the read no longer hides the others (10-26 01:37Z). Each
   // transaction is read once while it stays in the mempool.
   const poolSeen = new Map();
+  // A MARKER'S TRANSACTION THAT LEFT THIS MEMPOOL IS STILL A POSTING FOR A WHILE (kanban #6108): out of this mempool is not out of the network, and it
+  // was forgotten at once, so the next rank posted the day again and both confirmed. It is held (txid -> its markers, its bytes, since when), offered
+  // to the node again, and its markers are read as the mempool's. It is kept on the disk (heldFile below, kanban #7976). ONLY MARKERS THAT COUNT ARE HELD (standingOf, now or
+  // at an earlier read): a stranger's takes no place. An own posting judged dead is neither held nor sent.
+  const poolRaw = new Map();                     // the bytes of each marker transaction in poolSeen
+  const poolGone = new Map();
+  const GONE_HELD_MS = 2 * 3600000;              // out of the mempool in all, over its returns: a posting still on its way is in a block well inside this
+  const GONE_BEFORE_POST_END_MS = 2 * 3600000;   // a primary's or backup's marker: no hold past 10:00Z of its own day (last regular posting 12:00Z)
+  const GONE_NO_ANSWER_MS = 3600000;             // past the end of its hold while the node does not say whether it confirmed
+  // TIME OUT OF THE MEMPOOL, PER TRANSACTION (kanban #6108): { ms (of earlier absences), leftAt (null: not absent), at (last seen or held) }
+  const poolOut = new Map();
+  const GONE_MAX = 200;                          // markers are anybody's to write: what is held stays bounded, the newest goes
+  // ITS UNCONFIRMED PARENTS LEFT WITH IT (kanban #6108): a posting built on unconfirmed change is then refused for a missing input although nothing
+  // was spent. Read while it is in the mempool, fewest ancestors first (so each comes after its own): { list: [{ txid, raw }], all }
+  const poolAnc = new Map();
+  const GONE_ANCESTORS_MAX = 25;
+  const ancRaw = new Map();                      // one copy of each ancestor's bytes, however many postings build on it
+  const GONE_OFFERED_MAX = 20;                   // postings offered to the node in one pass; the others are held on, their turn is the next pass
+  let offerPass = 0, offered = 0;               // the pass, and what it has offered so far (a pass reads the mempool more than once)
+  const ancestorsOf = async (txid) => {
+    const got = Object.entries(await chainCall('getmempoolancestors', [txid, true])).sort((a, b) => a[1].ancestorcount - b[1].ancestorcount);
+    const list = [];
+    for (const [id] of got.slice(0, GONE_ANCESTORS_MAX)) {
+      if (!ancRaw.has(id)) ancRaw.set(id, fromHex(await chainCall('getrawtransaction', [id])));
+      list.push({ txid: id, raw: ancRaw.get(id) });
+    }
+    return { list, all: got.length <= GONE_ANCESTORS_MAX };
+  };
+  // what says a transaction can no longer confirm as it is: an input of it spent, or in conflict with another. A fee too low or no answer says nothing
+  const GONE_SPENT = /missingorspent|missing inputs|conflict|rejecting replacement|too many potential replacements|replacement-adds-unconfirmed/i;
+  // when its day ends a marker's hold (emergency and late: never, the time out alone does)
+  const dayEndsHold = (m) => (m.tag === primaryTag || m.tag === backupTag ? dayStartMs(m.slot) + (clock ? clock.postByMs : DUTY_POST_BY_MS) - GONE_BEFORE_POST_END_MS : Infinity);
+  const deadOwn = (txid, m) => deadTxids(m.slot).has(txid) || deadPrimaries(m.slot, now()).has(txid);
+  // offered to the node again: 'taken' | 'spent' (refused with one of GONE_SPENT) | 'held' (any other refusal, or no answer)
+  const offer = async (raw, parent) => {
+    try { await chainCall('sendrawtransaction', [toHex(raw)]); return 'taken'; }
+    catch (e) {
+      if (!bitcoindRefused(e)) return 'held';
+      if (parent && /already.(in|known)/i.test(e.message)) return 'taken';
+      return GONE_SPENT.test(e.message) ? 'spent' : 'held';
+    }
+  };
+  // PARENTS FIRST, THEN THE POSTING. A missing input says "spent" only where the transactions it spends from are there: -> shown spent
+  const offerGone = async (g, idx) => {
+    const failed = new Set();
+    for (const a of g.anc ? g.anc.list : []) {
+      if (idx.at.has(a.txid)) continue;
+      const got = await offer(a.raw, true);
+      if (got === 'taken') continue;
+      if (got === 'spent' && !parseTransaction(a.raw).inputs.some((i) => failed.has(toHex(Uint8Array.from(i.previousTxid).reverse())))) return true;
+      failed.add(a.txid);
+    }
+    return (await offer(g.raw, false)) === 'spent' && !!g.anc && g.anc.all && !failed.size;
+  };
+  // a block that came since this pass read the chain may hold what reads as spent: nothing is decided then (also with no answer)
+  const tipMoved = async (idx) => {
+    try { return String(await chainCall('getbestblockhash', [])) !== toHex(Uint8Array.from(sha256(sha256(idx.tipHeader))).reverse()); } catch { return true; }
+  };
+  // THE POSTINGS GIVEN UP (kanban #6108), taken up by the pass once it knows the day's order (letGo)
+  const givenUp = [];
+  // `over`: the markers of it whose hold ends; the others are held on
+  const giveUp = (txid, g, over = g.markers) => {
+    givenUp.push({ txid, raw: g.raw, markers: over, atMs: now() });
+    g.markers = g.markers.filter((m) => !over.includes(m));
+    if (!g.markers.length) poolGone.delete(txid);
+  };
+  // by how much the hold of a marker is past its end: 2 h out in all, or its day's end, whichever came first
+  const pastEndOf = (out) => { const outMs = out.ms + now() - out.leftAt; return (m) => Math.max(outMs - GONE_HELD_MS, now() - dayEndsHold(m)); };
+  // WHAT IS KNOWN OF A TRANSACTION STAYS WHILE IT IS NEEDED (kanban #7976): these lists are bounded, the oldest goes first - never one in the mempool,
+  // held, given up and not judged yet, or (`idx`) with a marker in the chain view, whatever their size
+  const trimKnown = (idx) => {
+    const needed = new Set([...poolSeen.keys(), ...poolGone.keys(), ...givenUp.map((u) => u.txid), ...idx.markers.map((m) => m.txid)]);
+    const trim = (list, most, txidOfKey) => { for (const k of list.keys()) { if (list.size <= most) break; if (!needed.has(txidOfKey(k))) list.delete(k); } };
+    trim(seenAt, 20000, (k) => k);
+    trim(kinAge, 5000, (k) => k);
+    trim(counted, 5000, (k) => k.slice(0, 64));
+    trim(speakerOfTx, 5000, (k) => k.slice(0, 64));
+  };
+  const settleGone = async (idx) => {
+    // first what the node need not be asked about: in a block, or a dead posting of this node
+    for (const [txid, g] of poolGone) {
+      const out = poolOut.get(txid);
+      if (idx.at.has(txid)) { poolGone.delete(txid); out.leftAt = null; continue; }   // the chain speaks: in a block is not out
+      g.markers = g.markers.filter((m) => !deadOwn(txid, m));
+      if (!g.markers.length) { poolGone.delete(txid); continue; }
+      if (out.leftAt > now()) out.leftAt = now();   // the clock was set back: an absence is never counted below nothing
+    }
+    // FULL, THE SAME ROWS STAY AS IN THE KEPT FILE (kanban #7976, keepOrder) - cut only now, and never with the mempool unread: what is in a block or
+    // dead takes no place. Rows in their hold and rows past its end are counted apart, of each the first GONE_MAX stay. The rest in their hold are
+    // dropped. The rest past their end are given up like a row found spent, but not asked about and without their bytes: asked 200 a pass, thousands
+    // of them held the next rank up for hours
+    if (poolRead) {
+      const inHold = (t) => poolGone.get(t).markers.some((m) => pastEndOf(poolOut.get(t))(m) < 0);
+      const of = (t) => ({ marks: poolGone.get(t).markers, series: poolGone.get(t).markers[0].series, age: ageOf(t) });
+      const beyond = (rows) => (rows.length > GONE_MAX ? keepOrder(rows, of).slice(GONE_MAX) : []);
+      const keys = [...poolGone.keys()];
+      const [held, past] = [keys.filter(inHold), keys.filter((t) => !inHold(t))];
+      for (const t of beyond(held)) poolGone.delete(t);
+      for (const t of beyond(past)) { givenUp.push({ txid: t, markers: poolGone.get(t).markers, atMs: now() }); poolGone.delete(t); }
+    }
+    let ended = 0;
+    // the one offered longest ago first; those never offered in the order they left
+    for (const [txid, g] of [...poolGone].sort((a, b) => poolOut.get(a[0]).asked - poolOut.get(b[0]).asked)) {
+      const out = poolOut.get(txid);
+      const pastEnd = pastEndOf(out);
+      const over = g.markers.filter((m) => pastEnd(m) >= 0);
+      if (over.length === g.markers.length && ++ended > GONE_MAX) continue;   // the others past their end are asked about in the next passes
+      // THE NODE IS ASKED BEFORE THE TIME IS: an unspent output of it, though it is not in the mempool, is in a block that came after this pass's chain
+      // view - it stands, whatever its hold says
+      let answered = true;
+      try {
+        const vout = parseTransaction(g.raw).outputs.findIndex((o) => o.script[0] !== 0x6a);
+        if (vout >= 0 && (await chainCall('gettxout', [txid, vout, false]) || await chainCall('gettxout', [txid, vout]))) { out.muteAt = null; continue; }   // first without the mempool, where its change may be spent already; then with it: it may be back since the mempool was read
+      } catch { answered = false; }
+      if (answered && over.length && await tipMoved(idx)) answered = false;   // its outputs may be spent in that block
+      // with no answer it is held on, but an hour past the end of its hold at most - and never given up in the first pass without one: the block that
+      // took it may have come since this pass read the chain, and the next pass reads it
+      if (answered) out.muteAt = null; else out.muteAt ??= offerPass;
+      const give = answered ? over : over.filter((m) => offerPass > out.muteAt && pastEnd(m) >= GONE_NO_ANSWER_MS);
+      if (give.length) giveUp(txid, g, give);
+      if (!answered || !poolGone.has(txid) || !poolRead || offered >= GONE_OFFERED_MAX) continue;
+      offered++; out.asked = offerPass;
+      try {
+        if (await offerGone(g, idx) && !(await tipMoved(idx))) giveUp(txid, g);
+      } catch { /* no answer: held on */ }
+    }
+  };
   let poolRead = false;                          // the mempool was read this pass (a pass that could not read it posts nothing)
   let poolIds = null;                            // the mempool's txids as last read (null: not read) - kanban #1126
-  const mempoolMarkers = async () => {
+  const isDutyMarker = (m) => [tag, primaryTag, backupTag, emergencyTag, lateTag].includes(m.tag);
+  // THE HELD POSTING OF A DAY THAT WAS GIVEN UP LAST (kanban #6108): slot -> { atMs, txid }. The same one given up again (it was back meanwhile) keeps
+  // its first moment, or each return would start the ranks' wait anew; the time it is back moves that moment on (`at`, the last pass), or after a long
+  // return every rank's wait would be over at once
+  const letGo = new Map();
+  // ALL OF IT OUTLIVES A RESTART (kanban #7976, duty-held.js): read once here, before the first pass; written after a pass that changed it. A
+  // posting held goes on with the time it has used. One that was in the mempool counts as out of it since the file was written (`unseen` until a
+  // read of the mempool says whether it still is: still there, it was never out)
+  const heldFile = join(dir, `held-${item}.json`);
+  let poolReadAt = null;   // the mempool was last read
+  const heldNow = () => {
+    const marksOf = (txid, markers) => markers.map((m) => ({ slot: m.slot, tag: m.tag, speaker: speakerOfTx.get(countedKey({ ...m, txid })) || null }));
+    const row = (txid, markers, raw, anc, out, where) => ({ txid, raw, anc, seen: seenAt.get(txid) ?? null, ...(kinAge.has(txid) ? { kin: kinAge.get(txid) } : {}), ms: out ? out.ms : 0, asked: out ? out.asked : 0, ...where,
+      marks: marksOf(txid, markers), series: markers[0].series });
+    const postings = [...poolGone].map(([txid, g]) => { const out = poolOut.get(txid); return row(txid, g.markers, g.raw, g.anc, out, out.unseen ? { live: out.leftAt } : { leftAt: out.leftAt }); });
+    for (const [txid, ms] of poolSeen) {
+      const markers = ms.filter((m) => isDutyMarker(m) && counted.has(countedKey(m)));
+      if (markers.length) postings.push(row(txid, markers, poolRaw.get(txid), poolAnc.get(txid), poolOut.get(txid), { live: poolReadAt }));
+    }
+    const slot = daySlotOf(now());
+    // given up and not judged yet: the day's order was not read, or it was given up in the pass's second read of the mempool
+    const waiting = givenUp.filter((u) => u.raw).map((u) => ({ txid: u.txid, raw: u.raw, seen: seenAt.get(u.txid) ?? null, ...(kinAge.has(u.txid) ? { kin: kinAge.get(u.txid) } : {}), atMs: u.atMs, marks: marksOf(u.txid, u.markers), series: u.markers[0].series }));
+    // the time out of the mempool a posting given up has used, as long as poolOut keeps it: back after a restart it is not held 2 h anew
+    const used = [...poolOut].filter(([txid, o]) => o.leftAt !== null && !poolGone.has(txid) && !poolSeen.has(txid) && now() - o.at <= DUTY_DAY_MS)
+      .map(([txid, o]) => [txid, { ms: o.ms, leftAt: o.leftAt, at: o.at }]);
+    return heldText(item, postings, [...letGo].filter(([s]) => s >= slot - 1), GONE_MAX, waiting, used);
+  };
+  let heldWritten = null, heldSaid = false;
+  const saveHeld = () => {
+    try {
+      const text = heldNow();
+      if (text === heldWritten) return;
+      writeHeld(heldFile, text); heldWritten = text; heldSaid = false;
+    } catch (e) { if (!heldSaid) say({ dutyDay: 'held postings not written', item, why: e.message }); heldSaid = true; }
+  };
+  const loadHeld = () => {
+    const kept = readHeld(heldFile, item, markersOf, now());
+    if (kept.bad.length) say({ dutyDay: 'held postings not read', item, left: kept.bad.length, why: kept.bad.slice(0, 3).join('; ').slice(0, 300) });
+    // the markers of a row of the file, as the mempool read them: from its bytes, with who spoke and that they counted
+    const takeUp = (p) => {
+      if (p.seen !== null) noteSeen(p.txid, p.seen);
+      if (p.kin !== undefined) kinAge.set(p.txid, p.kin);
+      const series = postedSeriesOf(p.raw);
+      return p.marks.map(({ marker, speaker }) => {
+        const m = { ...marker, height: null, txid: p.txid, series };
+        if (speaker) speakerOfTx.set(countedKey(m), speaker);
+        counted.add(countedKey(m));
+        return m;
+      });
+    };
+    for (const p of kept.givenUp) givenUp.push({ txid: p.txid, raw: p.raw, markers: takeUp(p), atMs: p.atMs });
+    for (const p of kept.postings) {
+      const markers = takeUp(p);
+      for (const a of p.anc ? p.anc.list : []) ancRaw.set(a.txid, a.raw);
+      poolGone.set(p.txid, { markers, raw: p.raw, anc: p.anc });
+      poolOut.set(p.txid, { ms: p.ms, asked: p.asked, leftAt: p.leftAt, at: now(), ...(p.live ? { unseen: true } : {}) });
+      offerPass = Math.max(offerPass, p.asked);
+    }
+    for (const [slot, g] of kept.letGo) letGo.set(slot, g);
+    for (const [txid, o] of kept.used) if (!poolOut.has(txid) && now() - o.at <= DUTY_DAY_MS) poolOut.set(txid, { ...o, asked: 0 });
+    heldWritten = heldNow();
+  };
+  try { loadHeld(); } catch (e) { say({ dutyDay: 'held postings not read', item, why: e.message }); }
+  const mempoolMarkers = async (idx) => {
+    const withGone = async () => {
+      await settleGone(idx);
+      trimKnown(idx);
+      for (const [txid, out] of poolOut) { if (poolSeen.has(txid) || poolGone.has(txid)) out.at = now(); else if (now() - out.at > DUTY_DAY_MS) poolOut.delete(txid); }
+      return [...poolSeen.values(), ...[...poolGone].filter(([txid]) => !poolSeen.has(txid)).map(([, g]) => g.markers)].flat();
+    };
     let txids = [];
-    try { txids = await chainCall('getrawmempool', []); } catch { poolRead = false; poolIds = null; return [...poolSeen.values()].flat(); }
-    poolRead = true;
+    try { txids = await chainCall('getrawmempool', []); } catch { poolRead = false; poolIds = null; return withGone(); }
+    poolRead = true; poolReadAt = now();
     const live = new Set(txids);
     poolIds = live;
-    for (const t of [...poolSeen.keys()]) if (!live.has(t)) poolSeen.delete(t);
+    for (const t of [...poolSeen.keys()]) {
+      if (live.has(t)) continue;
+      const ms = poolSeen.get(t).filter(isDutyMarker);
+      await standingOf(ms, seen.orders);
+      const markers = ms.filter((m) => counted.has(countedKey(m)));
+      if (markers.length) {
+        poolGone.delete(t); poolGone.set(t, { markers, raw: poolRaw.get(t), anc: poolAnc.get(t) });
+        poolOut.set(t, { ms: poolOut.has(t) ? poolOut.get(t).ms : 0, asked: poolOut.has(t) ? poolOut.get(t).asked : 0, leftAt: now(), at: now() });
+      }
+      poolSeen.delete(t); poolRaw.delete(t); poolAnc.delete(t);
+    }
+    // AN AGE IS HANDED ON ONLY WITHIN ONE DAY'S POSTING (kanban #7976): the same input AND the same slot, tag and series set, or a copy of
+    // yesterday's posting would make copies of today's older than the one they copy
+    const kinKey = (input, m, series) => `${input}|${m.slot}|${m.tag}|${[...series].sort().join(',')}`;
+    let outInputs = null;   // kinKey of a posting out of the mempool -> the longest known such posting's age, made when first needed
+    const outSpent = () => {
+      if (outInputs) return outInputs;
+      outInputs = new Map();
+      for (const [t, raw, mks] of [...[...poolGone].map(([t, g]) => [t, g.raw, g.markers]), ...givenUp.map((u) => [u.txid, u.raw, u.markers])]) {
+        const age = ageOf(t); if (age === undefined) continue;
+        try {
+          for (const i of spentBy(raw)) for (const m of mks) { const k = kinKey(i, m, m.series); outInputs.set(k, Math.min(age, outInputs.get(k) ?? age)); }
+        } catch { /* not read */ }
+      }
+      return outInputs;
+    };
     for (const txid of txids) {
       if (poolSeen.has(txid)) continue;
       try { const raw = fromHex(await chainCall('getrawtransaction', [txid])); const ms = markersOf(raw); const series = ms.length ? postedSeriesOf(raw) : [];
-        if (ms.length) noteSeen(txid, now());
-        poolSeen.set(txid, ms.map((m) => ({ ...m, height: null, txid, series }))); } catch { /* gone meanwhile */ }
+        if (ms.some(isDutyMarker)) {
+          noteSeen(txid, now());
+          const kin = Math.min(...spentBy(raw).flatMap((i) => ms.map((m) => outSpent().get(kinKey(i, m, series)) ?? Infinity)));
+          if (kin < (ageOf(txid) ?? Infinity)) kinAge.set(txid, kin);
+        }
+        if (ms.length) poolRaw.set(txid, raw);
+        poolSeen.set(txid, ms.map((m) => ({ ...m, height: null, txid, series }))); poolGone.delete(txid);
+        const out = poolOut.get(txid);
+        if (out && out.leftAt !== null) { if (!out.unseen) out.ms += Math.max(0, now() - out.leftAt); out.leftAt = null; }   // back: that absence is added up
+      } catch { /* gone meanwhile */ }
     }
-    return [...poolSeen.values()].flat();
+    for (const [txid, out] of poolOut) if (!live.has(txid) || poolSeen.has(txid)) delete out.unseen;   // out of it, or read again
+    // once per transaction; one that could not be read is asked again next pass, and without them it is never let go as spent
+    // only of markers that count: a stranger's costs the node nothing more
+    const unread = [...poolSeen].filter(([txid, ms]) => !poolAnc.has(txid) && ms.some(isDutyMarker));
+    await standingOf(unread.flatMap(([, ms]) => ms.filter(isDutyMarker)), seen.orders);
+    for (const [txid, ms] of unread) {
+      if (!ms.some((m) => isDutyMarker(m) && counted.has(countedKey(m)))) continue;
+      try { poolAnc.set(txid, await ancestorsOf(txid)); } catch { /* next pass */ }
+    }
+    const used = new Set([...poolAnc.values(), ...[...poolGone.values()].map((g) => g.anc)].flatMap((a) => (a ? a.list.map((x) => x.txid) : [])));
+    for (const id of ancRaw.keys()) if (!used.has(id)) ancRaw.delete(id);
+    return withGone();
   };
   // THE SERIES TO THE SEATS once the publication is in a block - not a dead one, not past its day's end, not more often than every
   // DUTY_REPOST_EVERY_MS (10-26: three dead days were re-posted to 52 seats every ~3.5 min)
@@ -1210,7 +1460,8 @@ export function createDayDuty(o) {
       // every fee raise a crash left half done is settled first: "posted" and the verdicts read the posting's real txid (kanban #1168)
       for (const s of [daySlotOf(now()) - 1, daySlotOf(now())]) for (const k of keptOf(s)) { try { await settleBump(k); await followReplacement(k, idx); } catch (e) { fail(`fee raise of ${k.txid}: ${e.message}`); } }
       await postKept(idx);
-      const mempool = await mempoolMarkers();
+      offerPass++; offered = 0;
+      const mempool = await mempoolMarkers(idx);
       const nowMs = now(), slot = daySlotOf(nowMs);
       // EVERY DAY THE STATUS NAMES: yesterday's duty (today's rounds) and today's (the next 24 h), each with its order
       seen.orders = {};
@@ -1222,6 +1473,13 @@ export function createDayDuty(o) {
       const mine = (m) => m.tag === tag || m.tag === emergencyTag || m.tag === lateTag;
       const dayMarks = await standingOf([...idx.markers, ...mempool].filter((m) => mine(m) || m.tag === primaryTag || m.tag === backupTag), seen.orders);
       const marks = dayMarks.filter(mine);
+      // a stranger's posting that was given up moves no hour: only one that counted as this day's posting
+      for (const u of givenUp.splice(0)) {
+        // of a day whose order was not read this pass it is not known whether it counted: asked again at the next
+        const unread = u.markers.filter((m) => m.slot >= slot - 1 && !(seen.orders[m.slot] && seen.orders[m.slot].order.length));
+        if (unread.length) givenUp.push({ ...u, markers: unread });
+        for (const m of await standingOf(u.markers.filter((x) => !unread.includes(x)), seen.orders)) if (m.counts && m.tag === tag && letGo.get(m.slot)?.txid !== m.txid) letGo.set(m.slot, { atMs: u.atMs, at: u.atMs, txid: m.txid });
+      }
       seen.markers = marks.filter((m) => m.counts)
         .map((m) => ({ slot: m.slot, emergency: m.tag === emergencyTag, role: backup ? 'backup' : 'primary', txid: m.txid, height: m.height, series: m.series || [], standing: m.standing, creator: m.creator }));
       seen.ignored = marks.filter((m) => !m.counts).slice(0, 20)
@@ -1252,8 +1510,11 @@ export function createDayDuty(o) {
           try { const t = await walletRpc('gettransaction', [k.txid]); if (Number(t.confirmations) >= 0) posted = true; }
           catch (e) { if (!bitcoindRefused(e)) { posted = true; fail(`the wallet did not say whether ${k.txid.slice(0, 16)} is held: the day is not posted again on this pass (${e.message})`); } }
         }
-        const due = backup ? backupPostDue({ nowMs, slot, rank, posted, postedPrimary: await postedPrimary(slot), cap: DUTY_BACKUP_RANK_CAP })
-          : guard.dayDueCapped({ nowMs, slot, rank, posted, cap: rankCap, clock });
+        const back = letGo.get(slot);
+        if (back) { if (posted) back.atMs += Math.max(0, nowMs - back.at); back.atMs = Math.min(back.atMs, nowMs); back.at = nowMs; }
+        // after a hold every rank is past its hour: each waits its own step from the moment the posting was given up
+        const due = (backup ? backupPostDue({ nowMs, slot, rank, posted, postedPrimary: await postedPrimary(slot), cap: DUTY_BACKUP_RANK_CAP })
+          : guard.dayDueCapped({ nowMs, slot, rank, posted, cap: rankCap, clock })) && guard.letGoStepOver({ nowMs, letGoMs: letGo.get(slot)?.atMs, rank, clock, slot, cap: Math.max(1, order.length - 1) });
         Object.assign(seen, { anchor, order, rank, posted, due });
         if (posted && !backup) judged(slot);   // kanban #6964: another node's grid of the day
         const said = `${slot} ${rank} ${posted} ${due}`;
@@ -1279,10 +1540,10 @@ export function createDayDuty(o) {
       }
       // kanban #4911: a testnet4 late day the operator named, once
       if (lateDay) await lateStep(view, idx, marks, ready);
-      const markersNow = async () => { const at = chainIndex(await chain.view()); return { tip: at.tip, markers: await standingOf([...at.markers, ...(await mempoolMarkers())].filter((m) => mine(m) || m.tag === backupTag), seen.orders) }; };
-      await watch(view, idx, await standingOf([...idx.markers, ...(await mempoolMarkers())].filter((m) => mine(m) || m.tag === backupTag), seen.orders), rank, ready, markersNow);
+      const markersNow = async () => { const at = chainIndex(await chain.view()); return { tip: at.tip, markers: await standingOf([...at.markers, ...(await mempoolMarkers(at))].filter((m) => mine(m) || m.tag === backupTag), seen.orders) }; };
+      await watch(view, idx, await standingOf([...idx.markers, ...(await mempoolMarkers(idx))].filter((m) => mine(m) || m.tag === backupTag), seen.orders), rank, ready, markersNow);
       seen.lookedAtMs = now();
-    } catch (e) { fail(e.message); say({ dutyDay: 'look failed', item, why: e.message }); } finally { busy = false; }
+    } catch (e) { fail(e.message); say({ dutyDay: 'look failed', item, why: e.message }); } finally { saveHeld(); busy = false; }
     return seen;
   };
   // for the tests: the public sends still running

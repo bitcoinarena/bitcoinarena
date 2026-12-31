@@ -25,9 +25,9 @@ const page = (t, { local, tab, stake = null, fetcher = t.fetch, search = '', kep
   const C = { ...H, ...K, handoffSignedResult: async () => ({ ok: false, why: 'x' }) }, cards = [], location = { search, pathname: '/site/', assign() {} };
   const window = { ...(kept ? { ARENA_KEPT_LOCK: (r, player) => (String(player) === String(t.player) ? kept : null) } : {}), ARENA_CONFIRM_ACTS: { stake }, ARENA_STAKE_MADE: {}, ARENA_PLAY_FRAME_AT: { round: t.handoff.round } };
   const ctx = { C, window, emb: {}, rid: t.handoff.round, rec: H.handoffRecordOf(local, t.handoff.round), verify: t.verify, tab: () => tab, store: () => local, rebuilt: async () => null, fetch: fetcher, confirmPage() {},
-    card: (...x) => { cards.push(x[0]); return {}; }, close() {}, setInterval, clearInterval, setTimeout, URLSearchParams, location, history: { replaceState() {} }, document: { createElement: () => ({ style: {}, setAttribute() {}, append() {} , remove() {} }), body: { appendChild() {} } },
+    card: (...x) => { cards.push(x[0]); return {}; }, close() {}, setInterval, clearInterval, setTimeout, URLSearchParams, location, history: { replaceState() {} }, document: { addEventListener() {}, createElement: () => ({ style: {}, setAttribute() {}, append() {} , remove() {} }), body: { appendChild() {} } },
     console: { log() {}, warn() {}, error() {} }, Date, Set, Map, String, Math, Number, Promise, Array, Object, crypto };
-  vm.runInNewContext(lob + ret + start + '{\n' + conf + '\nconst req = { kind: "stake", session: "' + t.session + '", commit: "ab".repeat(32), stake: 100 };\nwindow.stake = async () => settleStake(req, await act(req)); }\nwindow.moveOn = moveOn; window.start = start;', ctx);
+  vm.runInNewContext('let offered = null;\n' + lob + ret + start + '{\n' + conf + '\nconst req = { kind: "stake", session: "' + t.session + '", commit: "ab".repeat(32), stake: 100 };\nwindow.stake = async () => settleStake(req, await act(req)); }\nwindow.moveOn = moveOn; window.start = start;', ctx);
   return { window, cards };
 };
 const record = (t, over) => ({ round: t.handoff.round, game: t.handoff.game, entry: null, session: t.session, stake: 100, drawn: t.handoff.committee.map((x) => x.node), threshold: 5, index: 0, clients: [t.handoff.client],

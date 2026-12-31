@@ -11,6 +11,9 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pageFunction } from './page-script.js';
 import * as TRANSFER from '../src/ecash-transfer.js';
+import { tabIdentity } from '../src/identity.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
+import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const SRC = (() => {
@@ -61,7 +64,7 @@ function browser({ balances, receive = () => 'Success', heldLocks = [], pending 
     return JSON.stringify({ state, msat: ecash.split(':')[2] });   // the face value, as the 2.0 lock client's receive says it
   };
   const opened = [];
-  const ARENACLIENT = { ...TRANSFER,
+  const ARENACLIENT = { ...TRANSFER, tabIdentity,
     toHex: (b) => (typeof b === 'string' ? b : Buffer.from(b).toString('hex')),
     fromHex: (h) => h,
     phraseWalletEntries: (_L, h, _f, { ancestor = false } = {}) => { const w = (ancestor ? ancestors : wallets).get(h); return w ? w.entries : 0; },
@@ -297,4 +300,55 @@ test('#6937 by themselves come this phrase\'s own older wallet and a kept pocket
   b.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.cur, from: 'pocket' }, { hex: SEEDS.rich, from: 'pocket' }, { hex: SEEDS.poor, from: 'pocket' }]));
   b.window.ARENA_POCKET = { owns: (h) => String(h).slice(0, 16) === RICH };
   await b.runIn(FED); assert.equal(b.main.msat, 8000n); assert.equal(b.wallets.get(SEEDS.poor).msat, 7000n, 'another player\'s pocket');
+});
+
+test('#8238 a kept pocket of another player is never opened and nothing leaves it, not by the tap either; one that names nobody is moved by the tap', async () => {
+  const A = '0a'.repeat(32), B = '0b'.repeat(32), pocket = (hex, player) => ({ hex, from: 'pocket', ...(player ? { player } : {}) });
+  const browserOf = (owns) => {
+    const b = browser({ balances: { rich: 5000, poor: 7000 }, blwp: { cur: 3000, rich: 2000 } });
+    b.store.set('arena.seeds', JSON.stringify([pocket(SEEDS.cur, A), pocket(SEEDS.rich, B), pocket(SEEDS.poor)]));
+    if (owns) b.window.ARENA_POCKET = { owns: (h) => owns.includes(String(h).slice(0, 16)) };
+    return b;
+  };
+  const b = browserOf([CUR]), known = `arena.wallet.known.${F16}.${RICH}`; b.store.set(known, '5000');
+  await b.runIn(FED); await b.run();
+  assert.equal(b.main.msat, 10000n, 'the tab\'s own older wallet and the pocket that names nobody');
+  assert.deepEqual(b.opened.filter((x) => x.startsWith('rich')), []); assert.deepEqual([b.wallets.get(SEEDS.rich).msat, b.ancestors.get(SEEDS.rich).msat], [5000n, 2000n]);
+  assert.equal(b.store.get(known), '5000', 'the noted balance stays kept');
+  // no pocket module at all: an entry that names a player is another's, the tap leaves it
+  const c = browserOf(null); c.store.set('arena.seeds', JSON.stringify([pocket(SEEDS.rich, B), { hex: SEEDS.poor }]));
+  await c.runIn(FED); assert.equal(c.main.msat, 10000n); assert.deepEqual(c.opened.filter((x) => x.startsWith('rich')), []);
+  // the same player, this tab's own entry without its note yet: left, and moved once the note is there
+  const d = browserOf([]); d.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.cur, from: 'pocket' }, pocket(SEEDS.rich, A)]));
+  await d.runIn(FED); assert.equal(d.wallets.get(SEEDS.rich).msat, 5000n); assert.deepEqual(d.opened.filter((x) => x.startsWith('rich')), []);
+  d.window.ARENA_POCKET.owns = () => true; await d.runIn(FED); assert.equal(d.wallets.get(SEEDS.rich).msat, 0n);
+});
+
+test('#8238 a kept string another player\'s pocket sent is not received by the tap; one made for this wallet is', async () => {
+  const run = async (o, player, owns) => {
+    const b = browser({ balances: {}, pending: [{ key: `arena.ecash.pending.${F16}.1.x`, rec: { ecash: 'ecash:s1:1000', msat: '1000', from: 'x', fed: FED, fromKey: RICH, at: 1, ...o } }] });
+    b.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.rich, from: 'pocket', ...(player ? { player } : {}) }]));
+    if (owns) b.window.ARENA_POCKET = { owns: (h) => String(h).slice(0, 16) === RICH };
+    await b.runIn(FED); return [Number(b.main.msat), b.pendingKeys().length, b.state()[F16]?.state === 'waits for your tap'];
+  };
+  const B = '0b'.repeat(32);
+  assert.deepEqual(await run({}, B), [0, 1, false], 'another player\'s pocket sent it: kept, and not said to wait for this player\'s tap');
+  assert.deepEqual(await run({ to: CUR }, B), [1000, 0, false], 'made for this wallet');
+  assert.deepEqual(await run({}, null), [1000, 0, false], 'a pocket that names nobody: the tap takes it');
+  assert.deepEqual(await run({}, B, true), [1000, 0, false], 'this player\'s own pocket');
+});
+
+test('#8238 without the pocket module the player\'s own named pocket is still his: summed, offered, moved by the tap and only by it; another player\'s is not', async () => {
+  const { schnorr } = await import('@noble/curves/secp256k1.js'), curve = { pointX: (k) => schnorr.getPublicKey(k) };
+  const me = toHex(curve.pointX(identitySecretFor(fromHex(SEEDS.cur)))), B = '0b'.repeat(32);
+  const b = browser({ balances: { rich: 5000, poor: 7000 }, tapped: false });
+  b.window.ARENA_CURVE = curve;
+  b.store.set('arena.seeds', JSON.stringify([{ hex: SEEDS.rich, from: 'pocket', player: me }, { hex: SEEDS.poor, from: 'pocket', player: B }]));
+  await b.runIn(FED);
+  assert.deepEqual([b.window.ARENA_OTHERS_POCKET(SEEDS.rich), b.window.ARENA_OTHERS_POCKET(SEEDS.poor)], [false, true], 'the sum counts his own, not the other\'s');
+  assert.equal(b.main.msat, 0n, 'nothing moves without the tap'); assert.equal(b.wallets.get(SEEDS.rich).msat, 5000n);
+  assert.equal(b.state()[F16].state, 'waits for your tap');
+  b.window.ARENA_MOVE_ASKED = true; await b.runIn(FED);
+  assert.equal(b.main.msat, 5000n); assert.equal(b.wallets.get(SEEDS.rich).msat, 0n);
+  assert.equal(b.wallets.get(SEEDS.poor).msat, 7000n); assert.deepEqual(b.opened.filter((x) => x.startsWith('poor')), []);
 });

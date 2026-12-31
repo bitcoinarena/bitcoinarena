@@ -19,7 +19,8 @@ import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner, askId } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
-import { createSlashRelease } from '../src/slash-release-run.js';
+import { gathersOf, handedOver } from './census-sign-gathered.js';
+const { createSlashRelease } = await import('../src/slash-release-run.js');   // after the spy above
 
 const N = 0xfffffffffffffffffffffffffffffffebaaedce6af48a03bbfd25e8cd0364141n;
 const toScalar = (b) => BigInt(`0x${toHex(b)}`) % N;
@@ -83,12 +84,12 @@ const entries = [{ pubkey: accused.key, txid: bond.txid, vout: bond.vout, bondSa
  * every holder that is up, during which no holder is asked for its signature. `blind` cannot judge the proof now, so its pass does not come to the bond.
  * `tip` may be a function; `layout` other holders than LAYOUT's. `second`: the second bond is started too, `{ roundId, held }` where its proof names another round or is judged as another offence; `lossesOf(holder hex)` is the loss reader.
  */
-function world({ down = [], deviant = [], unread = [], blind = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool', txOut = undefined, held = new Map(), second = null, lossesOf = null, layout = LAYOUT, asker = null, asks = [] } = {}) {
+function world({ down = [], deviant = [], unread = [], blind = [], tip = START_HEIGHT + clocks.fallbackBlocks - 1, refusal = 'txn-already-in-mempool', txOut = undefined, held = new Map(), generationAt = undefined, second = null, lossesOf = null, layout = LAYOUT, asker = null, asks = [] } = {}) {
   const is2 = (bytes) => toHex(bytes) === toHex(proof2);
   const urlOf = (k) => `http://seat-${k}`;
   const seats = new Map(), sent = [], dbs = new Map();
   let building = false;
-  const holders = layout.map(([p, xs]) => ({ key: p.hex, shares: xs.length }));
+  const holders = layout.map(([p, xs]) => ({ key: p.hex, shares: xs.length, ...(generationAt && { ids: xs }) }));
   const answer = (body, status = 200) => ({ ok: status === 200, status, json: async () => body, text: async () => JSON.stringify(body) });
   const fetchFn = async (url, init = {}) => {
     const u = new URL(url), k = u.host.slice(5);
@@ -126,7 +127,7 @@ function world({ down = [], deviant = [], unread = [], blind = [], tip = START_H
       lossesFor: async () => (lossesOf ? lossesOf(p.hex) : unread.includes(p.hex) ? { ok: false, why: 'no seat answers' } : { ok: true, losses: new Map([[player.hex, deviant.includes(p.hex) ? LOSS - 1000n : LOSS]]), entryIds: new Map([[player.hex, b32(0x31)]]) }),
       federations: async () => (deviant.includes(p.hex) ? federations.map((f) => ({ ...f, reserveSats: '0' })) : federations), portFor: async () => port,
       scriptOf: (address) => fromHex(`5120${toHex(taggedHash('ARENA/test/Address', new TextEncoder().encode(address)))}`), reserveKeyOf: async (fid) => reserveKey(fid), urlOf,
-      heldKey: (k) => (toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holders : []),
+      heldKey: (k) => (toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holders : []), generationAt,
       signer: () => s.signer, send: send(p.hex), stepMs: 0, fetchFn });
     s.signer = createCensusSigner({ key: p.key, work: censusKeyWork, held: (k) => (toHex(k) === census.hex ? shares : null), rosterOf: () => ({ total: 8, threshold: THRESHOLD }),
       check: (request) => (request && request.kind === 'fallback' ? s.run.checkFallback(request) : { ok: false, why: 'this test signs only fallbacks' }) });
@@ -490,4 +491,15 @@ test('kanban #7530: the first bond is given up 6 blocks after its fallback opene
   const filed = await fallbacksOf(w, others[0]);
   assert.deepEqual(filed.map((x) => [x.start, x.ok]), [[startHex, true], [start2Hex, true]], JSON.stringify(filed.map((x) => x.why)));
   assert.equal(w.sent.length, 2, 'THE COST: both go out, 600,000 sat for a loss of 300,000, the second 300,000 out of the later bond');
+});
+
+test('the release fallback is asked with the generation its holders sign with (kanban #6184)', async () => {
+  const w = world({ generationAt: () => ({ epoch: 3, height: 1 }) });
+  await w.built();
+  const before = gathersOf('fallback').length;
+  const out = await w.passOf(others[0]);
+  assert.ok(out && out.ok, out && out.why);
+  const mine = gathersOf('fallback').slice(before);
+  assert.equal(mine.length, 1);
+  handedOver(mine[0], { epoch: 3, layout: LAYOUT.map(([p, xs]) => [p.hex, xs]), urlOf: (k) => `http://seat-${k}` });
 });

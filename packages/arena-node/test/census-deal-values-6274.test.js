@@ -5,18 +5,20 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
+import { randomBytes } from 'node:crypto';
 import { openStore } from '../src/store.js';
 import { CensusKeyStore } from '../src/census-key-store.js';
 import { createCensusKeyScan } from '../src/census-key-chain.js';
 import { createCensusKeyRun } from '../src/census-key-run.js';
 import { censusKeyWork } from '../src/census-key-work.js';
+import { CensusDkg } from '../src/dkg.js';
 import { censusKeyCarrier, censusKeyAnchorSpend } from '../src/census-key-anchor.js';
 import { censusKeyShares, censusHeightOfEpoch } from '../../arena-protocol/src/census-key.js';
 import { TAG, VSS_SEALED_BYTES } from '../../arena-protocol/src/constants.js';
 import { feldmanGroup } from '../src/curve.js';
 import { FIELD, scalarTo32 } from '../../arena-protocol/src/shares.js';
 import { CENSUS_KEY_BOND_MIN } from '../../arena-protocol/src/genesis.js';
-import { censusComplaintHolds, censusRunId, dealCensusKey, decodeCensusComplaint, decodeCensusDeal, encodeCensusComplaint, encodeCensusDeal, joinSignedCensusDeal, makeCensusComplaint } from '../../arena-protocol/src/census-dkg.js';
+import { censusComplaintHolds, censusRunId, dealCensusKey, decodeCensusDeal, encodeCensusComplaint, encodeCensusDeal, joinSignedCensusDeal, makeCensusComplaint } from '../../arena-protocol/src/census-dkg.js';
 import { BOND_MATURITY_OFFSET } from '../../arena-protocol/src/bond-script.js';
 import { clocksFor } from '../../arena-protocol/src/federation-slash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
@@ -191,7 +193,8 @@ test('a malformed deal is no side of a pair, two good ones are', async () => {
   }
 });
 
-test('malformed deals already kept: the check drops them, complains of none, and the five others make the key', async () => {
+// ruling 21954 on #6273: a check names nobody
+test('malformed deals already kept: the check drops them, keeps no complaint, and the five others make the key', async () => {
   for (const spoil of [EPHEMERAL, LATER]) {
     const x = await six(), bad = signedBy(x.evil, spoil(x.deal));
     for (const n of x.honest) n.store.keepDeal(x.id, x.evil.key, bad);
@@ -200,7 +203,8 @@ test('malformed deals already kept: the check drops them, complains of none, and
   }
 });
 
-test('one check with a malformed deal, a crooked one and good ones: each is found, and only the crooked one is complained of', async () => {
+// ruling 21954 on #6273: the crooked deal is dropped as the malformed one is, with no complaint
+test('one check with a malformed deal, a crooked one and good ones: each is found and dropped, and neither is complained of', async () => {
   const x = await six(), me = x.honest[0], run = { ...runOf(x.w), runId: x.id };
   const dealBy = async (n) => decodeCensusDeal((await censusKeyWork({ kind: 'deal', key: n.key, secret: n.secret, run })).bytes);
   const crooked = await dealBy(x.honest[1]), other = await dealBy(x.honest[1]);
@@ -208,13 +212,14 @@ test('one check with a malformed deal, a crooked one and good ones: each is foun
   const seen = await censusKeyWork({ kind: 'check', key: me.key, secret: me.secret, run, deals });
   assert.equal(seen.ok, true);
   assert.deepEqual([...seen.bad].sort(), [x.evil, x.honest[1]].map((n) => toHex(n.key)).sort());
-  assert.deepEqual(seen.complaints.map((c) => toHex(decodeCensusComplaint(c).dealer)), [toHex(x.honest[1].key)]);
-  const proof = decodeCensusComplaint(seen.complaints[0]);
+  assert.equal('complaints' in seen, false);
+  const proof = makeCensusComplaint({ deal: decodeCensusDeal(deals[1]), x: run.holders.find((h) => h.key === toHex(me.key)).ids[0], secret: me.secret, nonce: 12345n, curve: feldmanGroup });
   assert.equal((await censusComplaintHolds({ complaint: proof, deal: decodeCensusDeal(deals[1]), holders: run.holders, curve: feldmanGroup })).ok, true);
   assert.equal((await censusComplaintHolds({ complaint: { ...proof }, deal: decodeCensusDeal(LATER(crooked)), holders: run.holders, curve: feldmanGroup })).ok, false, 'a malformed deal proves nothing');
 });
 
-test('a deal whose polynomial is zero at a holder\'s x is a good deal, and a wrong share there is complained of', async () => {
+// ruling 21954 on #6273: a wrong share drops the deal at the node that reads it, with no complaint
+test('a deal whose polynomial is zero at a holder\'s x is a good deal, and a wrong share there drops it, with no complaint', async () => {
   const x = await six(), me = x.honest[0], run = { ...runOf(x.w), runId: x.id }, at = run.holders.find((h) => h.key === toHex(me.key)).ids[0];
   const N = FIELD, coefficients = [5n, 6n, 7n, 8n].slice(0, run.needed - 1);
   const rest = coefficients.reduce((a, c, j) => (a + c * BigInt(at) ** BigInt(j + 1)) % N, 0n);
@@ -225,8 +230,11 @@ test('a deal whose polynomial is zero at a holder\'s x is a good deal, and a wro
   assert.deepEqual((await check(zero)).bad, []);
   const seen = await check({ ...zero, sealed: shifted.sealed });
   assert.deepEqual([seen.ok, seen.bad], [true, [toHex(x.evil.key)]]);
-  const c = decodeCensusComplaint(seen.complaints[0]);
-  assert.equal(c.x, at);
+  assert.equal('complaints' in seen, false);
+  const dkg = new CensusDkg({ key: me.key, secret: me.secret, run, curve: feldmanGroup, random: (n) => new Uint8Array(randomBytes(n)) });
+  await dkg.accept(encodeCensusDeal({ ...zero, sealed: shifted.sealed }));
+  assert.deepEqual([dkg.check().crooked, dkg.bad.get(toHex(x.evil.key))], [[toHex(x.evil.key)], `a bad share at x ${at}`]);
+  const c = makeCensusComplaint({ deal: { ...zero, sealed: shifted.sealed }, x: at, secret: me.secret, nonce: 12345n, curve: feldmanGroup });
   assert.equal((await censusComplaintHolds({ complaint: c, deal: { ...zero, sealed: shifted.sealed }, holders: run.holders, curve: feldmanGroup })).ok, true);
   assert.equal((await censusComplaintHolds({ complaint: c, deal: zero, holders: run.holders, curve: feldmanGroup })).ok, false);
 });
@@ -265,17 +273,21 @@ test('the deals close while a deal is being checked: it is not kept', async () =
   assert.match(said.why, /the deals of this run closed/);
 });
 
-test('a complaint about an envelope or a polynomial that a kept deal does not carry proves nothing', async () => {
+// ruling 21954 on #6273: no node reads a complaint; that such a one proves nothing is asked of the protocol's check
+test('a complaint about an envelope or a polynomial that a kept deal does not carry proves nothing, and no node takes it', async () => {
   const short = { 'no envelopes': () => ({ sealed: [] }), 'no envelope for the complainer': (d, at) => ({ sealed: d.sealed.filter((s) => s.x !== at) }), 'no commitments': () => ({ commitments: [] }) };
   for (const [what, change] of Object.entries(short)) {
     const x = await six(), node = x.honest[1], at = runOf(x.w).holders.find((h) => h.key === toHex(node.key)).ids[0];
     const deal = { ...x.deal, ...change(x.deal, at) };
-    const complaint = encodeCensusComplaint(makeCensusComplaint({ deal, x: at, secret: node.secret, nonce: 12345n, curve: feldmanGroup }));
+    const made = makeCensusComplaint({ deal, x: at, secret: node.secret, nonce: 12345n, curve: feldmanGroup }), complaint = encodeCensusComplaint(made);
+    const proven = await censusComplaintHolds({ complaint: made, deal, holders: runOf(x.w).holders, curve: feldmanGroup });
+    assert.equal(proven.ok, false, what);
+    assert.match(proven.why, /no such envelope/);
     for (const n of x.honest) {
       assert.equal((await n.run.takeDeal(signedBy(x.evil, encodeCensusDeal(deal)))).ok, true, what);
       const said = await n.run.takeComplaint(complaint);
       assert.deepEqual([said.ok, said.status, n.store.complaints(x.id)], [false, 409, []], what);
-      assert.match(said.why, /no such envelope/);
+      assert.match(said.why, /takes no complaints/);
     }
     await oneKey(x, x.honest);
     for (const n of x.honest) assert.deepEqual([n.run.status().run.state.bad, n.store.complaints(x.id)], [[toHex(x.evil.key)], []], what);
@@ -435,35 +447,53 @@ test('a peer that answers with no object, or with lists of anything, stops nobod
   }
 });
 
-test('a complaint that reaches the others only through a peer\'s list still drops the crooked dealer everywhere', async () => {
+// ruling 21954 on #6273: a complaint in a peer's list is not read; only the node that cannot read the deal drops it
+test('a complaint in a peer\'s list is not read: only the node that cannot read the deal drops it, and four readers of five needed make no key', async () => {
   const x = await six(), at = runOf(x.w).holders.find((h) => h.key === toHex(x.honest[0].key)).ids[0];
   const crooked = signedBy(x.evil, encodeCensusDeal({ ...x.deal, sealed: x.deal.sealed.map((e) => (e.x === at ? { ...e, bytes: new Uint8Array(VSS_SEALED_BYTES).fill(9) } : e)) }));
-  for (const n of x.honest) {
-    n.build({ fetchFn: async (url, opts = {}) => { if (opts.method === 'POST' && url.endsWith('/complaint')) throw new Error('lost'); return x.w.fetchFn(url, opts); } });
-    await n.scan.pass(); await n.run.pass(); assert.equal((await n.run.takeDeal(crooked)).ok, true);
-  }
-  await oneKey(x, x.honest);
-  for (const n of x.honest) assert.equal(n.store.complaints(x.id).length, 1);
+  const deal = decodeCensusDeal(crooked.slice(0, -64)), made = makeCensusComplaint({ deal, x: at, secret: x.honest[0].secret, nonce: 12345n, curve: feldmanGroup });
+  assert.equal((await censusComplaintHolds({ complaint: made, deal, holders: runOf(x.w).holders, curve: feldmanGroup })).ok, true);
+  let listed = 0;
+  const doors = doorsOf(x, (u) => (u.pathname === '/census-dkg'
+    ? { ok: true, status: 200, json: async () => (listed++, { dealers: [], tags: {}, twins: [], statements: [], complaints: [toHex(encodeCensusComplaint(made))] }) } : { ok: false, status: 404 }));
+  for (const n of x.honest) { n.build({ fetchFn: doors }); await n.scan.pass(); await n.run.pass(); assert.equal((await n.run.takeDeal(crooked)).ok, true); }
+  await x.w.to(midpoint + 1);
+  await x.w.pass(4);
+  assert.ok(listed > 0, 'the list with the complaint was asked for');
+  for (const n of x.honest) assert.deepEqual(n.store.complaints(x.id), []);
+  const states = x.honest.map((n) => n.run.status().run.state);
+  assert.deepEqual(states.map((s) => s.bad), [[toHex(x.evil.key)], [], [], [], []]);
+  assert.equal(new Set(states.slice(1).map((s) => s.recordId)).size, 1, 'the four that read the deal sign one record');
+  assert.notEqual(states[0].recordId, states[1].recordId);
+  x.w.c.mine(WINDOW);
+  await x.w.pass(3);
+  for (const n of x.honest) assert.deepEqual([n.run.status().run.state.failed, n.run.status().run.state.complete ?? null], [true, null]);
 });
 
-test('a complaint heard before the deal it is about counts once that deal is here', async () => {
-  // seven holders, five needed: the sixth deals, crooked for the seventh, whose true complaint reaches two honest holders before the deal does
+// ruling 21954 on #6273: no complaint is taken or read, so the five that read the deal keep it
+test('a complaint is not read, before its deal is here or after it: the five that read the deal make the key with it', async () => {
+  // seven holders, five needed: the sixth deals, crooked for the seventh, whose true complaint the five are offered
   const w = network(Array.from({ length: 7 }, () => BOND), { down: [5, 6] }), [dealer, victim] = w.nodes.slice(5), honest = w.nodes.slice(0, 5);
   await w.pass(2);
   const id = fromHex(honest[0].run.status().run.runId), run = { ...runOf(w), runId: id };
   const deal = decodeCensusDeal((await censusKeyWork({ kind: 'deal', key: dealer.key, secret: dealer.secret, run })).bytes);
   const at = run.holders.find((h) => h.key === toHex(victim.key)).ids[0];
   const crooked = { ...deal, sealed: deal.sealed.map((e) => (e.x === at ? { ...e, bytes: new Uint8Array(VSS_SEALED_BYTES).fill(9) } : e)) };
-  const complaint = encodeCensusComplaint(makeCensusComplaint({ deal: crooked, x: at, secret: victim.secret, nonce: 12345n, curve: feldmanGroup }));
+  const made = makeCensusComplaint({ deal: crooked, x: at, secret: victim.secret, nonce: 12345n, curve: feldmanGroup }), complaint = encodeCensusComplaint(made);
+  assert.equal((await censusComplaintHolds({ complaint: made, deal: crooked, holders: run.holders, curve: feldmanGroup })).ok, true);
+  let listed = 0;
   for (const n of honest.slice(3)) {
     n.build({ fetchFn: async (url, opts = {}) => (new URL(url).host === 'n6' && opts.method !== 'POST'
-      ? { ok: true, status: 200, json: async () => ({ dealers: [], tags: {}, twins: [], statements: [], complaints: [toHex(complaint)] }) } : w.fetchFn(url, opts)) });
+      ? { ok: true, status: 200, json: async () => (listed++, { dealers: [], tags: {}, twins: [], statements: [], complaints: [toHex(complaint)] }) } : w.fetchFn(url, opts)) });
     await n.scan.pass(); await n.run.pass();
     assert.equal(n.store.complaints(id).length, 0);
   }
+  assert.ok(listed > 0, 'the list with the complaint was asked for');
+  for (const n of honest.slice(0, 3)) assert.equal((await n.run.takeComplaint(complaint)).status, 409);   // before the deal
   for (const n of honest) assert.equal((await n.run.takeDeal(signedBy(dealer, encodeCensusDeal(crooked)))).ok, true);
-  for (const n of honest.slice(0, 3)) assert.equal((await n.run.takeComplaint(complaint)).ok, true);
-  await oneKey({ w, honest }, honest);
+  for (const n of honest.slice(0, 3)) assert.equal((await n.run.takeComplaint(complaint)).ok, false);     // and after it
+  await oneKey({ w, honest }, [...honest, dealer]);
+  for (const n of honest) assert.deepEqual([n.run.status().run.state.bad, n.store.complaints(id)], [[], []]);
 });
 
 test('a dealer that one peer lists as proven many times is asked for once in a pass, also when the peer hangs up', async () => {
@@ -477,18 +507,18 @@ test('a dealer that one peer lists as proven many times is asked for once in a p
   assert.equal(asked, 1);
 });
 
-test('a complaint this node could not judge because its tip was not read is judged on the next pass', async () => {
+// ruling 21954 on #6273: there is nothing to judge, on this pass or a later one
+test('a complaint in a peer\'s list is not judged on any pass: nothing is computed and nothing kept', async () => {
   const x = await six(), [late, ...rest] = x.honest, at = runOf(x.w).holders.find((h) => h.key === toHex(rest[0].key)).ids[0];
   const crooked = signedBy(x.evil, encodeCensusDeal({ ...x.deal, sealed: x.deal.sealed.map((e) => (e.x === at ? { ...e, bytes: new Uint8Array(VSS_SEALED_BYTES).fill(9) } : e)) }));
-  const complaint = encodeCensusComplaint(makeCensusComplaint({ deal: decodeCensusDeal(crooked.slice(0, -64)), x: at, secret: rest[0].secret, nonce: 12345n, curve: feldmanGroup }));
-  let reads = 0, fails = false;
-  late.build({ tipHeight: () => { reads += 1; if (fails && reads > 1) { fails = false; throw new Error('no answer from bitcoind'); } return x.w.c.tip; },
-    fetchFn: doorsOf(x, (u) => (u.pathname === '/census-dkg' ? { ok: true, status: 200, json: async () => ({ dealers: [], tags: {}, twins: [], statements: [], complaints: [toHex(complaint)] }) } : { ok: false, status: 404 })) });
+  const deal = decodeCensusDeal(crooked.slice(0, -64)), made = makeCensusComplaint({ deal, x: at, secret: rest[0].secret, nonce: 12345n, curve: feldmanGroup });
+  assert.equal((await censusComplaintHolds({ complaint: made, deal, holders: runOf(x.w).holders, curve: feldmanGroup })).ok, true);
+  let listed = 0;
+  late.build({ fetchFn: doorsOf(x, (u) => (u.pathname === '/census-dkg'
+    ? { ok: true, status: 200, json: async () => (listed++, { dealers: [], tags: {}, twins: [], statements: [], complaints: [toHex(encodeCensusComplaint(made))] }) } : { ok: false, status: 404 })) });
   await late.scan.pass();
   late.store.keepDeal(x.id, x.evil.key, crooked);
-  reads = 0; fails = true;
-  await late.run.pass();
-  assert.equal(fails, false, 'the tip failed once');
-  await late.run.pass();
-  assert.equal(late.store.complaints(x.id).length, 1);
+  assert.equal(await sumsIn(async () => { await late.run.pass(); await late.run.pass(); }), 0);
+  assert.ok(listed > 0, 'the list with the complaint was asked for');
+  assert.deepEqual([late.store.complaints(x.id), late.store.dealOf(x.id, x.evil.key)], [[], crooked]);
 });

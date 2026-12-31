@@ -28,13 +28,14 @@ import { netStakeMsat } from '../../arena-protocol/src/payout.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { feeBpsForRound, stakeOf, splitForRound } from './join.js';
 import { refundKeyOf, lockFieldsToJson, lockFieldsFromJson } from '../../arena-protocol/src/stake-lock.js';
+import { lostWords, stakesOf } from './stakes.js';   // kanban #7814
 import { decodeHandout, handoutId } from '../../arena-protocol/src/handout.js';
 import { lockFromClient } from './lock-result.js';
 import { feeLockPays } from '../../arena-protocol/src/lock-settlement.js';
-import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, seriesTemplateHashed, round404Until, noteRound404, clearRound404, forgetRounds } from './join.js';
-import { seatsOf, seatVoice, hostOf } from './seat-identity.js';
+import { roundLocks, playerFor, sharesNeededFor, sourceKey, keptRoundContract, keepRoundContract, seriesTemplateHashed, seriesOnlySilent, round404Until, noteRound404, clearRound404, forgetRounds } from './join.js';
+import { seatsOf, seatsPossible, seatVoice, hostOf } from './seat-identity.js';
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #3800
-import { encodeRoundContract, decodeRoundContract, roundId, idBodyOf, custodyFieldsAreValid, entryId } from '../../arena-protocol/src/contracts.js';
+import { encodeRoundContract, decodeRoundContract, decodeEntryContract, roundId, idBodyOf, custodyFieldsAreValid, entryId } from '../../arena-protocol/src/contracts.js';
 import { seriesRoundCheck } from '../../arena-protocol/src/series.js';
 import { decodeBolt11 } from '../../arena-protocol/src/bolt11.js';
 import { takesDeposits } from '../../arena-protocol/src/known-federations.js';
@@ -44,6 +45,9 @@ import { lockClaimDigest } from '../../arena-protocol/src/lock-claim.js';
 import { readJsonUpTo } from './item-buy.js';   // kanban #3834
 import { checkpointRow, furtherPoint, pointText, pointOfText, rulesGood, POINT_RULE, POINT_NOTES_MAX } from './restore-point.js';   // kanban #6019
 import { bytesUpTo, reasonUpTo } from './reread.js';   // kanban #3945, #3946
+import { returnAsker } from './lock-return.js';   // kanban #7819
+import { turnLeftMs } from './recovery-turn.js';   // kanban #7016
+import { askThoseSilent } from './federation-answers.js';   // kanban #7016
 
 const namesNothing = (b) => !(b instanceof Uint8Array) || b.every((x) => x === 0);
 
@@ -394,25 +398,56 @@ export function phraseWalletEntries(storage, seedHex, federationIdHex = null, { 
   return n;
 }
 
+// The wallet databases a phrase's secrets name here (per federation with a history, and the ancestor's), and which of them a payment out keeps.
+// `known`: federations the page knows, history or not (kanban #7958): their kept databases are counted too, so the delete says it; nothing of theirs is removed.
+function phraseStores(keys, seed, known = []) {
+  const named = (feds) => feds.flatMap((f) => [walletSecretFor, ancestorWalletSecretFor].map((make) => {
+    try { return `arena.walletdb.${f.slice(0, 16)}.${toHex(sha256(make(seed, fromHex(f)))).slice(0, 16)}.`; } catch { return null; } }).filter(Boolean));
+  const ids = new Set(named(keys.map(ledgerFedOfKey).filter(Boolean)));
+  const all = new Set([...ids, ...named([...known].map((f) => String(f).toLowerCase()).filter((f) => /^[0-9a-f]{64}$/.test(f)))]);
+  return { ids, kept: [...all].filter((p) => { const ks = keys.filter((k) => k.startsWith(p)); return ks.length && keptForPayment(p, ks); }) };
+}
+/** How many of a phrase's wallet databases forgetPhrase would keep for a payment still out (kanban #7958). Changes nothing. */
+export function phraseStoresHeld(storage, seedHex, federations = []) {
+  if (!storage || !/^[0-9a-f]{64}$/i.test(String(seedHex || ''))) return 0;
+  return phraseStores(storageKeys(storage), fromHex(String(seedHex).toLowerCase()), federations).kept.length;
+}
+
+// what the page still looks for belongs to one phrase (kanban #7531): the rows `fed16.tag` of arena.arriving that carry this phrase's tag
+function forgetArrivingRows(storage, seed) {
+  let all = null; try { all = JSON.parse(storage.getItem('arena.arriving') || 'null'); } catch { return 0; }
+  const own = Object.keys(all || {}).filter((k) => /^[0-9a-f]{16}\./.test(k) && k === phraseRowName(seed, k.slice(0, 16)));
+  for (const k of own) delete all[k];
+  if (own.length) try { storage.setItem('arena.arriving', JSON.stringify(all)); } catch { return 0; }
+  return own.length;
+}
+
 /**
  * THIS BROWSER FORGETS ONE PHRASE'S WALLETS (2026-10-11: "Im settings screen gibt es die Möglichkeit
  * seinen Account wieder zu löschen um sich mit Nostr oder ähnlich einzuloggen"): every player wallet database the phrase's
  * secrets name - per federation this browser keeps a history for, and the ancestor's - and its recover mark. Nothing is
  * sent and nothing is spent; the notes are the federation's, and the same 24 words (or the Nostr key that keeps them)
- * recover them in any browser (markSeedRecover). Answers how many entries went.
+ * recover them in any browser (markSeedRecover). Answers how many entries went. A database with a payment out still running stays
+ * (keptForPayment, kanban #7958), with where its next restore starts; `said.held` gets how many stayed.
  */
-export function forgetPhrase(storage, seedHex) {
+export function forgetPhrase(storage, seedHex, said = null, federations = []) {
   if (!storage || !/^[0-9a-f]{64}$/i.test(String(seedHex || ''))) return 0;
   const seed = fromHex(String(seedHex).toLowerCase());
   const keys = storageKeys(storage);
-  const ids = new Set();
-  for (const f of keys.map(ledgerFedOfKey).filter(Boolean))
-    for (const make of [walletSecretFor, ancestorWalletSecretFor]) {
-      try { ids.add(`arena.walletdb.${f.slice(0, 16)}.${toHex(sha256(make(seed, fromHex(f)))).slice(0, 16)}.`); } catch { /* not this kind */ }
-    }
+  const { ids, kept } = phraseStores(keys, seed, federations);
   let n = 0;
+  for (const p of kept) ids.delete(p);
+  if (said) said.held = kept.length;
   for (const k of keys) if ([...ids].some((p) => k.startsWith(p))) { storage.removeItem(k); n++; }
+  // kanban #7968: a wallet store gone while the paid records stay is counted as a read-back is (after the rows went: they made room for it)
+  for (const p of ids) if (p.startsWith('arena.walletdb.') && keys.some((k) => k.startsWith(p))) { try { countReadBack(storage, p.slice('arena.walletdb.'.length, -1)); } catch { /* no room */ } }
   if (storage.getItem(recoverMarkKey(seed)) !== null) { storage.removeItem(recoverMarkKey(seed)); n++; }
+  n += forgetArrivingRows(storage, seed);
+  // and the notes set aside for a background payment with their told row (kanban #5414): else the next start puts them back
+  for (const p of ids) for (const row of ['arena.walletnotes.', 'arena.walletnotes.told.']) {
+    const k = row + p.slice('arena.walletdb.'.length, -1);
+    if (storage.getItem(k) !== null) { storage.removeItem(k); n++; }
+  }
   // and where its next restore starts, with the notes open there (kanban #6019)
   for (const k of keys) if ([...ids].some((p) => POINT_ROWS.some((name) => k === `arena.wallet.${name}.${p.slice('arena.walletdb.'.length, -1)}`))) { storage.removeItem(k); n++; }
   return n;
@@ -431,8 +466,15 @@ export function forgetPhrase(storage, seedHex) {
  * A database whose federation is not named here in full (`federations`, 64 hex, and every federation with a history) is left alone.
  * Answers { removed: keys, bytes: what they held (UTF-16), wallets: databases }.
  */
+// NOR ONE WITH A LIGHTNING PAYMENT OUT STILL RUNNING (kanban #7958): its running step alone holds the key that brings the sats back should it fail.
+// A store whose keys do not read counts as one, and a store once recovered as well: the rows of its recovery do not end its payment.
+// A FAILED ONE IS PAID BACK BY A TRANSACTION: the send step has ended then, and until the refund is accepted only the transaction's running step
+// (a1 <operation> fdffff) is left - so a running transaction step keeps the store too, also with no send step to go with it. paySteps and payingOut stay as
+// they are: a transaction step holds a read-back up only as the refund of a send (refunding, kanban #6019). A round's own wallet (arena.lockdb.*, the same packing) is asked the same way.
+export const keptForPayment = (prefix, ks) => { try { const rows = ks.map((k) => unpackHex(k.slice(prefix.length)).toLowerCase()); return paySteps(rows) || rows.some((k) => /^a1[0-9a-f]{64}fdffff/.test(k)); } catch { return true; } };
+
 export function tidyStorage(storage, { seeds = [], current = null, federations = [], held = () => false, now = () => Date.now(), pressureChars = 0, archive = null } = {}) {
-  if (!storage) return { removed: 0, bytes: 0, wallets: 0 };
+  if (!storage) return { removed: 0, bytes: 0, wallets: 0, held: 0 };
   const keys = storageKeys(storage);
   const feds = new Set([...federations.map((f) => String(f).toLowerCase()),
     ...keys.map(ledgerFedOfKey).filter(Boolean)].filter((f) => /^[0-9a-f]{64}$/.test(f)));
@@ -475,6 +517,8 @@ export function tidyStorage(storage, { seeds = [], current = null, federations =
     if (!rs || !rs.length || unmapped.has(prefix.slice('arena.lockdb.'.length, 'arena.lockdb.'.length + 16))) return false;
     return rs.every((r) => r.done && r.done.tabMsat === '0' && now() - Number(r.savedMs || 0) > ageMs);
   };
+  const forPayment = new Map();   // kanban #7958: prefix -> kept for its payment, each store read once a pass
+  const paymentHolds = (prefix, ks) => { if (!forPayment.has(prefix)) forPayment.set(prefix, keptForPayment(prefix, ks)); return forPayment.get(prefix); };
   const doneRounds = new Set();
   for (const k of keys) {
     if (!k.startsWith('arena.collect.')) continue;
@@ -486,20 +530,20 @@ export function tidyStorage(storage, { seeds = [], current = null, federations =
     const m = /^(arena\.lockdb\.([0-9a-f]{16})\.[0-9a-f]{16}\.)/.exec(k);
     if (m && doneRounds.has(m[2]) && emptyWallet(m[1])) { if (!lockGroups.has(m[1])) lockGroups.set(m[1], []); lockGroups.get(m[1]).push(k); }
   }
-  for (const [, ks] of lockGroups) { for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; } wallets++; }
+  for (const [prefix, ks] of lockGroups) { if (paymentHolds(prefix, ks)) continue; for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; } wallets++; }
   // A DONE ROUND'S RECORDS SHRINK TO A LINE (kanban #4198, ruling #4444): every pass, after the lock wallets above went
   { const c = compactDoneCollects(storage, { now }); removed += c.removed; bytes += c.bytes; }
   // THE HISTORY'S OLDEST ROWS INTO THEIR MONTHS (kanban #4452, ruling #4444 item 5)
   for (const f of feds) { const c = compactLedger(storage, f); removed += c.removed; bytes += c.bytes; }
   for (const [prefix, ks] of groups) {
     const o = owned.get(prefix);
-    let go = !o;
+    let go = !o, mark = null;
     if (o && o.hex !== cur && !held(o.hex)) {
-      const mark = 'arena.wallet.empty.' + (o.ancestor ? 'blwp.' : '') + o.fed.slice(0, 16) + '.' + o.hex.slice(0, 16);
+      mark = 'arena.wallet.empty.' + (o.ancestor ? 'blwp.' : '') + o.fed.slice(0, 16) + '.' + o.hex.slice(0, 16);
       go = storage.getItem(mark) !== null && storage.getItem(mark) === String(phraseWalletEntries(storage, o.hex, o.fed, { ancestor: o.ancestor }));
-      if (go) { storage.removeItem(mark); markSeedRecover(storage, o.hex); }
     }
-    if (!go) continue;
+    if (!go || paymentHolds(prefix, ks)) continue;
+    if (mark) { storage.removeItem(mark); markSeedRecover(storage, o.hex); }
     for (const k of ks) { bytes += (k.length + String(storage.getItem(k) || '').length) * 2; storage.removeItem(k); removed++; }
     wallets++;
   }
@@ -520,7 +564,7 @@ export function tidyStorage(storage, { seeds = [], current = null, federations =
       }
       const byDb = new Map();
       for (const k of storageKeys(storage)) { const m = /^(arena\.lockdb\.([0-9a-f]{16})\.[0-9a-f]{16}\.)/.exec(k); if (m && done.has(m[2]) && emptyWallet(m[1], { ageMs: -1 })) { if (!byDb.has(m[1])) byDb.set(m[1], []); byDb.get(m[1]).push(k); } }   // kanban #1265
-      for (const [, ks] of byDb) { if (now_ <= pressureChars) break; take(ks); }
+      for (const [prefix, ks] of byDb) { if (now_ <= pressureChars) break; if (!paymentHolds(prefix, ks)) take(ks); }
     }
     // AND A LOCK WALLET OF A ROUND STILL OPEN, an hour after it was kept and with no client of this page on it: copied to `archive` (the page's IndexedDB) and
     // removed here at once, because a refused write is tried again right after this returns (kanban #803); joined anew from the seed when needed (LOCK_ROOM_CHARS)
@@ -532,8 +576,9 @@ export function tidyStorage(storage, { seeds = [], current = null, federations =
       }
       const byDb = new Map();
       for (const k of storageKeys(storage)) { const m = /^(arena\.lockdb\.([0-9a-f]{16})\.[0-9a-f]{16}\.)/.exec(k); if (m && !recent.has(m[2]) && !liveLockDbs.has(m[1]) && !(recordsOfWallet.get(m[1]) || []).some((r) => !(r.done && r.done.tabMsat === '0')) && !unmapped.has(m[2])) { if (!byDb.has(m[1])) byDb.set(m[1], []); byDb.get(m[1]).push(k); } }   // kanban #1265: no wallet with a record still open
-      for (const [, ks] of byDb) {
+      for (const [prefix, ks] of byDb) {
         if (now_ <= pressureChars) break;
+        if (paymentHolds(prefix, ks)) continue;   // nothing reads the archive back
         archive(ks.map((k) => [k, storage.getItem(k)]));
         take(ks);
       }
@@ -553,12 +598,12 @@ export function tidyStorage(storage, { seeds = [], current = null, federations =
         let known = 0n; try { known = BigInt(storage.getItem(`arena.wallet.known.${o.fed.slice(0, 16)}.${o.hex.slice(0, 16)}`) || 0); } catch { known = 1n; }
         if (known > 0n) continue;
         const ks = storageKeys(storage).filter((k) => k.startsWith(prefix));
-        if (!ks.length || ks.some((k) => { const tail = unpackHex(k.slice(prefix.length)).toLowerCase(); return waitingOps.some((op) => tail.includes(op)); })) continue;
+        if (!ks.length || paymentHolds(prefix, ks) || ks.some((k) => { const tail = unpackHex(k.slice(prefix.length)).toLowerCase(); return waitingOps.some((op) => tail.includes(op)); })) continue;
         take(ks); markSeedRecover(storage, o.hex);
       }
     }
   }
-  return { removed, bytes, wallets };
+  return { removed, bytes, wallets, held: [...forPayment.values()].filter(Boolean).length };
 }
 
 /** WHERE THE PLAYER WALLET IS KEPT: the tab's storage, under the federation and the secret's hash, never the secret. */
@@ -577,7 +622,11 @@ let storesShut = null;
 export function shutWalletStores(why) { storesShut = why || null; }
 const storeOpen = () => { if (storesShut) throw new Error(storesShut); };
 export function walletStoreFor(storage, federationId, secret) {
-  const prefix = `arena.walletdb.${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.`;
+  return walletStoreNamed(storage, `${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`);
+}
+/** The same by the database's name alone (walletName): what puts a kept row back needs no seed (old-store-finish.js, kanban #5414). */
+export function walletStoreNamed(storage, name) {
+  const prefix = `arena.walletdb.${name}.`;
   const genKey = WALLET_GEN_PREFIX + prefix.slice('arena.walletdb.'.length, -1);
   let seen = null;
   const readGen = () => { try { return storage.getItem(genKey); } catch { return null; } };
@@ -609,7 +658,7 @@ export function walletStoreFor(storage, federationId, secret) {
 // (lockSubmit, paySubmit -> lockAccepted) is never made twice here; its refusal opens the wallet again for the next press.
 // kanban #3783: and a lock's refund or redeem - its notes are issued by the client that makes it, so it is made by the wallet as storage holds it now
 const FRESH_SPENDS = new Set(['sendEcash', 'sendAllEcash', 'withdraw', 'lock', 'lockBoth', 'lockHash', 'lockWithDonations', 'lockSubmit', 'paySubmit',
-  'balanceMsat', 'withdrawableMsat', 'refund', 'redeem', 'lockKeptUnder', 'locksByRefundKey']);
+  'balanceMsat', 'withdrawableMsat', 'refund', 'redeem', 'lockKeptUnder', 'locksByRefundKey', 'paySubmittedFor']);   // kanban #7968: an outdated copy says 'not submitted' for a payment made
 // kanban #3783: the client that made a refund or redeem is held while its notes are issued - a client no longer referenced is freed by the
 // lock client's FinalizationRegistry, and with it the state machines that would have issued the notes
 const ISSUES_NOTES = new Set(['refund', 'redeem']);
@@ -642,10 +691,15 @@ let elsewherePaysMs = 3000;   // how long a payment out that was itself refused 
 export function setElsewherePaysMs(ms) { elsewherePaysMs = Math.max(0, Number(ms) || 0); }
 /** Is a Lightning payment out of this wallet running? Its step, as the shipped client writes it (measured 2026-12-23): a1 <operation> 00 (the Lightning module, in all three federations' configs) 00 (a send) <length> <operation> ... -
  *  the e-cash module's stand under 02, an invoice in under 00 01, a transaction under ff. */
-const payingOut = (keys) => !keys.some((k) => /^ff002[01]/.test(k)) && keys.some((k) => { const m = /^a1([0-9a-f]{64})0000(?:fd[0-9a-f]{4}|[0-9a-f]{2})([0-9a-f]{64})/.exec(k); return !!m && m[1] === m[2]; });
+const paySteps = (keys) => keys.some((k) => { const m = /^a1([0-9a-f]{64})0000(?:fd[0-9a-f]{4}|[0-9a-f]{2})([0-9a-f]{64})/.exec(k); return !!m && m[1] === m[2]; });
+const payingOut = (keys) => !keys.some((k) => /^ff002[01]/.test(k)) && paySteps(keys);
+/** Is a failed Lightning payment being refunded (kanban #7958)? A transaction's running step (a1 <operation> fdffff) whose operation also has a send step, running or ended
+ *  (a1 / a2 <operation> 0000; an ended step is kept under a2, read in real stores). A transaction step of an operation with no send step is not one. */
+const refunding = (keys) => keys.some((k) => { const m = /^a1([0-9a-f]{64})fdffff/.exec(k); return !!m && keys.some((s) => (s.startsWith(`a1${m[1]}0000`) || s.startsWith(`a2${m[1]}0000`))); });
+const moneyOut = (keys) => payingOut(keys) || refunding(keys);   // a read-back waits for either, and no copy holding either is written over
 const isShort = (e) => /insufficient (funds|balance)/i.test(String((e && e.message) || e));
 const READS_ONLY = new Set(['balanceMsat', 'withdrawableMsat', 'issuingMsat', 'issuingDetail', 'pendingOutputs', 'gateways', 'gatewayFees', 'feeRule', 'guardians', 'lockStatus', 'sendLog', 'sentEcash', 'warmBlockCount', 'paySubmittedFor', 'lockKeptUnder', 'locksByRefundKey']);
-export function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = null, putOff = false) {
+export function freshWallet(client, store, reopen, onStep = () => {}, recoverAfresh = null, putOff = false, readBacks = null) {
   if (!client || typeof client !== 'object' || !store || typeof store.stale !== 'function') return client;
   let inner = client, st = store, reopening = null, forced = false, elsewhere = putOff && typeof recoverAfresh === 'function';
   const madeBy = new Map();   // kanban #3781: operation -> the client that made the receive
@@ -684,6 +738,8 @@ export function freshWallet(client, store, reopen, onStep = () => {}, recoverAfr
   const wrapped = new Proxy(client, {
     get(_t, p) {
       if (p === FRESH_INNER) return inner;
+      if (p === 'reopening') return reopening;   // kanban #7924: whoever gives the wallet up keeps its phrase until this has ended (left-locks.js)
+      if (p === 'readBacks' && readBacks) return readBacks;   // kanban #7968: a write-ahead keeps it (paid-records.js)
       // kanban #5414: asked for by a caller whose handed-out notes the federation refused as spent; opened once more after, as spendRecovered does (the notes are not all in at once)
       // WHOEVER ASKS (kanban #6019: "Read everything" and the look after another device's full read asked with no word, and emptied a wallet whose withdrawal was running): the same checks before the
       // store is emptied (notNow), and not while a call of the wallet runs. It throws with the reason; nothing is emptied then
@@ -776,7 +832,7 @@ const openWallets = new WeakMap();
 const stillRecovering = new WeakMap();   // the open -> its progress
 const notOpenedIn = (ms, recoveryRunning) => Object.assign(new Error(`the federation did not open the player wallet in ${Math.round(ms / 1000)} s - press PLAY again`
   + (recoveryRunning ? ' (its recovery from the federation goes on and is resumed)' : '')), { recoveryRunning: !!recoveryRunning });
-// ONE RECOVERY AT A TIME IN A TAB (kanban #6018, #7016): the next one starts when none that runs has read on for its own standstill limit. One federation that does not answer so holds no other
+// ONE RECOVERY AT A TIME IN A TAB (kanban #6018, #7016): the next one starts when none that runs has read on for its own standstill limit (the player's federation sooner, beside one read at the most, recovery-turn.js). One federation that does not answer so holds no other
 // wallet: it runs on beside the next. What another recovery reads is no progress of this one's
 const recoveriesRun = new Set(), recoveriesWait = [];   // { progress, storage, seed, atMs, start }
 const RECOVERY_FIRST_MS = 10000;   // so long an older federation's recovery waits for the one the player is in to be opened (after a reload the older one may be asked for first)
@@ -837,7 +893,7 @@ const POINT_ROWS = Object.freeze(['point', 'pointasked', 'pointread', 'pointbega
 const pointRow = (name, federationId, secret) => `arena.wallet.${name}.${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
 const heardOf = (named) => restoreRelay.load(named).catch(() => ({ heard: false, point: null }));
 /** HOW A READ BEGAN: { full: the player asked for all of it, g: the generation it knew, rules: those that learned the point it started from (0: it started at the first item) } */
-const readRow = (t) => { try { const j = JSON.parse(t); return j && Number.isSafeInteger(j.g) && Number.isSafeInteger(j.rules) ? { full: j.full === true, g: j.g, rules: j.rules } : null; } catch { return null; } };
+const readRow = (t) => { try { const j = JSON.parse(t); return j && Number.isSafeInteger(j.g) && Number.isSafeInteger(j.rules) ? { full: j.full === true, g: j.g, rules: j.rules, n: Number.isSafeInteger(j.n) ? j.n : 0 } : null; } catch { return null; } };
 const pointEnds = new Map();   // the reads that ended and are still being written down, by the wallet's row
 /** THE PLAYER ASKS FOR A FULL READ (kanban #6019: a point that misses a note would hide it for good): the wallet's next read back starts at the first item, on this device, also after a
  *  reload, and what it learns is a new generation: every earlier point, here and on the relay, stands no more. */
@@ -888,9 +944,9 @@ function untilStandstill(p, stillMs, progress) {
   }).finally(() => { over = true; clearTimeout(timer); clock.users.delete(user); });
 }
 const percentOf = (r) => (r && r.total > 0 ? Math.floor(100 * r.done / r.total) : null);
-/** The recovery running in this tab, for the page to say: { federation, done, total, percent, still }; null when none runs. `still`: its federation does not answer. */
+/** The recovery running in this tab, for the page to say - the player's federation while it is read, else the one that moved last: { federation, done, total, percent, still }; null when none runs. `still`: its federation does not answer. */
 export function recoveryNow() {
-  const r = [...recoveries.values()].filter((x) => x.running).sort((a, b) => b.atMs - a.atMs)[0];
+  const r = [...recoveries.values()].filter((x) => x.running).sort((a, b) => (b.federation === recoveryFirst) - (a.federation === recoveryFirst) || b.atMs - a.atMs)[0];
   return r ? { federation: r.federation, done: r.done, total: r.total, percent: percentOf(r), still: standsStill(r) } : null;
 }
 /**
@@ -921,7 +977,13 @@ export const restoringWords = (r) => r && r.heal ? HEAL_WORDS + (r.percent !== n
  */
 const FRESH_WALLET = new Set(['01020000', '00020000']);   // complete, and still being set up; a recovered one: 0003010100, then 01020100
 export const HEAL_AGAIN_MS = 86_400_000, HEAL_WORDS = 'We are checking your wallet again, this can take some minutes; your balance may go up';
-const walletName = (federationId, secret) => `${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`, healRow = (name, federationId, secret) => `arena.wallet.${name}.${walletName(federationId, secret)}`;
+export const walletName = (federationId, secret) => `${toHex(federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`, healRow = (name, federationId, secret) => `arena.wallet.${name}.${walletName(federationId, secret)}`;
+/** kanban #7531: the name a row of one phrase and one federation is kept under in this browser - `fed16.tag`, the form of walletName: one-way, never the phrase or a secret. `fed16`: the federation's first 16 hex (the wallet secret takes 32 bytes: filled with zeros). */
+export const phraseRowName = (seed, fed16) => walletName(fromHex(fed16), walletSecretFor(seed, fromHex(fed16 + '0'.repeat(48))));
+/** HOW OFTEN THIS WALLET'S STORE WAS EMPTIED (kanban #7968), `name` as walletName: a read-back from the federation does not show single payments, so a
+ *  payment's tag from before it is gone (paid-records.js paidRecordSubmittedFor). Raised before the store is emptied; only ever compared, never a clock. */
+const readBacksOf = (storage, name) => Number(storage.getItem(`arena.wallet.readbacks.${name}`) || 0);
+const countReadBack = (storage, name) => putRoomy(storage, `arena.wallet.readbacks.${name}`, String(readBacksOf(storage, name) + 1));
 const walletRows = (storage, federationId, secret) => new Map(JSON.parse(walletStoreFor(storage, federationId, secret).entries()).map(([k, v]) => [String(k).toLowerCase(), String(v).toLowerCase()]));
 const joinedEmpty = (storage, federationId, secret) => {
   if (storage.getItem(`arena.walletstale.${walletName(federationId, secret)}`) === null) return false;
@@ -936,7 +998,7 @@ const ecashOut = (storage, fed16) => storageKeys(storage).some((k) => {
   const of = r ? [r.fed, ...(kind === 'exchange' ? [r.from, r.to] : [])].filter((x) => /^[0-9a-f]{16,}$/i.test(String(x))).map((x) => String(x).toLowerCase().slice(0, 16)) : [];
   return !of.length || of.includes(fed16);
 });
-const HEAL_ROUND_MS = 2 * 86_400_000, HEAL_SAY_MS = 3 * 86_400_000;
+const HEAL_ROUND_MS = 2 * 86_400_000, HEAL_SAY_MS = 3 * 86_400_000, UNWITNESSED_HOLD_MS = 14 * 86_400_000;
 /**
  * A POCKET MOVED THIS PLAYER'S SATS (kanban #7593: the pocket was on for some hours; signed in again without it, the node opened its copy from before, and what had come and gone was missing
  * from the balance). With a pocket the wallet frame's own copy pays and receives and the one kept at this node is told nothing. So a wallet that was signed in to is read on from its own point (below), once for each
@@ -954,9 +1016,32 @@ const pocketReadOwed = (storage, seed, federationId) => {
   return m !== null && storage.getItem(healRow('pocketread', federationId, walletSecretFor(seed, federationId))) !== m;
 };
 // a stake handed to the guardians by a tab that closed before it had the answer: the wallet's own log alone can tell whether it was made (keptLockStake), and a read-back does not bring the log back
-const lockUnanswered = (storage, now) => storageKeys(storage).some((k) => { if (!k.startsWith('arena.lock.intent.')) return false; const r = readJson(storage, k); return !r || (!r.failed && !r.txid && !(now() - Number(r.atMs) > HEAL_ROUND_MS)); });
+// Answers what to say, or null. Only stakes of rounds closed unchecked (unnamedStake) are left: the words say when the read is open again.
+// An old "failed" needs one answered look too (kanban #7986): the 2 days alone never empty the only log that may name its stake
+// Past the 2 days it holds up only a store that may name its stake: the one with its witness row. Without a witness any store, for 14 days (no curve here to say whose refund key it is)
+const lockUnanswered = (storage, seed, federationId, now) => {
+  let until = 0, old = 0, unasked = false;
+  const mayName = (r) => {
+    if (!LOG_ROW.test(String(r.log || ''))) return now() - Number(r.atMs) <= UNWITNESSED_HOLD_MS;
+    try { return storeKeysOf(storage, federationId, seed).includes(r.log); } catch { return true; }
+  };
+  for (const k of storageKeys(storage)) {
+    if (!k.startsWith('arena.lock.intent.')) continue;
+    const r = readJson(storage, k);
+    if (r && ((r.failed && !oldFailed(r)) || r.txid)) continue;   // an old "failed" may stand over a stake that is out
+    if (oldFailed(r) && r.lookedMs) continue;   // until the wallet's list was asked about it (markLooked)
+    if (r && now() - Number(r.atMs) > HEAL_ROUND_MS) { unasked = unasked || (oldFailed(r) && !r.askedMs && mayName(r)); continue; }
+    if (!r || !(r.closed || oldFailed(r)) || !Number.isFinite(Number(r.atMs))) return 'a stake of it is still being locked';
+    if (oldFailed(r) && !r.closed) old = Math.max(old, Number(r.atMs) + HEAL_ROUND_MS);
+    else until = Math.max(until, Number(r.atMs) + HEAL_ROUND_MS);
+  }
+  const at = (ms) => new Date(Math.ceil(ms / 60000) * 60000).toISOString().slice(0, 16).replace('T', ' ');
+  if (unasked) return 'A stake of an earlier round could not be checked yet. Open the lobby with your wallet online, then try again.';
+  if (old) return `A stake of an earlier round could not be checked yet. The whole wallet can be read again after ${at(Math.max(old, until))} UTC.`;
+  return until ? `A stake of an earlier round could not be checked. The whole wallet can be read again after ${at(until)} UTC.` : null;
+};
 // a round still open or owed holds nothing up: its payout is asked of the seats by its own record, not by this store
-const pocketWaits = (storage, seed, federationId, { now = () => Date.now(), invoices = true } = {}) => notNow(storage, seed, federationId, { now, invoices, rounds: false }) || (lockUnanswered(storage, now) ? 'a stake of it is still being locked' : null);
+const pocketWaits = (storage, seed, federationId, { now = () => Date.now(), invoices = true } = {}) => notNow(storage, seed, federationId, { now, invoices, rounds: false }) || lockUnanswered(storage, seed, federationId, now);
 // ITS OWN POINT: Fedimint leaves the state of a finished read in the store for good - the item it ended at and every note open there (lib.rs recover) - and that is a point (restore-point.js) made by
 // this very wallet, whatever it spent since. A read from there takes what the federation did since the last read here, about 1.4 MB a day, and not the whole history (some 200 MB: never by itself).
 // null: a wallet made new here, or more notes than a point carries; it is opened as it is, and the page offers the whole read as a button (readWholeWallet)
@@ -1018,7 +1103,8 @@ export function healDue(storage, seed, federationId, o = {}) { try { const s = h
 export function healNote(storage, seed, federationId, { now = () => Date.now(), idle = true, ...o } = {}) {
   try {
     const s = healState(storage, seed, federationId, { now, ...o }); if (!s.empty || (!s.pocket && now() - Number(storage.getItem(healRow('healsince', federationId, walletSecretFor(seed, federationId))) || now()) < HEAL_SAY_MS)) return null;
-    return `your wallet still has to be checked again, your balance may ${s.pocket ? 'change' : 'go up'}: ${s.why ? `it waits because ${s.why}` : idle ? 'it starts in a moment' : 'leave this page open and untouched for a few minutes'}`;
+    const then = !s.why ? `: ${idle ? 'it starts in a moment' : 'leave this page open and untouched for a few minutes'}` : /^[A-Z]/.test(s.why) ? `. ${s.why}` : `: it waits because ${s.why}`;   // a reason that is whole sentences stands for itself
+    return `your wallet still has to be checked again, your balance may ${s.pocket ? 'change' : 'go up'}${then}`;
   } catch { return null; }
 }
 /** Read back, where it is due and `idle` says nothing else is going on: -> true once it is through. The wallet stays open and in use until the store is emptied, after the last wait: both are asked
@@ -1064,7 +1150,7 @@ export function receivingWallet({ client, storage, seed, federationId, idle = ()
     holds: async () => { for (let i = 0; i < 80 && await issuing() > 0n; i++) await new Promise((ok) => setTimeout(ok, 250)); return String(BigInt(await client.balanceMsat()) + await issuing()); },
   };
 }
-/** THE FEDERATION THE PLAYER IS IN - the lobby's, or that of the round he enters - is restored before every other one that waits, also after a reload (kanban #7016). One that runs is not stopped. */
+/** THE FEDERATION THE PLAYER IS IN - the lobby's, or that of the round he enters - is restored before every other one that waits, also after a reload (kanban #7016). One that runs is not stopped; a silent one holds it for FIRST_BESIDE_MS only, two that run hold it as they hold any other (recovery-turn.js). */
 export function restoreFirst(storage, federationId) {
   const was = recoveryFirst; recoveryFirst = toHex(federationId);
   try { if (storage.getItem('arena.restore.first') !== recoveryFirst) storage.setItem('arena.restore.first', recoveryFirst); } catch { /* this page only */ }
@@ -1081,16 +1167,15 @@ function leavesFirstMs(w, now) {
 function nextRecovery() {
   clearTimeout(recoveryLook); recoveryLook = null; awake();
   if (!recoveriesWait.length) return;
-  const now = Date.now();
-  let left = 0, next = null;
-  for (const r of recoveriesRun) left = Math.max(left, silentSince(r) + r.stillMs - now);
+  const now = Date.now(), own = () => (recoveriesWait.find((w) => isFirst(w).first) || {}).progress;
+  let left = turnLeftMs(recoveriesRun, own(), silentSince, now), next = null;
   if (left <= 0) {
     next = recoveriesWait.find((w) => isFirst(w).first) || recoveriesWait.find((w) => leavesFirstMs(w, now) <= 0);
     if (next) { recoveriesWait.splice(recoveriesWait.indexOf(next), 1); next.start(); }
     if (!recoveriesWait.length) return;
     left = next ? next.progress.stillMs : Math.min(...recoveriesWait.map((w) => leavesFirstMs(w, now)));
   }
-  recoveryLook = setTimeout(nextRecovery, left);
+  recoveryLook = setTimeout(nextRecovery, recoveriesWait.length ? Math.min(left, askThoseSilent(recoveriesRun, own(), silentSince, Date.now(), nextRecovery)) : left);
 }
 function oneRecoveryAtATime(fn, progress, storage, seed) {
   let begun = null; progress.turn = new Promise((r) => { begun = r; });
@@ -1209,14 +1294,17 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   // signed-in seed empty and keeps that store - "reopening" it read 0 sat for good, while the federation held the seed's notes). A wallet of a seed
   // marked to recover that this browser keeps but never recovered (no arena.wallet.recovered.<fed16>.<secret16>) is recovered from the federation
   // into its store, emptied first; what it held is kept beside it (arena.walletstale.<fed16>.<secret16>.joined). Not while a deposit of this federation
-  // is still being claimed here (its operation lives in that store): the next open does it.
+  // is still being claimed here (its operation lives in that store), nor while a payment out of it runs (keptForPayment, kanban #7958): the next open does it.
   const recoveredKey = `arena.wallet.recovered.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
   const marked = !ancestor && !!storage && typeof LockClient.recover === 'function' && seedRecovers(storage, seed);
   let again = false;
-  if (kept && marked && storage.getItem(recoveredKey) === null && !pendingDeposits(storage, round.federationId).length) {
+  const readBack = () => countReadBack(storage, walletName(round.federationId, secret));
+  const dbPrefix = `arena.walletdb.${walletName(round.federationId, secret)}.`;
+  const paying = () => keptForPayment(dbPrefix, storageKeys(storage).filter((k) => k.startsWith(dbPrefix)));
+  if (kept && marked && storage.getItem(recoveredKey) === null && !pendingDeposits(storage, round.federationId).length && !paying()) {
     const rows = JSON.parse(store.entries());
     let keptAside = false;
-    try { putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.joined`, JSON.stringify({ atMs: Date.now(), rows })); keptAside = true; } catch { /* no room for the copy: reopened as kept */ }
+    try { putRoomy(storage, `arena.walletstale.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}.joined`, JSON.stringify({ atMs: Date.now(), rows })); readBack(); keptAside = true; } catch { /* no room for the copy: reopened as kept */ }
     if (keptAside) { for (const [k] of rows) store.remove(k); kept = 0; again = true; }
   }
   const recoveringMark = healRow('recovering', round.federationId, secret);
@@ -1229,7 +1317,7 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     try {
       storage.setItem(pointFrom, pointText(pocketPoint(storage, seed, round.federationId)));
       putRoomy(storage, `arena.walletstale.${walletName(round.federationId, secret)}.pocket`, JSON.stringify({ atMs: Date.now(), rows }));
-      storage.setItem(recoveringMark, '1'); pocketRead = true;
+      readBack(); storage.setItem(recoveringMark, '1'); pocketRead = true;
     } catch { storage.removeItem(recoveringMark); storage.removeItem(pointFrom); }   // no room: opened as kept, and asked again
     if (pocketRead) { store.remove('2f'); for (const [k] of rows) store.remove(k); storage.removeItem(healRow('elsewhere', round.federationId, secret)); kept = 0; }
   }
@@ -1252,14 +1340,19 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   // resumes it when the store is opened again (lib.rs start). The mark that this wallet was recovered was written only once the recovery had
   // finished, so a recovery cut at joinWaitMs left a store the step above took for one "joined empty": emptied, and recovered from zero on every
   // retry. Marked when the recovery begins; a wallet whose recovery has not finished yet (`recoveringKey`) is opened as one heavy download.
-  if (recover) { try { storage.setItem(recoveredKey, '1'); storage.setItem(recoveringKey, '1'); } catch { /* no room: the next open may recover again */ } }
+  if (recover) {
+    // kanban #7968: the count before the marks. Without it no read begins and nothing is joined: a read's own rows make room for themselves, and an
+    // uncounted read would let a payment's lost tag read as "not submitted". The next open tries again
+    try { readBack(); } catch (e) { throw new Error(`your browser's storage is full: your wallet is not recovered yet. Press "Fix it" in the notice about the storage, then open it again; do not clear this site's data (${(e && e.message) || e})`); }
+    try { storage.setItem(recoveredKey, '1'); storage.setItem(recoveringKey, '1'); } catch { /* no room: the next open may recover again */ }
+  }
   const heavy = recover || (!!storage && storage.getItem(recoveringKey) === '1');
   onStep(kept ? 'reopening the player wallet this tab keeps for this federation'
     : again ? 'this wallet was joined empty here before - recovering it from the federation once'
     : pocketRead ? 'a pocket paid from this wallet since it was opened here - reading what the federation did since then, once'
     : recover ? 'recovering the player wallet of this seed from the federation' : 'joining the federation with the player wallet');
   // kanban #6019: THE RECOVERY'S CHECKPOINTS READ AS THEY ARE WRITTEN - said each 5 %, and what the wait below is measured from
-  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now(), stillMs: joinWaitMs };
+  const progress = { federation: toHex(round.federationId), done: 0, total: 0, running: false, atMs: Date.now(), stillMs: joinWaitMs, invite };
   let saidAt = -5;
   // WHERE THE NEXT READ OF THIS WALLET STARTS (kanban #6019, restore-point.js): the last checkpoint before the end of every read that ended. Before the end, so that a later read has always
   // something to read from there: Fedimint takes a state that stands at the end for a recovery that is over, and hands out nothing
@@ -1276,7 +1369,7 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   const plan = async () => {
     const full = storage.getItem(rowOf('fullread')) !== null, best = furtherPoint(pointOfText(storage.getItem(rowOf('point'))), (await heardOf(named)).point);
     const from = !full && !restoreRelay.learnOnly && best && best.n > 0 && typeof LockClient.recoverFromPoint === 'function' ? best : null;
-    return { from, began: { full, g: best ? best.g : 0, rules: from ? from.rules : 0 } };
+    return { from, began: { full, g: best ? best.g : 0, rules: from ? from.rules : 0, n: from ? from.n : 0 } };
   };
   const readEnded = async (b, c, one) => {
     const was = furtherPoint(pointOfText(storage.getItem(rowOf('point'))), (await heardOf(named)).point);
@@ -1293,10 +1386,17 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     const p = readEnded(began, at, modules.size === 1).catch(() => { /* no room, or no relay: the next read is as long as this one */ }).finally(() => { if (pointEnds.get(row) === p) pointEnds.delete(row); });
     began = null; pointEnds.set(row, p);
   };
-  const moves = (p, c) => { if (c.done > p.done || !p.total) p.atMs = Date.now(); Object.assign(p, c); };
+  const moves = (p, c) => { if (c.done > p.done || !p.total) { if (c.done > 0 && c.done !== p.from) p.gapMs = Math.max(p.gapMs || 0, Date.now() - p.atMs); p.atMs = Date.now(); } Object.assign(p, c); };   // gapMs: recovery-turn.js, from the slice before - a waking is no slice
   // A READ BEGUN BY A CLIENT ALREADY OPEN (kanban #7016) has a progress of its own, counted from nothing again: an open that waits for it is refused only once this read stands still
   const ownProgress = () => ({ turn: Promise.resolve(), done: 0, total: 0, atMs: Date.now() });
-  const movedBy = (st, p) => ({ ...st, put(k, v) { st.put(k, v); const c = recoveryCheckpoint(k, v); if (c) moves(p, c); } });
+  const movedBy = (st, p) => ({ ...st, readsFrom: (n) => { p.from = n; }, put(k, v) { st.put(k, v); const c = recoveryCheckpoint(k, v); if (c) moves(p, c); } });
+  // WHERE A READ BEGINS (kanban #7016): what the kept rows hold, else the item of the point it starts at, else nothing. What it writes there at once is no slice and measures no pace
+  const beginsAt = (st, n) => {
+    // (a page closed between row 0 and the jump to the point: the jump is still to come, and the point's item is what the rows of that read say)
+    const from = JSON.parse(st.entries()).reduce((max, [k, v]) => Math.max(max, recoveryCheckpoint(k, v)?.done || 0), 0) || n
+      || (storage && (readRow(storage.getItem(rowOf('pointbegan')))?.n || pointOfText(storage.getItem(pointFrom))?.n)) || 0;
+    progress.from = from; st.readsFrom?.(from);
+  };
   const watched = (st) => (heavy || again ? { ...st, put(k, v) {
     st.put(k, v);
     const c = recoveryCheckpoint(k, v);
@@ -1316,11 +1416,13 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     const p = how === LockClient.recover && !ancestor && storage && typeof LockClient.recoverFromPoint === 'function' ? pointOfText(storage.getItem(pointFrom)) : null;   // kanban #7593: also begun again on a later page
     if (how !== LockClient.recover || !keeps || p) {
       if (p) { began = null; tellBegan(); }   // its own point goes before the ones kept for other places (a lobby only learns those), and what it reads is no full read: nothing is learned
+      beginsAt(st, p ? p.n : 0);
       const c = await (p ? LockClient.recoverFromPoint(...args, p.n, p.open.join('')) : how.apply(LockClient, args)); if (p) console.log(`[arena] #7593 the wallet was read from its own point, item ${p.n}`); ended(); return c;
     }
     // kanban #6019: from the point, where one is known, this lock client can and the player did not ask for all of it
     const { from, began: b } = planned || await plan(); at = null; modules.clear(); began = b; tellBegan();
     try { storage.setItem(rowOf('pointread'), JSON.stringify({ g: b.g, rules: b.rules })); } catch { /* no room: said at its end */ }   // what this copy is from here on, also when the page closes before its end is written down
+    beginsAt(st, from ? from.n : 0);
     const c = await (from ? LockClient.recoverFromPoint(...args, from.n, from.open.join('')) : how.apply(LockClient, args));
     console.log(`[arena] #6019 the wallet was read from item ${from ? from.n : 0}${at ? ` of ${at.total}` : ''}`);
     ended();
@@ -1336,7 +1438,7 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   const reopen = async () => {
     for (let r; (r = storeRead(storage, key));) await r.ended;   // another client's read of this store: never beside it
     const st = storage ? walletStoreFor(storage, round.federationId, secret) : unkeptLockStore();
-    const due = owed(); if (due) clear(st);
+    const due = owed(); if (due) { readBack(); clear(st); }
     const mine = ownProgress(), reading = joinOnce(movedBy(st, mine), due ? LockClient.recover : LockClient.join);
     if (due || (storage && storage.getItem(recoveringKey) === '1')) holdStore(storage, key, reading, mine);
     const c = await reading;
@@ -1349,11 +1451,11 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   // put off, it is remembered over a reload (`elsewhereKey`): the spend that found it out may never be made again
   const elsewhereKey = `arena.wallet.elsewhere.${toHex(round.federationId).slice(0, 16)}.${toHex(sha256(secret)).slice(0, 16)}`;
   // SPENT ELSEWHERE, WITH A LIGHTNING PAYMENT OUT STILL RUNNING (kanban #6019): its running step alone holds the key that brings its sats back should it fail, so the store is not emptied before it
-  // ends; nothing is lost by the wait, the spend is refused. Only that step holds this up: the e-cash steps are found again by the read, a refused spend leaves some of its own for a moment
-  // (its own payment too: given elsewherePaysMs), and a step of a kind not known here is no reason to stay with a stale copy
+  // ends; nothing is lost by the wait, the spend is refused. Only that step and a refund's (refunding, kanban #7958) hold this up: the e-cash steps are found again by the read, a refused spend
+  // leaves some of its own for a moment (its own payment too: given elsewherePaysMs), and a step of a kind not known here is no reason to stay with a stale copy
   const recoverAfresh = storage && typeof LockClient.recover === 'function' ? async (stale, heal = null, { pays: paying = () => false, waitMs = 0 } = {}) => {
     // THE ORDER (kanban #6780, #6824): the relay's answer, the wait for money still being issued, then the last look and - with nothing waited for any more - the mark and the empty store
-    const pays = () => paying() || payingOut([...walletRows(storage, round.federationId, secret).keys()]), putOff = () => {
+    const pays = () => paying() || moneyOut([...walletRows(storage, round.federationId, secret).keys()]), putOff = () => {
       try { storage.setItem(elsewhereKey, '1'); } catch { /* this page only */ }
       return Object.assign(new Error('your wallet was used on another device or page and has to be read again first; that waits because a Lightning payment out of it is still running. Nothing was paid now: try again when that payment is through'), { waits: 'a Lightning payment out of it is still running' });
     };
@@ -1373,15 +1475,18 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
     const st = walletStoreFor(storage, round.federationId, secret), rows = JSON.parse(st.entries()), had = storage.getItem(recoveringKey), healing = healRow('healing', round.federationId, secret);
     // the mark before the store is emptied - from here to the end of the read this wallet is owed one, also after a reload - and before the copy, which it does not leave behind when it finds no room
     if (heal && !asked) storage.setItem(healRow('healtry', round.federationId, secret), String(now()));
-    const own = heal && !asked && !empty ? ownPoint(rows) : null;   // kanban #7593: a quiet read after a pocket
+    // kanban #7593: a quiet read after a pocket. kanban #7595: so is a note spent elsewhere, where the relay's points may not be used (a wallet frame keeps plan()'s point)
+    const own = !asked && !empty && (heal || !keeps || restoreRelay.learnOnly) ? ownPoint(rows) : null;
     storage.setItem(recoveringKey, '1');
     try {
-      if (own) storage.setItem(pointFrom, pointText(own)); else storage.removeItem(pointFrom);
+      // room is made for the point as for the copy; where there is none even then, the whole history is read, as without a point
+      if (own) { try { putRoomy(storage, pointFrom, pointText(own)); } catch { storage.removeItem(pointFrom); } } else storage.removeItem(pointFrom);
       if (heal && (!heal.asked || heal.look)) storage.setItem(healing, '1');
       // the copy of a wallet joined empty goes beside the old one, never over it; nor does any copy go over one that holds a running payment out: its way back is nowhere else. One more place beside
       // it takes the later ones (and only one that holds such a payment itself makes the next stand apart)
-      const copy = `arena.walletstale.${walletName(round.federationId, secret)}`, held = (k) => { const c = readJson(storage, k); return !!c && Array.isArray(c.rows) && payingOut(c.rows.map(([x]) => String(x))); };
+      const copy = `arena.walletstale.${walletName(round.federationId, secret)}`, held = (k) => { const c = readJson(storage, k); return !!c && Array.isArray(c.rows) && moneyOut(c.rows.map(([x]) => String(x))); };
       putRoomy(storage, empty ? `${copy}.empty${now()}` : !held(copy) ? copy : !held(`${copy}.after`) ? `${copy}.after` : `${copy}.after${now()}`, JSON.stringify({ atMs: Date.now(), rows }));
+      readBack();   // kanban #7968: the last step before the store is emptied - not written, the read-back does not begin
     } catch (e) { if (had === null) storage.removeItem(recoveringKey); storage.removeItem(healing); storage.removeItem(pointFrom); throw e; }
     if (heal && heal.begun) heal.begun();
     lookAnew(); for (const [k] of rows) st.remove(k);
@@ -1394,7 +1499,7 @@ export async function openPlayerWallet({ federationId, invite, seed, LockClient,
   noteInvite(invite);
   // kanban #6018: one recovery of this tab at a time - two federations' recoveries side by side each got half the link, and a slice that is not
   // in within Fedimint's slice timeout is dropped and downloaded again
-  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce(), progress, storage, seed) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh, storage.getItem(elsewhereKey) !== null) : c));
+  const opening = (heavy ? oneRecoveryAtATime(() => joinOnce(), progress, storage, seed) : joinOnce()).then((c) => (storage ? freshWallet(c, store, reopen, onStep, recoverAfresh, storage.getItem(elsewhereKey) !== null, () => readBacksOf(storage, walletName(round.federationId, secret))) : c));
   if (heavy && storage) opening.then(() => { try { noLongerOwed(); } catch { /* opened as a recovery again: cheap once it is done */ } }, () => {});
   if (heavy) holdStore(storage, key, opening, progress);
   // kanban #6019: A RECOVERY IS WAITED FOR AS LONG AS IT READS ON - the federation's whole history, minutes on a slow link; cut after joinWaitMs without any
@@ -2469,7 +2574,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
   if (!stake || namesNothing(stake.stakePoint)) throw new Error('a lock is to the stake\'s point, and this stake names none');
   // A PROTOCOL-27 ROUND LOCKS TO AN ARENA LOCK (kanban #1044 B1, ruling #1131 2): its claim names the round's settlement seats' own node keys,
   // so there is no per-round claim key and no step-0 attestation to wait for
-  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, onSubmitting });
+  if (namedClaims(round)) return lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat, donationRecipients, onStep, seating, onSubmitted, onSubmitting, submitTag });
   if (!claimKey || !claimKey.ok || namesNothing(claimKey.claimPk))
     throw new Error('no claim key has its seats\' attestation: a client must refuse to lock to a key without it (23.1 step 0)');
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
@@ -2666,7 +2771,7 @@ async function lockStakeNow({ round, roundId, invite, seed, stake, claimKey, pla
  * the lock's JSON (lockFieldsToJson, `arena: true`).
  */
 export async function lockArenaStake({ round, roundId, invite, seed, stake, playerPubkey, LockClient, storage, donationMsat = 0n,
-  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {} } = {}) {
+  donationRecipients = null, onStep = () => {}, seating = null, onSubmitted = () => {}, onSubmitting = () => {}, submitTag = '' } = {}) {
   if (!(playerPubkey instanceof Uint8Array) || playerPubkey.length !== 32)
     throw new Error('a lock refunds to the player\'s key, and that is 32 bytes');
   if (!(roundId instanceof Uint8Array) || roundId.length !== 32) throw new Error('an Arena lock names its round, and this one names none');
@@ -2703,9 +2808,11 @@ export async function lockArenaStake({ round, roundId, invite, seed, stake, play
   }
   const asJson = (f) => { const j = arenaLockFieldsToJson({ ...f, expiration: 0, fallbackAfter: 0 }); delete j.expiration; delete j.fallbackAfter; j.stallBlocks = stallBlocks; return JSON.stringify(j); };
   onStep(`locking the stake${feeGate.pays ? ', the node fee' : ''}${donationShares.length ? ' and the donation' : ''} to the round's ${seatKeys.length} settlement seats, ${threshold} named signers (submitted, accepted behind)`);
-  onSubmitting();   // kanban #7782: marked as handed on, as the stock lock is; this submission carries no tag yet
+  // marked as handed on, as the stock lock is (kanban #7782), and tagged where the lock client keeps an Arena lock's tag (kanban #7959)
+  const tagged = !!submitTag && typeof client.arenaLockKeptUnder === 'function';
+  onSubmitting(tagged ? client : null);
   const submitted = JSON.parse(await client.arenaLockSubmit(asJson(stakeFields), feeFields ? asJson(feeFields) : '', delta,
-    JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) })))));
+    JSON.stringify(donationShares.map((d) => ({ pk: toHex(d.recipientPk), msat: String(d.amountMsat), image: toHex(playerPubkey) }))), ...(tagged ? [submitTag] : [])));
   onSubmitted(submitted);
   if (submitted.arena !== true) throw new Error('the lock client answered a stock lock for a round that locks to an Arena lock');
   const outs = submitted.outputs || [];
@@ -2873,7 +2980,7 @@ function ledgerAppend(storage, federationId, row, id = null) {
     return true;
   } catch { return false; /* a tab that cannot write keeps no history; the money is not touched */ }
 }
-const storageKeys = (storage) => {
+export const storageKeys = (storage) => {
   const out = [];
   try { for (let i = 0; i < storage.length; i++) { const k = storage.key(i); if (k) out.push(k); } } catch { /* none */ }
   return out;
@@ -3057,6 +3164,8 @@ export function lockRecordStep(from, to) {
 const lockStateOf = (j) => (j && j.state === 'refused' && j.readFrom === 'lockStatus' ? 'submitted'
   : j && j.state && j.state !== 'none' && LOCK_RECORD_EDGES[j.state] ? j.state : j && j.committedTo ? 'committed' : 'submitted');
 const readJson = (storage, key) => { try { const raw = storage.getItem(key); return raw ? JSON.parse(raw) : null; } catch { return null; } };
+/** The intent itself, also one a closed tab left beside a refused record, which `lockRecordOf` answers first (kanban #1946). */
+export const lockIntentOf = (storage, { roundId, playerPubkey }) => (storage ? readJson(storage, lockIntentKey(roundId, playerPubkey)) : null);
 /** WHERE A ROUND'S LOCK STANDS FOR THIS PLAYER: the kept record (its state), else the intent, else none. */
 export function lockRecordOf(storage, { roundId, playerPubkey }) {
   const saved = storage ? readJson(storage, savedLockKey(roundId, playerPubkey)) : null;
@@ -3065,12 +3174,55 @@ export function lockRecordOf(storage, { roundId, playerPubkey }) {
   if (intent) return { state: 'intent', record: intent, key: lockIntentKey(roundId, playerPubkey) };
   return { state: 'none', record: null, key: null };
 }
+/**
+ * EVERY LOCK THIS BROWSER KEEPS FOR A ROUND, whatever its order number (kanban #7814): each { key, player16, state, record }. Not one given back or booked back as refused, and
+ * not an intent that failed or was never handed to the lock client, nor what the guardians refused for good: nothing is locked by these. An intent of an older page does not
+ * say whether it was handed on, so it counts; so does its "failed" over one it did hand on (oldFailed). An 'orphan' was kept aside for a newer lock: the guardians may hold it (#1584).
+ */
+export function keptLocks(storage, roundIdHex) {
+  const round = String(roundIdHex).toLowerCase(), keys = storageKeys(storage), out = [];
+  for (const k of keys) {
+    const m = /^arena\.lock\.(saved|intent|orphan)\.([0-9a-f]{64})\.([0-9a-f]{16})(?=\.|$)/.exec(k);
+    if (!m || m[2] !== round) continue;
+    const record = readJson(storage, k), intent = m[1] === 'intent';
+    if (!record || (record.failed && !(intent && oldFailed(record))) || record.gone || (intent && Number(record.v) >= 4 && !record.submitting && !record.txid) || (record.state === 'refused' && record.readFrom !== 'lockStatus')) continue;
+    const tx = String((record.outpoint && record.outpoint.txid) || record.txid || '').toLowerCase();
+    if (m[1] === 'orphan' && !tx && record.submitting) continue;   // an older page's: its wallet said that nothing was handed on
+    // given back: noted under the refund key, which is 02 and the player's (noteKeyOf)
+    if (keys.some((x) => x.startsWith(`${STAKE_NOTE}${round}.02${m[3].slice(0, 14)}`)) || (tx && keys.some((x) => x.endsWith(`.refused-${tx}`)))) continue;
+    out.push({ key: k, player16: m[3], state: m[1] === 'saved' ? lockStateOf(record) : m[1], record });
+  }
+  return out;
+}
+/**
+ * One step on a lock's record that no other tab is in; every write to a record is one, and it looks at the record again inside (kanban #7814). It waits its turn: a tab that is
+ * locking for this round, whatever the order number, has the same name (keptLockStake). `wait` false: not done while another is in.
+ */
+export function onLockRecord({ roundId }, step, { wait = true } = {}) {
+  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null;
+  return locks && typeof locks.request === 'function' ? locks.request(lockName(roundId), { ifAvailable: !wait }, async (held) => (held ? step() : undefined)) : Promise.resolve().then(step);
+}
+const lockName = (roundId) => `arena.lock.${toHex(roundId)}`;
+/** What stays of an order's press once nothing is entered with it any more: its key and when that goes. */
+export const orderKeyLeft = ({ press, orderKey }) => ({ press: undefined, orderKey: orderKey || (press && press.own && press.own.limitPrice && press.key ? { key: press.key, untilMs: press.untilMs } : undefined) });
+/** The press of a lock's record, written again by `change` (null: taken away, with its key and salt), inside onLockRecord. Answers whether a record had one. */
+export function changeKeptPress(storage, roundIdHex, change) {
+  let any = false;
+  for (const { key, player16, record, state } of keptLocks(storage, roundIdHex)) {
+    if (!record.press) continue;
+    const press = change(record.press, { player16, state, entry: record.entry || null });
+    if (press === record.press) continue;
+    any = true;
+    try { storage.setItem(key, JSON.stringify({ ...record, press })); } catch { /* as it was */ }
+  }
+  return any;
+}
+
 // the state written: compare-and-set on what is kept now, never on what a caller read earlier
-function stepLockRecord(storage, who, to, patch = {}, { expect = null } = {}) {
+function stepLockRecord(storage, who, to, patch = {}) {
   const now = lockRecordOf(storage, who);
-  if (expect && !expect.includes(now.state)) throw new Error(`the stake lock is ${now.state} here, not ${expect.join(' or ')}`);
   lockRecordStep(now.state, to);
-  const next = { ...(now.record || {}), ...patch, state: to, stateMs: Date.now() };
+  const next = { ...(now.record || {}), ...patch, state: to, stateMs: Date.now(), ...(to === 'refused' ? { press: undefined } : {}) };   // nothing is entered on it: no key or salt lies there
   putRoomy(storage, savedLockKey(who.roundId, who.playerPubkey), JSON.stringify(next));
   return next;
 }
@@ -3088,11 +3240,32 @@ function stepLockRecord(storage, who, to, patch = {}, { expect = null } = {}) {
  * writes localStorage to the disk seconds later (#3665), so one killed in between has the intent and not the operation. A later load takes it as no answer.
  */
 const LOG_ROW = /^2c[0-9a-f]{64}$/;   // Fedimint's operation log: 2c <operation id>
-const lockLogRow = (tag) => `2c${toHex(sha256(new TextEncoder().encode(`blwp-lock-submit:${tag}`)))}`;   // lib.rs lock_operation_of
-const logRowsOf = (storage, federationId, seed) => {
-  const rows = JSON.parse(walletStoreFor(storage, federationId, walletSecretFor(seed, federationId)).entries()).map(([k]) => String(k).toLowerCase());
-  return new Set(rows.filter((k) => LOG_ROW.test(k)));
-};
+export const lockLogRow = (tag) => `2c${toHex(sha256(new TextEncoder().encode(`blwp-lock-submit:${tag}`)))}`;   // lib.rs lock_operation_of
+const storeKeysOf = (storage, federationId, seed) => JSON.parse(walletStoreFor(storage, federationId, walletSecretFor(seed, federationId)).entries()).map(([k]) => String(k).toLowerCase());
+export const logRowsOf = (storage, federationId, seed) => new Set(storeKeysOf(storage, federationId, seed).filter((k) => LOG_ROW.test(k)));
+/** When a row of the log's time order was written, in ms; NaN when it does not read. Its key: 2d <seconds> <nanoseconds> <operation id>,
+ *  each number one byte below fd, else fd, fe or ff and 2, 4 or 8 bytes, big-endian (fedimint-client oplog.rs, ChronologicalOperationLogKey). */
+function loggedMs(key) {
+  let at = 2;
+  const take = (n) => { const h = key.slice(at, at + n); at += n; return h.length === n ? parseInt(h, 16) : NaN; };
+  const number = () => { const head = take(2); return head < 0xfd ? head : take(4 << (head - 0xfd)); };
+  const secs = number(), nanos = number();
+  return key.length === at + 64 ? secs * 1000 + nanos / 1e6 : NaN;
+}
+/** Is the intent's witness in the store, and was its operation written before the intent? A read-back can write an operation again under its old id
+ *  (a deposit's id comes from its contract): that row proves nothing about the time in between. No proof while a time does not fit (an intent later than
+ *  now, a row later than now + 20 s or one that does not read): the wallet's list starts at now + 30 s and goes back, so it leaves out what was written
+ *  by a clock that ran fast. */
+function witnessHolds(storage, federationId, seed, intent) {
+  const row = String((intent && intent.log) || '');
+  const now = Date.now();
+  if (!LOG_ROW.test(row) || Number(intent.atMs) > now) return false;
+  try {
+    const keys = storeKeysOf(storage, federationId, seed), rows = keys.filter((k) => k.startsWith('2d'));
+    const times = rows.filter((k) => k.endsWith(row.slice(2))).map(loggedMs);
+    return keys.includes(row) && times.length > 0 && times.every((t) => t < Number(intent.atMs)) && rows.every((k) => loggedMs(k) <= now + 20000);
+  } catch { return false; }
+}
 const keepsLockTags = (wallet) => !!wallet && typeof wallet.lockKeptUnder === 'function';
 /** The operation an intent names as its store's witness, or '' when there is none (a fresh or recovered store) or the client keeps no tags. */
 function logWitness(storage, federationId, seed, wallet) {
@@ -3115,13 +3288,24 @@ async function lockWentOut(storage, { wallet, federationId, seed, intent, before
     return all.every((x) => (!witness || x.has(witness)) && !x.has(lockLogRow(tag))) ? null : undefined;
   } catch { return undefined; }
 }
+/** What an Arena lock's output keeps beside a stock one's: the contract id the lock client built it under, and its fallback height. */
+const arenaOutputOf = (o) => ({ contractId: String(o.computed_contract_id || '').toLowerCase(), fallbackAfter: Number(o.computed_fallback_after) });
+/** Does the wallet's list by refund key name no transaction of the round that its records do not? A lock to named seats never went out only when it says so too (kanban #7986). */
+async function noneListed(storage, { wallet, tag, refundPk }) {
+  try {
+    const list = JSON.parse(await wallet.locksByRefundKey(refundPk)), known = txidsOf(recordsOf(storage, tag));
+    return Array.isArray(list) && list.every((x) => known.has(String(x && x.txid).toLowerCase()));
+  } catch { return false; }
+}
 /** The lock client's answer as an intent names its lock (onSubmitted's shape), or undefined when it does not read. */
 function foundLock(said) {
   if (!/^[0-9a-f]{64}$/i.test(String((said && said.txid) || ''))) return undefined;
   const outs = (Array.isArray(said.outputs) ? said.outputs : []).filter((o) => o && (o.role === 'stake' || o.role === 'fee'));
   const claimPk = String(said.claim_pk || (outs[0] && outs[0].claim_pk) || '').toLowerCase();
+  const arena = said.arena === true;
   return { txid: String(said.txid).toLowerCase(), operation: String(said.operation || ''), submitted: lockSubmissionOf(said), claimPk: /^0[23][0-9a-f]{64}$/.test(claimPk) ? claimPk : null,
-    outputs: outs.map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration) })) };
+    ...(arena && Array.isArray(said.claim_keys) && said.claim_keys.length && said.threshold ? { arena: { claimKeys: said.claim_keys, threshold: said.threshold } } : {}),
+    outputs: outs.map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration), ...(arena ? arenaOutputOf(o) : {}) })) };
 }
 
 /**
@@ -3129,37 +3313,76 @@ function foundLock(said) {
  * without its outputs, takes them from the wallet of that phrase and federation: by its tag, else by the round's refund key (a stake an older client sent).
  * Nothing is spent. Answers { open: how many there were, asked: the wallet answered for all of them }.
  */
-async function nameByWallet(storage, { roundId, playerPubkey, federationId, seed, wallet, tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, refundPk = null }) {
+const recordsOf = (storage, tag) => {
   const mine = [];
   for (const k of storageKeys(storage)) if (k === `arena.lock.intent.${tag}` || k === `arena.lock.saved.${tag}` || k.startsWith(`arena.lock.orphan.${tag}.`)) { const r = readJson(storage, k); if (r) mine.push([k, r]); }
-  const whole = (r) => !!(r.claimPk && Array.isArray(r.outputs) && r.outputs.length);
-  const open = mine.filter(([, r]) => r.state === 'intent' && lockInDoubt(r) && !(r.txid && whole(r))).sort((a, b) => Number(b[1].atMs || 0) - Number(a[1].atMs || 0));
+  return mine;
+};
+/** Is what a record's refund is built from all there: an Arena lock's claim keys and contract ids, a stock lock's claim key? */
+const wholeRecord = (r) => !!(Array.isArray(r.outputs) && r.outputs.length
+  && (r.arena || (r.submitted && r.submitted.arena === true) ? r.arena && r.arena.claimKeys && r.outputs.every((o) => o.contractId) : r.claimPk));
+const txidsOf = (records) => new Set(records.flatMap(([, r]) => [r.txid, r.outpoint && r.outpoint.txid, ...(r.refused || []).map((x) => x && x.txid)]).filter(Boolean).map((t) => String(t).toLowerCase()));
+/** The ones a record of the round is done with: it is gone, the guardians refused it for good, or it notes their refusal. */
+const overTxids = (records) => txidsOf(records.map(([k, r]) => [k, r.gone || lockStateOf(r) === 'refused' ? r : { refused: r.refused }]));
+/** A find no record of the round names, kept as its own copy (never over a key): the wallet's tries share one operation, and any of them may be the one held. Throws with no room. */
+function keepFind(storage, tag, r, f) {
+  const key = `arena.lock.orphan.${tag}.${f.txid.slice(0, 16)}`;
+  if (storage.getItem(key) !== null) return;
+  putRoomy(storage, key, JSON.stringify({ body: r.body, refundPk: r.refundPk, arena: f.arena || r.arena, submitTag: r.submitTag, atMs: r.atMs, v: r.v, state: r.state, txid: f.txid, outputs: f.outputs, claimPk: f.claimPk }));
+}
+export async function nameByWallet(storage, { roundId, playerPubkey, federationId, seed, wallet, tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, refundPk = null, marks = true, roundRead = true }) {
+  const mine = recordsOf(storage, tag);
+  const open = mine.filter(([, r]) => r.state === 'intent' && lockLooked(r) && !(r.txid && wholeRecord(r))).sort((a, b) => Number(b[1].atMs || 0) - Number(a[1].atMs || 0));
   if (!open.length || !wallet) return { open: open.length, asked: false };
-  const write = (k, r, found) => {
+  const write = (k, r, found) => onLockRecord({ roundId }, () => {
     const j = readJson(storage, k);   // the wallet was asked meanwhile: another try's intent is left as it is
-    if (sameTry(j, r) && (j.txid || null) === (r.txid || null) && !j.failed && !j.gone) putRoomy(storage, k, JSON.stringify({ ...j, ...found, foundMs: Date.now(), closed: 0, room: '' }));
-  };
-  const known = new Set(), rest = [];
-  for (const [, r] of mine) for (const t of [r.txid, r.outpoint && r.outpoint.txid, ...(r.refused || []).map((x) => x && x.txid)]) if (t) known.add(String(t).toLowerCase());
+    // a find by refund key carries no submission: an Arena one the record has stays, it says whose lock this is
+    const own = !found.submitted && j && j.submitted && j.submitted.arena === true ? { submitted: j.submitted } : {};
+    if (!sameTry(j, r) || (j.txid || null) !== (r.txid || null) || (j.failed && !oldFailed(j)) || j.gone) return;
+    const { failed, ...was } = j;   // an old "failed" over a transaction the wallet names was wrong
+    putRoomy(storage, k, JSON.stringify({ ...was, ...found, ...own, foundMs: Date.now(), closed: 0, room: '' }));
+  });
+  // for an old "failed" only a transaction no record of the round has counts
+  const takes = (r, found) => !(oldFailed(r) && known.has(found.txid));
+  const known = txidsOf(mine), rest = [], names = [];
   for (const [k, r] of open) {
     const found = r.txid ? null : await lockWentOut(storage, { wallet, federationId, seed, intent: r });
-    if (found) { known.add(found.txid); write(k, r, found); } else rest.push([k, r]);
+    if (found && takes(r, found)) { known.add(found.txid); names.push([k, r, found]); } else rest.push([k, r]);
   }
-  if (!rest.length) return { open: open.length, asked: true };
-  if (typeof wallet.locksByRefundKey !== 'function') return { open: open.length, asked: false };
-  let list; try { list = JSON.parse(await wallet.locksByRefundKey(refundPk || toHex(refundKeyOf(playerPubkey)))); } catch { return { open: open.length, asked: false }; }
-  const named = (Array.isArray(list) ? list : []).map(foundLock).filter((f) => f && f.claimPk && f.outputs.some((o) => o.role === 'stake')).map((f) => ({ ...f, submitted: null }));
-  const free = named.filter((f) => !known.has(f.txid));
-  for (const [k, r] of rest) {
-    const found = r.txid ? named.find((f) => f.txid === String(r.txid).toLowerCase()) : free.shift();
-    if (found) write(k, r, found);
+  const lists = typeof wallet.locksByRefundKey === 'function';
+  let listed = null;   // every transaction the wallet's list names, when it answered with a list
+  if (lists) {   // asked even when the tag named one: it names the last try's transaction only
+    let list; try { list = JSON.parse(await wallet.locksByRefundKey(refundPk || toHex(refundKeyOf(playerPubkey)))); } catch { return { open: open.length, asked: false }; }
+    if (Array.isArray(list)) listed = list.map((x) => String(x && x.txid).toLowerCase());
+    const named = (Array.isArray(list) ? list : []).map(foundLock).filter((f) => f && (f.claimPk || f.submitted.arena === true) && f.outputs.some((o) => o.role === 'stake'))
+      // an Arena entry is a whole submission (operation, txid, outputs), all arenaLockAccepted reads: its refusal is heard by it
+      .map((f) => ({ ...f, submitted: f.submitted.arena === true ? f.submitted : null }));
+    const free = named.filter((f) => !known.has(f.txid));
+    for (const [k, r] of rest) {
+      const found = r.txid ? named.find((f) => f.txid === String(r.txid).toLowerCase()) : free.shift();
+      if (found && takes(r, found)) names.push([k, r, found]);
+    }
+    const [, base] = open.find(([k]) => k === `arena.lock.intent.${tag}`) || open[0];
+    // the copies first: with no room for one the intent stays unnamed, and the next look asks again
+    try { for (const f of free) keepFind(storage, tag, base, f); } catch { return { open: open.length, asked: false }; }
   }
-  return { open: open.length, asked: true };
+  for (const [k, r, found] of names) await write(k, r, found);
+  const main = readJson(storage, `arena.lock.intent.${tag}`);
+  if (marks && listed && main && listsKind(wallet, main)) {
+    await onLockRecord({ roundId }, () => {
+      markLooked(storage, { tag, federationId, seed, listed });
+      markAsked(storage, { tag, federationId, seed, roundRead });
+    });
+  }
+  return { open: open.length, asked: lists || !rest.length };
 }
 
-const STAKE_CHECKED = 'your earlier stake for this round is still being checked: no second stake is sent and nothing is paid now. Try again in a moment';
-const STAKE_IS_OUT = 'your stake for this round already went out: no second stake is sent, and it comes back by itself if the round does not take it';
-const STAKE_UNFINISHED = 'An earlier try to pay for this round did not finish, so this browser does not pay for it again. Nothing new was paid. Every other round is open to you.';
+export const STAKE_CHECKED = 'your earlier stake for this round is still being checked: no second stake is sent and nothing is paid now. Try again in a moment';
+/** How every refusal of a stake that is out already begins. */
+export const STAKE_OUT = 'your stake for this round already went out';
+const STAKE_IS_OUT = STAKE_OUT + ': no second stake is sent, and it comes back by itself if the round does not take it';
+/** Of a hand-over nobody can name: the stake may be out, so nothing is said of what was paid; and a round of many orders takes another one after STAKE_FIND_MS, so it says "now". */
+export const STAKE_UNFINISHED = 'This page got no answer about an earlier payment for this round, so it cannot tell whether your stake went out. To be safe, it pays nothing more for this round now. Other rounds are not affected by this.';
 const LOCK_ANSWER_MS = 10000;
 /**
  * THE GUARDIANS' OWN WORD ON ONE LOCK TRANSACTION: 'held', 'refused' (final) or 'open' (no answer, an error, nobody to ask). Never throws; it may
@@ -3171,7 +3394,65 @@ async function guardiansWord(wallet, sub) {
   try { await ask.call(wallet, JSON.stringify(sub)); return 'held'; } catch (e) { return lockRefusedByFederation(e) ? 'refused' : 'open'; }
 }
 /** Was this intent's lock handed on, with its outcome open? One that failed before it went out, or that the guardians refused for good, is not. */
-const lockInDoubt = (r) => !!r && !r.failed && !r.gone && !!(r.txid || r.submitting || !(Number(r.v) >= 3));
+export const lockInDoubt = (r) => !!r && !r.failed && !r.gone && !!(r.txid || r.submitting || !(Number(r.v) >= 4));   // an older page did not mark every hand-over
+/** A "failed" without the mark of the rule (kanban #7986): the page before wrote it also over a call that broke off after the stake was out.
+ *  The wallet's own refusal for too little money (isShort) came before any transaction: that one is believed as it is. */
+const oldFailed = (r) => !!r && !!r.failed && !r.gone && !!r.submitting && r.failedRule !== 2 && !isShort(r.failed);
+/** Is the wallet asked about this intent outside a press: one in doubt, and an old "failed". */
+const lockLooked = (r) => lockInDoubt(r) || oldFailed(r);
+/** Does this wallet list this kind of lock? Named seats (the intent's `arena`, or its submission) only where it keeps their tags, as askOldFailed asks. */
+const listsKind = (wallet, r) => typeof wallet.locksByRefundKey === 'function' && (!(r.arena || (r.submitted && r.submitted.arena === true)) || typeof wallet.arenaLockKeptUnder === 'function');
+/** An old "failed" the wallet's list was answered about, with nothing left to take up, from a store that still holds its witness: the whole read need not wait for it. */
+function markLooked(storage, { tag, federationId, seed, listed }) {
+  const known = overTxids(recordsOf(storage, tag)), iKey = `arena.lock.intent.${tag}`, j = readJson(storage, iKey);
+  if (!oldFailed(j) || j.lookedMs || !listed.every((t) => known.has(t)) || !witnessHolds(storage, federationId, seed, j)) return;
+  try { storage.setItem(iKey, JSON.stringify({ ...j, lookedMs: Date.now() })); } catch { /* the read waits the 2 days */ }
+}
+/** An old "failed" the wallet was asked about, its list answered and nothing taken up: past the 2 days the whole read need not wait for another look. Only the
+ *  store that may name its stake counts: the one with its witness row; without a witness that of the intent's federation, or, where it names none, of a round that could be read. */
+function markAsked(storage, { tag, federationId, seed, roundRead }) {
+  const iKey = `arena.lock.intent.${tag}`, j = readJson(storage, iKey);
+  if (!oldFailed(j) || j.askedMs) return;
+  if (LOG_ROW.test(String(j.log || ''))) {
+    try { if (!storeKeysOf(storage, federationId, seed).includes(j.log)) return; } catch { return; }
+  } else if (j.federationId ? String(j.federationId).toLowerCase() !== toHex(federationId) : !roundRead) return;
+  try { storage.setItem(iKey, JSON.stringify({ ...j, askedMs: Date.now() })); } catch { /* asked again at the next look */ }
+}
+/**
+ * ASKED BEFORE A NEW STAKE OVER SUCH A "failed": the wallet's list by refund key. That list speaks for the wallet's log only, and a read-back empties
+ * it: a list that names no transaction but those the round's records are done with (gone, or refused) is proof only while the intent's witness (a row of that log) is still in the store,
+ * read after the answer. The wallet's tag is asked too (the list leaves out what it cannot page to), and what it finds counts as a find of the list;
+ * without its answer nothing is proof. Then the word stands, marked, and null is answered. Otherwise the intent is in doubt again and is answered: a stake the list
+ * names is taken up, and one nobody can name closes the round (unnamedStake). No answer, no list, or a lock to named seats on a wallet that keeps none
+ * of their tags: nothing is paid, and the next press asks again.
+ */
+async function askOldFailed(storage, { who, iKey, intent, wallet, round, seed }) {
+  const refundPk = intent.refundPk || toHex(refundKeyOf(who.playerPubkey));
+  let list = null, went, timer = null;
+  const ask = async () => [JSON.parse(await wallet.locksByRefundKey(refundPk)), await lockWentOut(storage, { wallet, federationId: round.federationId, seed, intent })];
+  try {
+    if (typeof wallet.locksByRefundKey === 'function' && (!namedClaims(round) || typeof wallet.arenaLockKeptUnder === 'function'))
+      [list, went] = await Promise.race([ask(), new Promise((go) => { timer = setTimeout(() => go([null]), LOCK_ANSWER_MS); })]);
+  } catch { /* not answered */ } finally { clearTimeout(timer); }
+  // asked outside the round's lock, written inside it (kanban #7814)
+  return onLockRecord(who, () => {
+    const j = readJson(storage, iKey);
+    if (!Array.isArray(list) || !sameTry(j, intent)) throw new Error(STAKE_CHECKED);
+    if (!oldFailed(j)) return lockInDoubt(j) ? j : null;   // another tab asked meanwhile
+    const known = overTxids(recordsOf(storage, iKey.slice('arena.lock.intent.'.length)));   // one only named, not over, may be held
+    let proof = false;
+    // the witness after the answer: opening the wallet may have emptied the store
+    if (list.every((x) => known.has(String(x && x.txid).toLowerCase())) && !(went && !known.has(went.txid))) proof = witnessHolds(storage, round.federationId, seed, j);
+    if (proof && went === undefined) throw new Error(STAKE_CHECKED);   // the tag did not say
+    if (proof) {
+      try { storage.setItem(iKey, JSON.stringify({ ...j, failedRule: 2, room: '' })); } catch { /* asked again the next time */ }
+      return null;
+    }
+    const { failed, ...open } = { ...j, refundPk, room: '' };
+    try { storage.setItem(iKey, JSON.stringify(open)); } catch { throw new Error(STAKE_CHECKED); }
+    return open;
+  });
+}
 /**
  * WHERE AN EARLIER TRY'S LOCK STANDS (kanban #7782), asked before any new stake: first its transaction (the intent's, or the wallet's by its tag),
  * then the federation. { state: 'held' | 'refused', intent, submitted }; throws "still being checked" for anything else - never a second stake then.
@@ -3181,52 +3462,103 @@ async function askTheFederation(storage, ask) {
   let timer = null;
   const late = new Promise((_, no) => { timer = setTimeout(() => no(new Error(STAKE_CHECKED)), KEPT_LOCK_WAIT_MS); });
   try {
-    const at = await Promise.race([earlierStakeAt(storage, ask), late]);
-    if (!sameTry(readJson(storage, ask.iKey), ask.intent)) throw new Error(STAKE_CHECKED);   // the caller writes over this try's intent only
-    return at;
+    return await Promise.race([earlierStakeAt(storage, ask), late]);
   } finally { clearTimeout(timer); }
 }
 /** Is the stored intent still that try's? What is answered late never writes over a newer one. */
 const sameTry = (j, r) => !!j && j.submitTag === r.submitTag && j.atMs === r.atMs;
-async function earlierStakeAt(storage, { iKey, intent, wallet, federationId, seed }) {
+async function earlierStakeAt(storage, { who, iKey, intent, wallet, federationId, seed }) {
   let r = intent, sub = r.submitted || null;
   if (!r.txid) {
     const found = await lockWentOut(storage, { wallet, federationId, seed, intent: r });
-    if (!found) return unnamedStake(storage, { iKey, intent, wallet, federationId, seed });
+    if (!found) return unnamedStake(storage, { who, iKey, intent, wallet, federationId, seed });
     r = { ...r, ...found, foundMs: Date.now() }; sub = found.submitted;
-    const j = readJson(storage, iKey);
-    if (sameTry(j, intent) && !j.txid && !j.failed && !j.gone) try { storage.setItem(iKey, JSON.stringify({ ...j, ...found, foundMs: r.foundMs, room: '' })); } catch { /* asked again the next time */ }
+    await onLockRecord(who, () => {
+      const j = readJson(storage, iKey);
+      if (sameTry(j, intent) && !j.txid && !j.failed && !j.gone) try { storage.setItem(iKey, JSON.stringify({ ...j, ...found, foundMs: r.foundMs, room: '' })); } catch { /* asked again the next time */ }
+    });
   } else if (!sub && r.submitTag && keepsLockTags(wallet)) {
     try { const said = JSON.parse(await wallet.lockKeptUnder(r.submitTag)); if (said && String(said.txid).toLowerCase() === String(r.txid).toLowerCase()) sub = lockSubmissionOf(said); } catch { /* the federation is asked all the same */ }
   }
-  const arena = !!sub && sub.arena === true;
+  const arena = !!r.arena || (!!sub && sub.arena === true);   // a find by refund key has no submission
   const at = (r.outputs || []).find((o) => o && o.role === 'stake'), outIdx = at ? Number(at.outIdx) : 0;
   let st;
   try { st = JSON.parse(await (arena ? wallet.arenaLockStatus(String(r.txid), outIdx) : wallet.lockStatus(String(r.txid), outIdx))); } catch { throw new Error(STAKE_CHECKED); }
   if (st && st.stored) return { state: 'held', intent: r, submitted: sub };
   // not stored is not refused (#1584): only the guardians' own final answer is
   let timer = null;
-  const said = await Promise.race([guardiansWord(wallet, sub), new Promise((go) => { timer = setTimeout(() => go('open'), LOCK_ANSWER_MS); })]);
+  const asked = (async () => guardiansWord(wallet, sub || (arena ? null : await listedSubmission(storage, { iKey, r, wallet }))))();
+  const said = await Promise.race([asked, new Promise((go) => { timer = setTimeout(() => go('open'), LOCK_ANSWER_MS); })]);
   clearTimeout(timer);
+  if (said !== 'held') await onlyRefusedBesides(storage, { iKey, intent, r, wallet });
   if (said !== 'open') return { state: said, intent: r, submitted: sub };
   throw new Error(STAKE_CHECKED);
+}
+/**
+ * A STOCK ENTRY OF THE WALLET'S LIST IS NO SUBMISSION YET (kanban #7959): lockAccepted wants block_count_at_lock and expiry_delta, which the list
+ * does not name. The one this browser kept is asked, else the entry with 0 for both, as paySubmit hands them: they are only handed back, never checked.
+ */
+const stockSubmission = (storage, iKey, f) => recordsOf(storage, iKey.slice('arena.lock.intent.'.length)).map(([, x]) => x.submitted)
+  .find((x) => !!x && String(x.txid).toLowerCase() === f.txid) || { ...f.submitted, block_count_at_lock: 0, expiry_delta: 0 };
+/** The submission of a stock try known only by its refund key, from the wallet's list; null when the list does not name it. Never throws. */
+async function listedSubmission(storage, { iKey, r, wallet }) {
+  try {
+    const f = JSON.parse(await wallet.locksByRefundKey(r.refundPk)).map(foundLock).find((x) => x && x.txid === String(r.txid).toLowerCase());
+    return f && f.submitted.arena !== true ? stockSubmission(storage, iKey, f) : null;
+  } catch { return null; }
+}
+/**
+ * NOT STORED IS NOT THE END (kanban #7959): the wallet's tries share their notes, so one is refused because another was taken. Every other transaction under
+ * this round's refund key: held, it is kept as a copy and no stake is sent again; one without a final answer, still being checked. Returns only when all are refused.
+ */
+async function onlyRefusedBesides(storage, { iKey, intent, r, wallet }) {
+  if (typeof wallet.locksByRefundKey !== 'function') return;
+  let others;
+  try {
+    others = JSON.parse(await wallet.locksByRefundKey(r.refundPk)).map(foundLock).filter((f) => f && f.txid !== String(r.txid).toLowerCase() && f.outputs.some((o) => o.role === 'stake'));
+  } catch { throw new Error(STAKE_CHECKED); }
+  // a stock entry is asked by stockSubmission. A refusal this browser already heard as final (`refused`) stands
+  const mine = recordsOf(storage, iKey.slice('arena.lock.intent.'.length)).map(([, x]) => x);
+  const words = await Promise.all(others.map(async (f) => {
+    const arena = !!r.arena || f.submitted.arena === true, outIdx = f.outputs.find((o) => o.role === 'stake').outIdx;
+    const same = (x) => !!x && String(x.txid).toLowerCase() === f.txid;
+    if (!arena && mine.some((x) => (x.refused || []).some(same))) return 'refused';
+    const sub = arena ? f.submitted : stockSubmission(storage, iKey, f);
+    let timer = null;
+    const word = (async () => {
+      try { if (JSON.parse(await (arena ? wallet.arenaLockStatus(f.txid, outIdx) : wallet.lockStatus(f.txid, outIdx))).stored) return 'held'; } catch { return 'open'; }
+      return guardiansWord(wallet, sub);
+    })();
+    try { return await Promise.race([word, new Promise((go) => { timer = setTimeout(() => go('open'), LOCK_ANSWER_MS); })]); } finally { clearTimeout(timer); }
+  }));
+  const held = others.find((f, i) => words[i] === 'held');
+  if (held) {
+    const tag = iKey.slice('arena.lock.intent.'.length), j = readJson(storage, iKey);
+    if (!sameTry(j, intent)) throw new Error(STAKE_CHECKED);
+    try { if (!txidsOf(recordsOf(storage, tag)).has(held.txid)) keepFind(storage, tag, r, held); } catch { throw new Error(STAKE_CHECKED); }
+    closeStake(storage, iKey, j);
+    throw new Error(STAKE_IS_OUT);
+  }
+  if (words.includes('open')) throw new Error(STAKE_CHECKED);
 }
 /**
  * NO TRANSACTION, AND THE WALLET DOES NOT NAME ONE BY ITS TAG (kanban #7782): looked for by the round's refund key; a wallet that answers and knows none is no
  * proof after a reload, so this round takes no second stake from this browser, ever (`closed`, roundsNotPaidAgain), and the player goes on with the next one.
  */
-async function unnamedStake(storage, { iKey, intent, wallet, federationId, seed }) {
-  const [, , , id, player] = iKey.split('.');
+async function unnamedStake(storage, { who, iKey, intent, wallet, federationId, seed }) {
   try {
     if (intent.submitTag && keepsLockTags(wallet)) JSON.parse(await wallet.lockKeptUnder(intent.submitTag));
-    const got = await nameByWallet(storage, { roundId: fromHex(id), tag: `${id}.${player}`, refundPk: intent.refundPk, federationId, seed, wallet });
+    const got = await nameByWallet(storage, { ...who, refundPk: intent.refundPk, federationId, seed, wallet });
     if (!got.asked && typeof wallet.locksByRefundKey === 'function') throw new Error('no answer');
   } catch { throw new Error(STAKE_CHECKED); }
-  const j = readJson(storage, iKey);
-  if (!sameTry(j, intent)) throw new Error(STAKE_CHECKED);
-  if (j.txid) return earlierStakeAt(storage, { iKey, intent: j, wallet, federationId, seed });
-  closeStake(storage, iKey, j);
-  throw new Error(STAKE_UNFINISHED);
+  const j = await onLockRecord(who, () => {
+    const now = readJson(storage, iKey);
+    if (!sameTry(now, intent)) throw new Error(STAKE_CHECKED);
+    if (!now.txid) closeStake(storage, iKey, now);
+    return now;
+  });
+  if (!j.txid) throw new Error(STAKE_UNFINISHED);
+  return earlierStakeAt(storage, { who, iKey, intent: j, wallet, federationId, seed });
 }
 function closeStake(storage, iKey, j) { try { storage.setItem(iKey, JSON.stringify({ ...j, room: '', closed: Date.now() })); } catch { /* said again at the next PLAY */ } }
 /** The rounds (hex) this browser pays no stake for any more, for the player of `seed` (order 0, a tile's round): the tile's pick passes over them. Reads storage only. */
@@ -3256,39 +3588,64 @@ function keepHeldLock(storage, { roundId, playerPubkey, federationId, seed, inte
   if (old && lockStateOf(old) === 'refused')
     putRoomy(storage, `arena.lock.orphan.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}.${Number(old.refusedMs || old.stateMs || Date.now())}`, JSON.stringify(old));
   storage.removeItem(iKey);
-  try { saveLock(storage, { roundId, playerPubkey, stake: { preimage, body }, lock, federationId, state: 'accepted', stakeMsat: intent.stakeMsat }); }
+  // with the press it was made for, its wallet and its order number (kanban #7814)
+  try { saveLock(storage, { roundId, playerPubkey, stake: { preimage, body }, lock, federationId, state: 'accepted', press: intent.press || null, owner: intent.owner || null, pressedMs: intent.pressedMs || 0, closeMs: intent.closeMs || 0, stakeMsat: intent.stakeMsat }); }
   catch (e) { try { storage.setItem(iKey, was); } catch { /* nothing left to write it to */ } throw e; }
 }
 /** Does this browser keep an earlier try at this round's stake whose outcome is open? Reads storage only. */
 export const stakeInDoubt = (storage, { roundId, playerPubkey }) => !['submitted', 'accepted', 'committed'].includes(lockRecordOf(storage, { roundId, playerPubkey }).state)
-  && lockInDoubt(readJson(storage, lockIntentKey(roundId, playerPubkey)));
+  && [lockInDoubt, oldFailed].some((is) => is(readJson(storage, lockIntentKey(roundId, playerPubkey))));
 /**
  * PLAY OVER AN EARLIER TRY (kanban #7782): held by the federation, that lock is this round's stake and the join goes on with it ('held'); refused for
  * good, a new stake is allowed ('refused'); nothing open: 'none'. Anything else throws and nothing is paid. `client` is the PLAYER's wallet.
  */
 export async function takeUpStake(storage, { round, roundId, playerPubkey, seed, client }) {
-  const iKey = lockIntentKey(roundId, playerPubkey);
-  return exclusively(`arena.lock.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, async () => {
-    if (!stakeInDoubt(storage, { roundId, playerPubkey })) return 'none';
-    const intent = readJson(storage, iKey);
-    if (!hasLocks() && Date.now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) throw new Error(STAKE_CHECKED);
-    const at = await askTheFederation(storage, { iKey, intent, wallet: client, federationId: round.federationId, seed });
-    if (at.state === 'held') keepHeldLock(storage, { roundId, playerPubkey, federationId: round.federationId, seed, ...at });
-    else storage.setItem(iKey, JSON.stringify({ ...at.intent, room: '', gone: Date.now() }));
+  const who = { roundId, playerPubkey }, iKey = lockIntentKey(roundId, playerPubkey);
+  // a tab that is locking holds the round's lock all the while: with it free, nobody is at this try any more
+  let intent = await exclusively(lockName(roundId), async () => (stakeInDoubt(storage, who) ? readJson(storage, iKey) : null));
+  if (oldFailed(intent)) intent = await askOldFailed(storage, { who, iKey, intent, wallet: client, round, seed });
+  if (!intent) return 'none';
+  if (!hasLocks() && Date.now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) throw new Error(STAKE_CHECKED);
+  // ASKED OUTSIDE THE ROUND'S LOCK, WRITTEN INSIDE IT (kanban #7814): the guardians may take half a minute, and another entry's name and commit wait for that lock
+  // an older page marked each hand-over of a stock lock, not of an Arena one: unmarked, a stock lock never went out
+  const unsent = Number(intent.v) === 3 && !intent.submitting && !intent.txid && !namedClaims(round);
+  const at = unsent ? { state: 'refused', intent } : await askTheFederation(storage, { who, iKey, intent, wallet: client, federationId: round.federationId, seed });
+  return onLockRecord(who, () => {
+    if (!sameTry(readJson(storage, iKey), intent)) {
+      if (['accepted', 'committed'].includes(lockRecordOf(storage, who).state)) return 'held';   // another tab took it up meanwhile
+      throw new Error(STAKE_CHECKED);
+    }
+    if (at.state === 'held') keepHeldLock(storage, { ...who, federationId: round.federationId, seed, ...at });
+    else storage.setItem(iKey, JSON.stringify({ ...at.intent, press: undefined, room: '', gone: Date.now() }));
     return at.state;
   });
 }
 
+/** Said to a press for a round whose earlier stake is not settled (kanban #7814). */
+export const STILL_PLACED = 'Your earlier choice for this round is still being placed. Nothing was locked for this one; try again in a moment';
+/** Said to a press of another choice, or another amount, than the round's kept stake was made for: the stake stays with the first one, named by `words` (choiceWords) where the page can. */
+export const firstChoiceSaid = (words = '') => `Your stake for this round belongs to ${words ? `your first choice: ${words}. That one is sent.` : 'the choice you made first in the game, and that one is sent.'} Nothing was locked for this one.`;
 /** An intent younger than this is another tab still asking its lock client; an older one that did not fail is a tab that closed meanwhile. */
 export const LOCK_INTENT_LIVE_MS = 120000;
+// A SUBMITTED LOCK'S ANSWER, WRITTEN ONLY ON THAT LOCK while no answer stands (kanban #7814): another tab may have noted its commit meanwhile, or put a newer lock there. Answers the record as it is then
+const settleLock = (storage, who, { txid }, to, patch) => onLockRecord(who, () => {
+  const { state, record } = lockRecordOf(storage, who);
+  if (state === 'submitted' && record.outpoint && record.outpoint.txid === toHex(txid)) stepLockRecord(storage, who, to, patch);
+  return savedLock(storage, who);
+});
 // what a kept record needs beyond its intent's stake: outpoints, the contract's fields, the fee lock, a few donation outputs
 const LOCK_RECORD_ROOM = 2400;
 // one tab at a time, never waited for: a lock another tab (or a lock client of this one that never answered) holds refuses this PLAY by name
-const exclusively = (name, fn) => {
-  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null;
+// (a step on a record, onLockRecord, holds the same name for a moment: that is waited out)
+const exclusively = async (name, fn) => {
+  const locks = typeof navigator !== 'undefined' && navigator ? navigator.locks : null, BUSY = {};
   if (!locks || typeof locks.request !== 'function') return fn();
-  return locks.request(name, { ifAvailable: true }, (held) => (held ? fn()
-    : Promise.reject(new Error('another tab is locking this round\'s stake for this player right now: no second lock is made'))));
+  for (let n = 0; n < 4; n++) {
+    if (n) await new Promise((r) => setTimeout(r, 150));
+    const got = await locks.request(name, { ifAvailable: true }, (held) => (held ? fn() : BUSY));
+    if (got !== BUSY) return got;
+  }
+  throw new Error('another tab is locking this round\'s stake right now: no second lock is made');
 };
 
 /**
@@ -3298,12 +3655,23 @@ const exclusively = (name, fn) => {
  * made that then cannot be kept is still handed back (the entry goes out and names it), said in `kept` - never a refused join.
  */
 async function keptLockStake(ask) {
-  const { storage, roundId, playerPubkey, stake, federationId = null } = ask;
+  const { storage, roundId, playerPubkey, stake, federationId = null, oneEntry = false } = ask;
+  // whose stake it is (stakes.js): the wallet whose collect record names it, the order's number, and whether the wallet's frame signs for it
+  const owner = ask.owner || { wallet: ask.seed instanceof Uint8Array ? toHex(ask.seed).slice(0, 16) : null, order: Number(ask.order) || 0, framed: false };
+  const closeMs = Number(ask.closeMs) || Number(ask.round && ask.round.entryCloseMs) || 0;   // the last moment an entry can go in
   if (!storage || !(roundId instanceof Uint8Array) || !(playerPubkey instanceof Uint8Array)) return lockStakeNow(ask);
   const who = { roundId, playerPubkey };
   const tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
+  // NO SECOND STAKE OVER A FIRST ONE THAT WENT OUT, OR MAY HAVE (kanban #2459, #7782), with this key never again: the page asks before it deals a stake; here once more.
+  // Held: it is this round's stake and the next PLAY goes on with it; refused for good: a new lock; else refused by name
+  const before = readJson(storage, lockIntentKey(roundId, playerPubkey));
+  if (stakeInDoubt(storage, who) && (oldFailed(before) || Date.now() - Number(before.atMs || 0) >= LOCK_INTENT_LIVE_MS)) {
+    const client = await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) });
+    if (await takeUpStake(storage, { round: ask.round, ...who, seed: ask.seed, client }) === 'held')
+      throw new Error(STAKE_OUT + ' and the federation holds it: no second stake is sent. Tap PLAY again to go on with it');
+  }
   let noted = false;   // kanban #7781: this call wrote the round's unanswered collect record
-  return exclusively(`arena.lock.${tag}`, async () => {
+  return exclusively(lockName(roundId), async () => {
     const now = lockRecordOf(storage, who);
     if (['submitted', 'accepted', 'committed'].includes(now.state))
       throw new Error(`no second lock is made for this round: this player's stake lock for it is already ${now.state}`);
@@ -3317,20 +3685,10 @@ async function keptLockStake(ask) {
       let kept = r;
       if (!r.failed && !r.gone && Date.now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS)
         throw new Error('another tab is locking this round\'s stake for this player right now: no second lock is made');
-      // NO SECOND STAKE OVER A FIRST ONE THAT WENT OUT, OR MAY HAVE (kanban #2459, #7782): the page asks before it deals a stake (takeUpStake); here
-      // once more. Held: it is kept as this round's stake and the next PLAY goes on with it; refused for good: a new lock; else refused by name.
-      if (lockInDoubt(r)) {
-        const wallet = await playerWallet({ round: ask.round, invite: ask.invite, seed: ask.seed, LockClient: ask.LockClient, storage, onStep: ask.onStep || (() => {}) });
-        const at = await askTheFederation(storage, { iKey, intent: r, wallet, federationId: ask.round.federationId, seed: ask.seed });
-        if (at.state === 'held') {
-          keepHeldLock(storage, { roundId, playerPubkey, federationId: ask.round.federationId, seed: ask.seed, ...at });
-          throw new Error('your stake for this round already went out and the federation holds it: no second stake is sent. Tap PLAY again to go on with it');
-        }
-        kept = { ...at.intent, gone: Date.now() };
-      }
+      if (lockLooked(r)) throw new Error(STAKE_CHECKED);   // began, or came back, since it was asked above
       // a tab closed while its lock client was asked: the transaction it names (if any) may hold the stake - kept aside, never written over
       if (!r.failed || (r.refused && r.refused.length)) {   // one that failed in a relock still names the refused transaction
-        const o = kept;
+        const o = { ...kept, press: undefined };   // no entry goes out under it any more, so no key or salt lies there (kanban #7814)
         try { putRoomy(storage, `arena.lock.orphan.${tag}.${Number(o.atMs || 0)}`, JSON.stringify(o)); } catch { /* the next intent is refused for room below */ }
         console.warn(`[arena] #1162 an earlier stake lock for this round did not finish (${o.txid ? `transaction ${String(o.txid).slice(0, 16)}… submitted` : 'nothing answered'}): kept as arena.lock.orphan.${tag}.*`);
       }
@@ -3340,16 +3698,22 @@ async function keptLockStake(ask) {
     // PLAY is refused here, before anything is spent.
     if (now.state === 'refused') {
       const r = now.record;
-      putRoomy(storage, `arena.lock.orphan.${tag}.${Number(r.refusedMs || r.stateMs || Date.now())}`, JSON.stringify(r));
+      putRoomy(storage, `arena.lock.orphan.${tag}.${Number(r.refusedMs || r.stateMs || Date.now())}`, JSON.stringify({ ...r, press: undefined }));
       console.warn(`[arena] #1584 an earlier stake lock for this round was refused by the guardians (transaction ${String((r.outpoint && r.outpoint.txid) || '').slice(0, 16)}…): kept as arena.lock.orphan.${tag}.*`);
     }
+    // NO STAKE BESIDE ONE THAT IS NOT SETTLED (kanban #7814), whatever its order number: asked here, where no other tab can lock meanwhile
+    if (stakesOf(storage, toHex(roundId), { tab16: owner.wallet, frame: owner.framed, closeMs, oneEntry }).some((l) => (l.blocks || (l.row === 6 && l.second)) && l.player16 !== toHex(playerPubkey).slice(0, 16)))
+      throw new Error(STILL_PLACED);
     lockRecordStep(now.state, 'intent');
     // ROOM FIRST: the intent holds the record's room (`room`, given back when the record takes its place), so the record written after it
     // fits where it was; refused here, nothing is spent
-    const atMs = Date.now();
+    const atMs = Date.now(), pressedMs = Number(ask.pressedMs) || atMs;
     const submitTag = `arena.lock.${tag}.${atMs}`;
-    putRoomy(storage, iKey, JSON.stringify({ v: 3, state: 'intent', atMs, submitTag, log: '', preimage: toHex(stake.preimage), body: toHex(stake.body || new Uint8Array(0)),
-      amountMsat: String(lockAmountMsat(ask.round, ask.donationMsat || 0n)), stakeMsat: String(stakeOf(ask.round)), refundPk: toHex(refundKeyOf(playerPubkey)), txid: null, room: '-'.repeat(LOCK_RECORD_ROOM) }));
+    // kanban #7959: an Arena lock is rebuilt from the keys it names, so the intent keeps them from the start; a stock round's intent has no such key
+    const keys = namedClaims(ask.round) ? namedClaimKeys(ask.round) : null;
+    const arenaKeys = keys ? { arena: { claimKeys: keys.seatKeys.map((k) => toHex(k)), threshold: keys.threshold } } : {};
+    putRoomy(storage, iKey, JSON.stringify({ v: 4, state: 'intent', atMs, pressedMs, closeMs, owner, submitTag, log: '', press: ask.press || null, preimage: toHex(stake.preimage), body: toHex(stake.body || new Uint8Array(0)),
+      amountMsat: String(lockAmountMsat(ask.round, ask.donationMsat || 0n)), stakeMsat: String(stakeOf(ask.round)), refundPk: toHex(refundKeyOf(playerPubkey)), txid: null, ...arenaKeys, room: '-'.repeat(LOCK_RECORD_ROOM) }));
     let made, asked = null;
     try {
       made = await lockStakeNow({ ...ask, submitTag, onSubmitting: (client = null) => {
@@ -3366,8 +3730,8 @@ async function keptLockStake(ask) {
         try {
           const r = readJson(storage, iKey) || {};
           const outputs = ((sub && sub.outputs) || []).filter((o) => o && (o.role === 'stake' || o.role === 'fee'))
-            .map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration) }));
-          const more = { txid: String((sub && sub.txid) || ''), operation: String((sub && sub.operation) || ''), outputs, claimPk: ask.claimKey && ask.claimKey.claimPk ? toHex(ask.claimKey.claimPk) : null };
+            .map((o) => ({ role: o.role, outIdx: Number(o.out_idx), amountMsat: String(o.amount_msat), expiration: Number(o.computed_expiration), ...(sub.arena === true ? arenaOutputOf(o) : {}) }));
+          const more = { txid: String((sub && sub.txid) || ''), operation: String((sub && sub.operation) || ''), outputs, claimPk: !(sub && sub.arena === true) && ask.claimKey && ask.claimKey.claimPk ? toHex(ask.claimKey.claimPk) : null };
           const roomed = (x) => JSON.stringify({ ...r, room: '-'.repeat(Math.max(0, LOCK_RECORD_ROOM - 200 - JSON.stringify(x).length - JSON.stringify(r.refused || []).length)), ...x });
           // the whole answer too (kanban #7782: a later PLAY goes on with this lock); no room for it: the transaction alone
           try { storage.setItem(iKey, roomed({ ...more, submitted: lockSubmissionOf(sub) })); } catch { storage.setItem(iKey, roomed(more)); }
@@ -3386,11 +3750,14 @@ async function keptLockStake(ask) {
       let r = readJson(storage, iKey), before = null, never = false;
       try { before = logRowsOf(storage, ask.round.federationId, ask.seed); } catch { /* the wallet's answer is no proof then */ }   // before any await
       // A THROW IS NOT YET A LOCK THAT NEVER WENT OUT (kanban #7782): the client that was asked says so itself. Found, it is named; a client that
-      // cannot say leaves the intent as it is. An older client has no such answer: as before, its throw says nothing was handed on
+      // cannot say leaves the intent as it is. So does one that keeps no tag for this lock (an older client, a lock to named seats), unless its error
+      // is the wallet's own refusal before it builds a transaction: a page that is closing breaks the open call off, and its lock may be out
       if (r && r.submitTag !== submitTag && !String(r.submitTag || '').startsWith(`${submitTag}.r`)) throw e;   // another try's
+      if (r && !r.txid && r.submitting && !keepsLockTags(asked) && !isShort(e)) throw e;
       if (r && !r.txid && r.submitting && keepsLockTags(asked)) {
         let timer = null;
-        const went = await Promise.race([before ? lockWentOut(storage, { wallet: asked, federationId: ask.round.federationId, seed: ask.seed, intent: r, before }) : undefined,
+        const went = await Promise.race([before ? lockWentOut(storage, { wallet: asked, federationId: ask.round.federationId, seed: ask.seed, intent: r, before })
+          .then(async (w) => (w === null && namedClaims(ask.round) && !(await noneListed(storage, { wallet: asked, tag, refundPk: r.refundPk })) ? undefined : w)) : undefined,
           new Promise((go) => { timer = setTimeout(() => go(undefined), LOCK_ANSWER_MS); })]);
         clearTimeout(timer);
         if (went === undefined || !sameTry(readJson(storage, iKey), r)) throw e;
@@ -3398,7 +3765,7 @@ async function keptLockStake(ask) {
         if (went) { r = { ...r, ...went, foundMs: Date.now() }; try { storage.setItem(iKey, JSON.stringify({ ...r, room: '' })); } catch { /* found again by its tag */ } }
       }
       // a relock (kanban #3813: `refused` names the refused one) is failed only when the wallet said it never went out; else the next PLAY asks for its tag
-      if (r && !r.txid && (never || !(r.refused && r.refused.length))) { try { storage.setItem(iKey, JSON.stringify({ ...r, failed: String((e && e.message) || e).slice(0, 200) })); } catch { storage.removeItem(iKey); }
+      if (r && !r.txid && (never || !(r.refused && r.refused.length))) { try { storage.setItem(iKey, JSON.stringify({ ...r, press: undefined, failed: String((e && e.message) || e).slice(0, 200), failedRule: 2 })); } catch { storage.removeItem(iKey); }
         if (noted) dropUnanswered(storage, ask);   // kanban #7781: nothing went out, so nothing is looked for
       } else if (r && r.txid && lockRefusedByFederation(e)) {
         // kanban #7781: the guardians' final refusal - this transaction holds nothing
@@ -3411,14 +3778,14 @@ async function keptLockStake(ask) {
     const intentNow = storage.getItem(iKey);
     storage.removeItem(iKey);
     try {
-      saveLock(storage, { ...who, stake, lock: made, federationId, state: made.accepted ? 'submitted' : 'accepted', stakeMsat: stakeOf(ask.round) });
+      saveLock(storage, { ...who, stake, lock: made, federationId, press: ask.press || null, owner, pressedMs, closeMs, state: made.accepted ? 'submitted' : 'accepted', stakeMsat: stakeOf(ask.round) });
     } catch (e) {
       kept = false;
       try { if (intentNow) storage.setItem(iKey, intentNow); } catch { /* nothing left to write it to */ }
       console.error(`[arena] #1162 the stake lock is made and could not be kept in this browser (${e && e.message}): the entry still names it; the intent keeps its transaction`);
     }
     if (made.accepted && kept) {
-      made.accepted.then(() => { try { stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now() }, { expect: ['submitted'] }); } catch { /* committed already */ } }, (e) => {
+      made.accepted.then(() => settleLock(storage, who, made.outpoint, 'accepted', { acceptedMs: Date.now() }).catch(() => { /* read again at the next load */ }), (e) => {
         // the lock client's refusal is its word only; the record stays submitted and the next load reads the federation (reconcileKeptLock)
         // kanban #3782: but a transaction the guardians rejected moved nothing - the stake row saveLock wrote is booked back
         if (federationId && lockRefusedByFederation(e)) {
@@ -3465,7 +3832,7 @@ export function recordRefusedLock(storage, federationId, { roundId, playerPubkey
 
 const lockSubmissionOf = (s) => { const o = { ...s }; delete o.timing; return o; };   // the lock client's timings are not kept
 
-export function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted', stakeMsat = null }) {
+export function saveLock(storage, { roundId, playerPubkey, stake, lock, federationId = null, state = 'accepted', press = null, owner = null, pressedMs = 0, closeMs = 0, stakeMsat = null }) {
   const lockMsat = BigInt(lock.fields && lock.fields.amountMsat ? lock.fields.amountMsat : 0n)
     + BigInt(lock.feeLock && lock.feeLock.fields && lock.feeLock.fields.amountMsat ? lock.feeLock.fields.amountMsat : 0n);
   const was = lockRecordOf(storage, { roundId, playerPubkey }).state;
@@ -3479,7 +3846,7 @@ export function saveLock(storage, { roundId, playerPubkey, stake, lock, federati
     ...(stakeMsat ? { stakeMsat: String(stakeMsat) } : {}),   // what the entry stakes (kanban #7545): the lock itself holds it less the fee and the donation
     preimage: toHex(stake.preimage), body: toHex(stake.body),
     outpoint: { txid: toHex(lock.outpoint.txid), outIdx: String(lock.outpoint.outIdx) },
-    fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null,
+    fields: lockFieldsToJson(lock.fields), committedTo: null, entry: null, ...(press ? { press } : {}), ...(owner ? { owner } : {}), ...(pressedMs ? { pressedMs, closeMs } : {}),   // kanban #7814
     // AND ITS FEE LOCK, when one was minted (Pick b): the same reload keeps it.
     feeLock: lock.feeLock ? { preimage: toHex(lock.feeLock.preimage),
       outpoint: { txid: toHex(lock.feeLock.outpoint.txid), outIdx: String(lock.feeLock.outpoint.outIdx) },
@@ -3497,8 +3864,8 @@ export function saveLock(storage, { roundId, playerPubkey, stake, lock, federati
   if (federationId && donated > 0n) ledgerAppend(storage, federationId, { kind: 'donation', msat: String(donated), round: toHex(roundId) });
 }
 
-/** The kept lock's record as it is stored (pocket mode: handed to the wallet frame, whose key takes the lock back), or null. */
-export const savedLockRaw = (storage, { roundId, playerPubkey }) => { try { return storage.getItem(savedLockKey(roundId, playerPubkey)); } catch { return null; } };
+/** The kept lock's record as it is stored (pocket mode: handed to the wallet frame, whose key takes the lock back), or null. Without its press, which nothing there needs (kanban #7814). */
+export const savedLockRaw = (storage, { roundId, playerPubkey }) => { const r = readJson(storage, savedLockKey(roundId, playerPubkey)); return r ? JSON.stringify({ ...r, press: undefined }) : null; };
 /** Such a record taken from another page: kept only when it reads and its lock comes back to this very player. Answers whether it is kept. */
 export function takeSavedLock(storage, { roundId, playerPubkey, raw, aside = false }) {
   try {
@@ -3514,6 +3881,14 @@ export function takeSavedLock(storage, { roundId, playerPubkey, raw, aside = fal
     if (!l || [l.lock, l.lock.feeLock].some((x) => x && toHex(x.fields.refundPk) !== mine)) return false;
     storage.setItem(savedLockKey(roundId, playerPubkey), raw); return true;
   } catch { return false; }
+}
+/** What the order of a kept lock staked (kanban #7545): as its record says, else, of a page that did not write it down, what the lock, its fee and its donation add up to. null: it does not say, or nothing that can be an amount. */
+export function keptStakeMsat(r) {
+  try {
+    if (!r.stakeMsat && (!r.outpoint || !r.fields || !r.fields.amountMsat)) return null;
+    const msat = r.stakeMsat ? BigInt(r.stakeMsat) : BigInt(r.fields.amountMsat) + BigInt((r.feeLock && r.feeLock.fields.amountMsat) || 0) + (r.donations || []).reduce((t, d) => t + BigInt(d.amountMsat || 0), 0n);
+    return msat > 0n ? msat : null;
+  } catch { return null; }
 }
 /** The kept lock for this round and player, rebuilt - or null. `committedTo` names the entry a signer node committed it to; `state` where it stands. */
 export function savedLock(storage, { roundId, playerPubkey }) {
@@ -3534,7 +3909,7 @@ export function savedLock(storage, { roundId, playerPubkey }) {
         fields: lockFieldsFromJson(j.feeLock.fields) } : null,
       donations: (j.donations || []).map((d) => ({ txid: fromHex(d.txid), outIdx: BigInt(d.outIdx), recipientPk: fromHex(d.recipientPk), amountMsat: BigInt(d.amountMsat) })) },
     committedTo: j.committedTo || null,
-    state: lockStateOf(j), entry: j.entry || j.committedTo || null, stakeMsat: j.stakeMsat ? BigInt(j.stakeMsat) : null,
+    state: lockStateOf(j), entry: j.entry || j.committedTo || null, stakeMsat: keptStakeMsat(j),
   };
 }
 
@@ -3557,11 +3932,7 @@ export async function reconcileKeptLock(storage, { roundId, playerPubkey, client
   try {
     for (let i = 0; ; i++) {
       const at = await Promise.race([(async () => JSON.parse(await lockStatusOf(client, kept.lock.fields, txid, outIdx)))(), settled, limit]);
-      if (at && at.stored) {
-        const now = savedLock(storage, who);
-        if (now && now.state === 'submitted' && toHex(now.lock.outpoint.txid) === txid) stepLockRecord(storage, who, 'accepted', { acceptedMs: Date.now(), readFrom: 'lockStatus' }, { expect: ['submitted'] });
-        return savedLock(storage, who);
-      }
+      if (at && at.stored) return settleLock(storage, who, kept.lock.outpoint, 'accepted', { acceptedMs: Date.now(), readFrom: 'lockStatus' });
       // nobody to ask for the last word: a few reads, no long wait
       const next = at === 'held' || at === 'refused' || at === 'late' ? at : open && i >= 2 ? 'late' : await Promise.race([after(waitMs, null), settled, limit]);
       if (next === 'late') throw new Error(STAKE_CHECKED);
@@ -3592,7 +3963,7 @@ async function settleKeptLock(storage, { roundId, playerPubkey, client } = {}) {
   // another lock is this round's by now, or the submission is not the kept lock's: nothing is said of the one kept
   if (!kept || toHex(kept.lock.outpoint.txid) !== String(sub.txid).toLowerCase()) return { said: 'open', booked: false };
   const booked = said === 'refused' && recordRefusedLock(storage, j.federationId, { roundId, playerPubkey, txid: String(sub.txid), msat: lockRowMsat(kept.lock) });
-  if (kept.state === 'submitted') stepLockRecord(storage, who, said === 'held' ? 'accepted' : 'refused', { [said === 'held' ? 'acceptedMs' : 'refusedMs']: Date.now(), readFrom: 'lockAccepted' }, { expect: ['submitted'] });
+  await settleLock(storage, who, kept.lock.outpoint, said === 'held' ? 'accepted' : 'refused', { [said === 'held' ? 'acceptedMs' : 'refusedMs']: Date.now(), readFrom: 'lockAccepted' });
   return { said, booked };
 }
 
@@ -3611,11 +3982,12 @@ export function keptLockUse(kept, { entry = null, beforeStart = false, beforeClo
   const said = keptLockSaid(kept, { entry, beforeStart, beforeClose });
   // A LOCK OF ANOTHER AMOUNT IS NOT THIS ORDER'S (kanban #7545): an order names its own stake, and a lock kept from an earlier try was made for that try's. Taken
   // as it is, an order of 500 sat would go out on 100 sat. The join stops here, before anything is dealt: the order's number is
-  // used up (arena.order.next), so the next tap has a place of its own. A lock kept before its stake was written down says nothing, and is taken as before.
-  const held = said.use === 'reuse' ? kept.stakeMsat : null;
-  if (!held || orderMsat === null || orderMsat === undefined || BigInt(held) === BigInt(orderMsat)) return said;
+  // used up (arena.order.next), so the next tap has a place of its own.
+  const held = said.use === 'reuse' ? kept.stakeMsat : undefined, none = 'Nothing was locked for this one: tap again for it.';
+  if (held === undefined || orderMsat === null || orderMsat === undefined || (held !== null && BigInt(held) === BigInt(orderMsat))) return said;
+  if (held === null) return { use: 'other', kept, why: `An earlier order in this round was locked and not placed, and its amount cannot be read. ${none} It comes back when that lock ends` };
   const sat = String(BigInt(held) / 1000n);
-  return { use: 'other', kept, why: `An earlier order of ${sat} sat in this round was locked and not placed. Nothing was locked for this one: tap again for it. The ${sat} sat come back when that lock ends` };
+  return { use: 'other', kept, why: `An earlier order of ${sat} sat in this round was locked and not placed. ${none} The ${sat} sat come back when that lock ends` };
 }
 
 function keptLockSaid(kept, { entry, beforeStart, beforeClose }) {
@@ -3647,48 +4019,27 @@ function keptLockSaid(kept, { entry, beforeStart, beforeClose }) {
 /**
  * THE ENTRY A KEPT LOCK IS NAMED IN, WRITTEN BEFORE THAT ENTRY GOES OUT (kanban #1162): once - the same entry again is fine, another one
  * throws, and the entry is then not sent with it. Nothing kept (a tab that could not keep its lock): nothing to check, false.
+ * ONLY ON ITS OWN LOCK (kanban #7814): `outpoint` is the lock the entry was made for; after a refusal the record may hold a newer one. `press`: kept with it, the entry's bytes in it.
  */
-export function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid }) {
+export function bindLockEntry(storage, { roundId, playerPubkey, entryId: eid, outpoint = null, press = null }) {
   const now = lockRecordOf(storage, { roundId, playerPubkey });
   if (now.state === 'none' || now.state === 'intent') return false;
   const id = toHex(eid);
   const named = now.record.entry || now.record.committedTo || null;
   if (named && named !== id) throw new Error(`this stake lock is named in entry ${named.slice(0, 16)}…, and one lock is one entry: entry ${id.slice(0, 16)}… is not sent with it`);
   if (now.state === 'refused') throw new Error('this stake lock was refused by the guardians: no entry is sent with it');
+  const at = now.record.outpoint;
+  if (outpoint && at && (toHex(outpoint.txid) !== at.txid || String(outpoint.outIdx) !== at.outIdx)) throw new Error('this entry was made for an earlier stake lock of this round, and a newer one is kept: it is not sent');
   if (named === id) return true;
-  putRoomy(storage, now.key, JSON.stringify({ ...now.record, entry: id }));
+  putRoomy(storage, now.key, JSON.stringify({ ...now.record, entry: id, ...(press ? { press } : {}) }));
   return true;
 }
-
-/**
- * AN ENTRY NO SEAT TOOK DOES NOT HOLD THE LOCK FOR GOOD (kanban #1254, audit 3 FIXES-13): bindLockEntry names the entry before it is posted, and a post that
- * failed (a seat 503, the round full, offline) left the lock "staked" in an entry no seat holds - a new tab, which has no copy of that entry, could never
- * use it again. `locks` is findLock's answer for this seed in the round: when every seat asked answered and none names the kept lock under the entry,
- * the entry is let go of (never one a seat committed to). Answers true when it was.
- * AND NO SEAT HOLDS THE ENTRY ITSELF (kanban #1839, state audit 2026-11-12 sm3-entry-1): GET /stake-lock lists only VERIFIED locks, so an entry every
- * seat took (201) whose /lock never landed (the tab reloaded first) read "none" - the lock was let go of, the next entry naming it was refused at every
- * seat (a lock stakes the entry that named it first, #1489), and stake and fee backed nothing until expiry. `entries` is entryHeldAt's answer for the
- * kept entry: the lock is let go of only when every seat asked answered and none holds that entry; without it, never. An entry a seat holds keeps the
- * lock, and its stake comes back through the seats' unentered return (POST /refused-lock) after the round's close.
- */
-export function releaseUntakenEntry(storage, { roundId, playerPubkey, locks, entries = null }) {
-  const now = lockRecordOf(storage, { roundId, playerPubkey });
-  if (now.state === 'none' || now.state === 'intent' || now.record.committedTo || !now.record.entry) return false;
-  if (!locks || !(locks.asked > 0) || locks.answered !== locks.asked) return false;
-  if (!entries || String(entries.entryId || '').toLowerCase() !== String(now.record.entry).toLowerCase()
-    || !(entries.asked > 0) || entries.answered !== entries.asked || entries.heldBy.length) return false;
-  const at = now.record.outpoint ? `${String(now.record.outpoint.txid)}:${String(now.record.outpoint.outIdx)}` : null;
-  const named = (locks || []).some((l) => String(l.entryId || '').toLowerCase() === String(now.record.entry).toLowerCase()
-    || (at && l.outpoint && `${toHex(l.outpoint.txid)}:${String(l.outpoint.outIdx)}` === at));
-  if (named) return false;
-  const { entry: _gone, ...rest } = now.record;
-  putRoomy(storage, now.key, JSON.stringify(rest));
-  return true;
-}
+/** The same from a page, in its turn (onLockRecord). */
+export const nameLockEntry = (storage, said) => onLockRecord(said, () => bindLockEntry(storage, said));
 
 /**
  * WHICH SEATS HOLD AN ENTRY (kanban #1839): GET /entry?id= at each seat - 200 holds it, 404 does not, anything else (or no answer) is not an answer.
- * { entryId, asked, answered, heldBy } - what releaseUntakenEntry needs before it lets go of a lock named in that entry.
+ * { entryId, asked, answered, heldBy }. GET /stake-lock lists only verified locks, so "no lock listed" is not "no entry took it".
  */
 export async function entryHeldAt({ entryId, nodes, fetcher = fetch } = {}) {
   const id = typeof entryId === 'string' ? entryId.toLowerCase() : toHex(entryId);
@@ -3728,15 +4079,21 @@ export async function ownEntrySeated({ entryIds, nodes, fetcher = fetch } = {}) 
 }
 
 /** A signer node committed the kept lock to `entryId`: from now on it is that entry's stake, not one to reuse. Final: never another entry. */
-export function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
+export function markLockCommitted(storage, { roundId, playerPubkey, entryId, outpoint = null }) {
   const who = { roundId, playerPubkey };
   const now = lockRecordOf(storage, who);
   if (now.state === 'none' || now.state === 'intent') return;
+  // the word of a tab that holds an earlier lock of this round, which was called refused: not this lock's (kanban #7814)
+  const at = now.record.outpoint;
+  if (outpoint && at && (toHex(outpoint.txid) !== at.txid || String(outpoint.outIdx) !== String(at.outIdx))) { console.warn('[arena] #7814 a seat committed an earlier stake lock of this round: the newer one stays as it is'); return; }
   const id = toHex(entryId);
   const named = now.state === 'committed' ? now.record.committedTo : now.record.entry;
   if (named && named !== id) { console.error(`[arena] #1162 the stake lock is ${now.state === 'committed' ? 'committed to' : 'named in'} entry ${String(named).slice(0, 16)}…; a commit to ${id.slice(0, 16)}… is not written`); return; }
   if (now.state === 'committed') return;
-  try { stepLockRecord(storage, who, 'committed', { committedTo: id, entry: id }); } catch (e) { console.error(`[arena] #1162 ${e.message}`); return; }
+  // the page said that this order is not placed, and its cancel is on its way: a yes that comes now does not make it one (kanban #7814, orderTraded does)
+  if (now.record.givenUp) { console.log(`[arena] #7814 entry ${id.slice(0, 16)}… was given up: the seats' yes is not noted`); return; }
+  // of the press nothing is needed any more but an order's key, for its cancel and its sell from another tab: it goes with the press's own time (kept-press.js dropOldPresses)
+  try { stepLockRecord(storage, who, 'committed', { committedTo: id, entry: id, ...orderKeyLeft(now.record) }); } catch (e) { console.error(`[arena] #1162 ${e.message}`); return; }
   // AND THE STAKE ROW NAMES ITS ENTRY, in whichever federation's history holds it
   const round = toHex(roundId), player = toHex(playerPubkey).slice(0, 16);
   for (const k of storageKeys(storage)) {
@@ -3747,6 +4104,11 @@ export function markLockCommitted(storage, { roundId, playerPubkey, entryId }) {
     for (const r of rows) if (r.kind === 'stake' && r.round === round && r.player === player && !r.entry) { r.entry = toHex(entryId); changed = true; }
     if (changed) { try { storage.setItem(k, JSON.stringify(rows)); } catch { /* kept as it was */ } }
   }
+}
+
+/** The same from a page, in its turn: no other tab puts a newer lock on the record between the look at it and the write (kanban #7814). */
+export function seatCommittedLock(storage, said) {
+  return onLockRecord(said, () => markLockCommitted(storage, said)).catch((e) => console.error(`[arena] #7814 the commit is not noted on the stake lock: ${e && e.message}`));
 }
 
 /**
@@ -3808,7 +4170,7 @@ export async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch }
         const [txid, outIdx] = l.outpoint.split(':');
         let lock, key;
         try {
-          lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId };
+          lock = { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(l.fields), entryId: l.entryId, ...(l.refused === true ? { refused: true } : {}) };
           key = `${l.outpoint}|${JSON.stringify(l.fields)}|${(l.entryId || '').toLowerCase()}`;
         } catch { continue; }
         // ONLY A LOCK THAT REFUNDS TO THIS PLAYER (kanban #4209, audit #4138; #1238's rule): one seat named another player's real held lock beside
@@ -3847,6 +4209,7 @@ export async function findLock({ roundId, playerPubkey, nodes, fetcher = fetch }
       const { key, lock } = a.got[i];
       if (!keys.includes(key)) { if (keys.length >= LOCKS_PER_SEAT) continue; keys.push(key); }
       if (!named.has(key)) named.set(key, { lock, origins: new Set(), seats: new Set(), rank: Infinity });
+      if (lock.refused) named.get(key).lock.refused = true;
       named.get(key).origins.add(origin); named.get(key).seats.add(a.base);
     }
     perOrigin.push(keys);
@@ -3934,15 +4297,18 @@ const contractIdVia = (LockClient) => (LockClient && typeof LockClient.outgoingC
 // and one seat's invented lock (its own claim key, a made-up outpoint) was forfeited in place of the real one - the stake read "owed by
 // forfeit" for good and its expiry refund was never asked. A named lock counts only when the federation holds it at its outpoint under the
 // id its fields compute (a stock lock, when the lock client can compute one). Without a wallet nothing can be asked: the list stands as named.
+// NOT READ IS NOT "NOT HELD" (kanban #8061): a lock whose status call failed, or whose answer is no JSON or has no block count, is left out of the
+// list and counted in its `unread` (0 when every lock was read): an empty list is "none is held" only when `unread` is 0.
 async function heldByGuardians(client, locks, contractIdOf = null) {
-  if (!client) return [...(locks || [])];
-  const out = [];
+  if (!client) return Object.assign([...(locks || [])], { unread: 0 });
+  const out = Object.assign([], { unread: 0 });
   for (const l of locks || []) {
     if (!l || !l.outpoint || !l.fields) continue;
     // a wallet with no read of a lock's status cannot be asked: the lock stands as named, as with no wallet
     if (typeof (isArenaLock(l.fields) ? client.arenaLockStatus : client.lockStatus) !== 'function') { out.push(l); continue; }
-    let st; try { st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx))); } catch { continue; }
-    if (!st || !st.stored) continue;
+    let st = null; try { st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx))); } catch { st = null; }
+    if (!st || st.block_count == null || !Number.isFinite(Number(st.block_count))) { out.unread++; continue; }
+    if (!st.stored) continue;
     if (typeof contractIdOf === 'function' && !isArenaLock(l.fields)) {
       let c = null; try { c = String(contractIdOf(l.fields) || '').toLowerCase(); } catch { c = null; }
       const stored = String(st.stored.contract_id || '').toLowerCase();
@@ -4017,7 +4383,8 @@ export async function refundStake({ round, roundId, invite, seed, curve, LockCli
 // SEAT_READ_MS, so one ask of the forfeit takes at most SEAT_READ_MS however many paths the link names. With `check`, the first answer that
 // verifies is the forfeit (whoever gave it: the signature is checked here, and the others are let go); without one, the first in the list's
 // order that answered, as before.
-export async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'stake', named = false, check = null } = {}) {
+// `sig` (kanban #7819): a refused lock goes back only on the ask of the key it returns to (lock-return.js); every other return is asked without one
+export async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock = 'stake', named = false, check = null, sig = null } = {}) {
   const verified = async (j) => { if (typeof check !== 'function') return true; const v = await check(j); return v !== false; };
   const done = new AbortController();
   const signal = () => (AbortSignal.any ? AbortSignal.any([done.signal, AbortSignal.timeout(SEAT_READ_MS)]) : AbortSignal.timeout(SEAT_READ_MS));
@@ -4027,7 +4394,7 @@ export async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock
   const first = new Promise((ok) => { settle = ok; });
   const asks = seats.map(async (node) => {
     try {
-      const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}`, { signal: signal() });
+      const r = await fetcher(`${String(node).replace(/\/+$/, '')}/forfeit?round=${toHex(roundId)}&entry=${entryId}${lock === 'fee' ? '&lock=fee' : ''}${sig ? `&sig=${sig}` : ''}`, { signal: signal() });
       if (!r.ok) return { said: `${node}: ${r.status} ${(await reasonUpTo(r)).trim()}` };   // kanban #3946: its reason read to a bound
       const j = await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX);   // kanban #3834
       if (!/^[0-9a-f]{128}$/.test(String(j.signature))) return { said: `${node}: answered no signature` };
@@ -4067,7 +4434,7 @@ export async function forfeitOf({ roundId, entryId, nodes, fetcher = fetch, lock
  * seed's secret spends the lock with the player's key.
  */
 export async function redeemStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher = fetch,
-  client: given = null, onStep = () => {}, order = 0 } = {}) {
+  client: given = null, onStep = () => {}, order = 0, joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
   onStep('asking the seats where this seed\'s lock is');
@@ -4080,7 +4447,8 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
   // made-up locks whose GET /forfeit it never answers held the redeem 8 x SEAT_READ_MS (120 s) - past COLLECT_RECORD_MS on every pass. At once,
   // the asks take one SEAT_READ_MS however many locks a seat names (at most LOCKS_PER_SEAT each, findLock)
   onStep('asking the seats for the forfeit of the lock');
-  const asked = await Promise.all(named.map(async (l) => ({ lock: l, forfeit: await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+  const ask = askerOf({ round, roundId, player, curve, storage, nodes, fetcher, joining });
+  const asked = await Promise.all(named.map(async (l) => ({ lock: l, forfeit: await returnOf({ ask, lock: l, roundId, nodes, fetcher,
     check: forfeitCheck({ curve, fields: l.fields, contractIdOf: contractIdVia(LockClient) }) }) })));
   if (!asked.some((a) => a.forfeit.ok)) throw new Error(asked[0].forfeit.why);
   const secret = lockSecretFor(seed, roundId);
@@ -4090,7 +4458,7 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
   const client = given || await LockClient.join(invite, toHex(round.federationId), toHex(secret), store);
   const cid = contractIdVia(LockClient || (client && client.constructor));
   const locks = await heldByGuardians(client, named, cid);
-  if (!locks.length) throw new Error('the federation holds none of the locks the seats name for this seed in this round');
+  if (!locks.length) throw new Error(locks.unread > 0 ? 'the federation could not be read, try again' : 'the federation holds none of the locks the seats name for this seed in this round');
   // ONE VERIFIED FORFEIT PER OUTPOINT, FROM ANY OF ITS VERSIONS, AND EACH OUTPOINT REDEEMED ONCE (kanban #1872, refute #2 of #1489 CLIENT-1, as
   // lookOwed reads it since #1273): a stranger seat of the lobby's list naming the real lock under a made-up entryId was a second held "version"
   // with no forfeit, and its refused forfeit threw on every collect, for good - past the lock's expiry too, since the look still said owed by forfeit.
@@ -4124,12 +4492,16 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
   // when the order was not filled (or was cancelled, or the market refunded) - a fee they claim at resolution is refused,
   // and left alone.
   const kept = storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null;
-  const fee = kept && kept.lock && kept.lock.feeLock;
+  let fee = kept && kept.lock && kept.lock.feeLock;
   // the fee lock's forfeit asked under the entry of a stake version whose own forfeit verified (kanban #1872): never a stranger's made-up entryId
-  const feeEntry = forfeits.map((x) => x.lock).find((l) => l.entryId) || null;
+  let feeEntry = forfeits.map((x) => x.lock).find((l) => l.entryId) || null;
+  if (!fee) {   // no record of it here: the seats name it, under an entry that is this player's (kanban #7978)
+    const named = await namedFeeLock({ roundId, player, nodes, fetcher, client, contractIdOf: cid, hint: feeEntry && feeEntry.entryId });
+    if (named.fee) { fee = named.fee; feeEntry = { entryId: named.entryId }; }
+  }
   if (fee && feeEntry) {
     onStep('asking the seats for the forfeit of the fee lock');
-    const f = await forfeitOf({ roundId, entryId: feeEntry.entryId, nodes, fetcher, lock: 'fee', named: isArenaLock(fee.fields),
+    const f = await feeReturnOf({ ask, entryId: feeEntry.entryId, fee, roundId, nodes, fetcher,
       check: forfeitCheck({ curve, fields: fee.fields, contractIdOf: contractIdVia(LockClient) }) });
     if (f.ok) forfeits.push({ lock: { outpoint: fee.outpoint, fields: fee.fields, entryId: feeEntry.entryId, fee: true }, forfeit: f });
   }
@@ -4143,7 +4515,8 @@ export async function redeemStake({ round, roundId, invite, seed, curve, LockCli
         JSON.stringify(lockFieldsToJson(l.fields)), f.signature, toHex(player.secret)));
     redeems.push({ outpoint: l.outpoint, forfeitFrom: f.from, ...(l.fee ? { fee: true } : {}), ...said });
   }
-  return { client, redeems, waiting };
+  // (`unread`: the locks the federation could not be read about, 0 when all were read - they are neither redeemed nor in `waiting`, kanban #8061)
+  return { client, redeems, waiting, unread: locks.unread };
 }
 
 /**
@@ -4196,6 +4569,12 @@ const seatWeigher = (seats, keys) => {
   // `isProven(a)`: the answer came from a seat that proved a key of the round
   return (g, isProven) => { const p = g.filter(isProven).length; return p + Math.max(0, g.length - p - beyond); };
 };
+// the caller's threshold was capped by the URLs asked (settlementAgreement); where those URLs are fewer seats, by the seats (kanban #3574) - by
+// those they may be, so seats that are silent never lower it (kanban #7613)
+const agreementAmong = (seats, nodes, needed) => {
+  const need = Number(needed) || 1;
+  return Math.max(1, seats.length < distinctSeats(nodes).length ? Math.min(need, seatsPossible(seats)) : need);
+};
 // ONE VOTE PER SEAT, NOT PER URL (kanban #3574, audit client-a7-1-1, the gap in #3350): http://liar.test/a, /b and /c of one box were still
 // three seats (distinctSeats keeps path-distinct URLs, as the live seats differ by path) and their unsigned ACCEPTED settlement outvoted the
 // round's two. Now the URLs of one host are one seat unless each proves a distinct node key of the round (`keys`: round.nodes; `verify`: the
@@ -4242,9 +4621,7 @@ export async function settlementOf({ roundId, nodes, fetcher = fetch, needed = 1
   const groups = new Map();
   for (const a of accepted) { const k = a.key; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(a); }
   const ranked = [...groups.values()].sort((x, y) => y.length - x.length);
-  // the caller's threshold was capped by the URLs asked (settlementAgreement); where those URLs are fewer seats, by the seats (kanban #3574)
-  const urls = distinctSeats(nodes).length;
-  const need = Math.max(1, seats.length < urls ? Math.min(Number(needed) || 1, seats.length) : Number(needed) || 1);
+  const need = agreementAmong(seats, nodes, needed);
   const pays = (a) => !!payee && a.moved.payouts.some((p) => isQualifierTo(p, payee));
   // (kanban #4542) the unproven seats beyond the round's n node keys count for nothing
   const weigh = seatWeigher(seats, keys);
@@ -4400,8 +4777,7 @@ export async function federationSettlementsOf({ roundId, nodes, fetcher = fetch,
   for (const [seat, said] of bySeat) { const v = seatVoice(said, (a) => (a.ok ? a.key : null)); if (v) { voices.push(v); if (seat.key) provenVoices.add(v); } }
   const said = answers.filter((a) => !a.ok).map((a) => a.said);
   if (!voices.length) return { ok: false, why: `no seat holds every federation's settlement of this round accepted yet (${said.join('; ')})` };
-  const urls = distinctSeats(nodes).length;
-  const need = Math.max(1, seats.length < urls ? Math.min(Number(needed) || 1, seats.length) : Number(needed) || 1);
+  const need = agreementAmong(seats, nodes, needed);
   // per federation: its seats' answers grouped by txid and payouts, the largest group first
   const byFed = new Map();
   for (const v of voices) for (const f of v.federations) {
@@ -4548,7 +4924,7 @@ export async function collectSlashPayout({ round, roundId, invite, seed, curve, 
  * for anything else (the window, a signer node short), asked again.
  */
 export async function returnStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher = fetch,
-  client = null, onStep = () => {}, refused = false, forfeited = false, order = 0 } = {}) {
+  client = null, onStep = () => {}, refused = false, forfeited = false, lostBeside = false, order = 0, joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its stake is not a lock');
   const noted = noteKeyOf(STAKE_NOTE, roundId, toHex(refundKeyOf(playerFor({ ...round, id: roundId }, { seed, curve, order }).pubkey)), order);
   try {
@@ -4564,7 +4940,7 @@ export async function returnStake({ round, roundId, invite, seed, curve, LockCli
   }
   let got;
   try {
-    got = await redeemStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher, client, onStep, order });
+    got = await redeemStake({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher, client, onStep, order, joining });
   } catch (e) {
     // NOBODY WON (2026-10-03): a loser's stake comes back at settlement when no winner was paid - a signer node
     // whose settlement is not ACCEPTED yet, or whose round has an entry still in its window, says so, and is asked again
@@ -4587,15 +4963,17 @@ export async function returnStake({ round, roundId, invite, seed, curve, LockCli
   // others (`waiting`, #4322); they are still stored under this seed's refund key, so no final note is written - the next look reads them waiting,
   // and owed by refund past their expiry
   const held = Array.isArray(got.waiting) ? got.waiting : [];
-  const res = { ok, final: (ok || spent) && !held.length, spent, ...(held.length ? { waiting: held } : {}), amountMsat: BigInt(rs.reduce((t, r) => t + Number(r.amount_msat || 0), 0)),
+  // AND SO DOES A LOCK NOT READ (kanban #8061): it may still be stored, and a final note here made every later look say collected, 0 owed
+  const unread = got.unread || 0;
+  const res = { ok, final: (ok || spent) && !held.length && !unread, spent, ...(held.length ? { waiting: held } : {}), ...(unread ? { unread } : {}), amountMsat: BigInt(rs.reduce((t, r) => t + Number(r.amount_msat || 0), 0)),
     // what each accepted redeem brought, by its own balance reads (kanban #2350)
     broughtMsat: rs.filter((r) => r.accepted === true).reduce((t, r) => t + broughtOf(r.amount_msat, r.balance_before, r.balance_after), 0n),
     balance_before: rs.length ? rs[0].balance_before : undefined, balance_after: rs.length ? rs[rs.length - 1].balance_after : undefined,
     txid: rs.length ? rs[0].txid : undefined, txids: rs.filter((r) => r.accepted === true).map((r) => r.txid).filter(Boolean), forfeitFrom: rs.length ? rs[0].forfeitFrom : undefined,
     why: ok ? undefined : spent ? 'the stake lock is already spent - back to this seed\'s key, the only key that can after the seats\' forfeit'
       : (rs.find((r) => r.error) || {}).error || 'the federation did not accept the redeem' };
-  if (ok && !held.length && storage) {
-    try { storage.setItem(noted, JSON.stringify({ ...res, amountMsat: String(res.amountMsat), broughtMsat: String(res.broughtMsat) })); } catch { /* unkept: a reload asks again */ }
+  if (ok && !held.length && !unread && storage) {
+    try { storage.setItem(noted, JSON.stringify({ ...res, amountMsat: String(res.amountMsat), broughtMsat: String(res.broughtMsat), ...(lostBeside ? { lostBeside } : {}) })); } catch { /* unkept: a reload asks again */ }
   }
   return { ...res, client: got.client };
 }
@@ -4649,11 +5027,22 @@ function dropUnanswered(storage, { roundId, playerPubkey, collect }) {
 }
 const UNANSWERED_GONE_MS = 24 * 3600000;
 /**
+ * DOES AN ARENA LOCK OF THE ROUND STILL LACK ITS CLAIM KEYS OR CONTRACT IDS (kanban #7959)? Only a record the wallet's answer can still complete
+ * (nameByWallet) and that names its transaction: not one a kept lock stands for, nor one the guardians returned the notes of (`refusedTx`).
+ */
+function arenaFieldsMissing(storage, tag, refusedTx) {
+  const saved = readJson(storage, `arena.lock.saved.${tag}`), kept = saved && saved.outpoint && saved.fields ? String(saved.outpoint.txid) : '';
+  return recordsOf(storage, tag).some(([, r]) => r.state === 'intent' && lockInDoubt(r) && !!r.txid && !!(r.arena || (r.submitted && r.submitted.arena === true))
+    && !wholeRecord(r) && String(r.txid) !== kept && !refusedTx.has(String(r.txid)));
+}
+/**
  * WHERE AN UNANSWERED RECORD'S STAKE IS (kanban #7781), read from the federation, nothing spent: 'held' - the mark is gone, from now on a record like any;
- * 'live' - a tab is locking right now; 'unnamed' - no transaction is known; 'absent' - not stored, looked at again; 'gone' - dropped: refused for good by the
+ * 'live' - a tab is locking right now; 'unnamed' - no transaction is known; 'short' - stored, but an Arena lock still lacks its claim keys or
+ * contract ids: the mark stays and every look asks the wallet, until they are written (kanban #7959); 'absent' - not stored, looked at again; 'gone' - dropped: refused for good by the
  * guardians, or not stored at two looks 24 h apart after its expiry; 'other' - `client` is a wallet of another federation, nothing is asked. `federation`:
  * the federation `client` was joined to (hex); a client that names none is believed when it says held, never when it says absent.
- * `ownWallet` (kanban #7782): opens the wallet of the record's phrase and federation; asked only for a stake no record names, once a day when it knows none.
+ * `ownWallet` (kanban #7782): opens the wallet of the record's phrase and federation; asked only for a stake no record names (once a day when it
+ * knows none) or one whose Arena fields are missing.
  */
 export async function settleUnanswered(storage, { rec, client, ownWallet = null, curve, federation = null, now = () => Date.now() } = {}) {
   const at = String(federation || (client && typeof client === 'object' && federationOfClient.get(client)) || '').toLowerCase();
@@ -4664,12 +5053,15 @@ export async function settleUnanswered(storage, { rec, client, ownWallet = null,
   if (!still()) return 'settled';
   const playerPubkey = playerFor({ ...rec.round, id: roundId }, { seed: rec.seed, curve, order }).pubkey;
   let intent = readJson(storage, lockIntentKey(roundId, playerPubkey));
-  if (intent && !intent.failed && !intent.gone && now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) return 'live';
-  if (!(now() - Number(still().askedMs || 0) < UNANSWERED_GONE_MS)) {
+  if (intent && (!intent.failed || oldFailed(intent)) && !intent.gone && now() - Number(intent.atMs || 0) < LOCK_INTENT_LIVE_MS) return 'live';
+  const refusedTx = new Set();
+  try { for (const r of ledgerRowsKept(storage, toHex(rec.round.federationId))) if (r && r.kind === 'returned' && r.refusedTx) refusedTx.add(String(r.refusedTx)); } catch { /* none read */ }
+  const short = () => arenaFieldsMissing(storage, `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`, refusedTx);
+  if (short() || !(now() - Number(still().askedMs || 0) < UNANSWERED_GONE_MS)) {
     const ask = { roundId, playerPubkey, federationId: rec.round.federationId, seed: rec.seed };
     let own = null;
     if ((await nameByWallet(storage, ask)).open) own = ownWallet ? await ownWallet() : client;
-    if (own && (await nameByWallet(storage, { ...ask, wallet: own })).asked && ownWallet) {
+    if (own && (await nameByWallet(storage, { ...ask, wallet: own, marks: !!ownWallet })).asked && ownWallet) {
       const j = still();
       if (!j) return 'settled';
       try { storage.setItem(key, JSON.stringify({ ...j, askedMs: now() })); } catch { /* asked again at the next look */ }
@@ -4677,11 +5069,9 @@ export async function settleUnanswered(storage, { rec, client, ownWallet = null,
     intent = readJson(storage, lockIntentKey(roundId, playerPubkey));
   }
   const saved = readJson(storage, savedLockKey(roundId, playerPubkey));
-  const refusedTx = new Set();
-  try { for (const r of ledgerRowsKept(storage, toHex(rec.round.federationId))) if (r && r.kind === 'returned' && r.refusedTx) refusedTx.add(String(r.refusedTx)); } catch { /* none read */ }
   const all = orphanLocksOf(storage, { roundId, playerPubkey, seed: rec.seed, saved });
   const locks = all.filter((l) => !l.gone && !refusedTx.has(toHex(l.outpoint.txid)));
-  const drop = () => {
+  const drop = () => onLockRecord({ roundId }, () => {
     const tag = `${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
     try {
       for (const k of storageKeys(storage)) {
@@ -4692,22 +5082,24 @@ export async function settleUnanswered(storage, { rec, client, ownWallet = null,
       storage.removeItem(key);
       return 'gone';
     } catch { return 'absent'; }
-  };
+  });
   if (!locks.length) return all.length && !(intent && intent.submitting && !intent.txid) ? drop() : 'unnamed';
-  let height = null;
+  let height = null, lacking = false;
   for (const l of locks) {
-    const st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx)));
+    const st = JSON.parse(await orphanStatus(client, l));
     if (st && st.stored) {
       const j = still();
       if (!j) return 'settled';
+      if (!l.fields && short()) { lacking = true; continue; }   // a stored one whose fields are here is taken up all the same: a dead try beside it holds nothing back
       delete j.unanswered; delete j.absentMs;
       j.done = null;   // stored: nothing was collected yet, whatever an older page of this browser wrote
       storage.setItem(key, JSON.stringify(j));
       return 'held';
     }
     height = st && Number(st.block_count) > 0 ? Number(st.block_count) : null;
-    if (height === null) return 'absent';
+    if (height === null) return lacking ? 'short' : 'absent';
   }
+  if (lacking) return 'short';
   const j = still();
   if (!j) return 'settled';
   if (!at || !locks.every((l) => l.fields && height > Number(l.fields.expiration))) return 'absent';
@@ -4727,8 +5119,8 @@ export async function noteStrayStakes(storage, { seeds, curve, invite, federatio
     const m = /^arena\.lock\.(?:saved|intent|orphan)\.([0-9a-f]{64})\.[0-9a-f]{16}(?:\.|$)/.exec(k);
     const r = m && readJson(storage, k);
     // one that names no transaction is looked for in the player's wallet (kanban #7782)
-    if (!r || r.gone || !(/^[0-9a-f]{64}$/i.test(String(r.txid || (r.outpoint && r.outpoint.txid) || '')) || (r.state === 'intent' && lockInDoubt(r)))) continue;
-    if (r.state === 'intent' && !r.failed && now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS) continue;
+    if (!r || r.gone || !(/^[0-9a-f]{64}$/i.test(String(r.txid || (r.outpoint && r.outpoint.txid) || '')) || (r.state === 'intent' && lockLooked(r)))) continue;
+    if (r.state === 'intent' && (!r.failed || oldFailed(r)) && now() - Number(r.atMs || 0) < LOCK_INTENT_LIVE_MS) continue;
     const refundPk = String(r.refundPk || (r.fields && r.fields.refundPk) || '').toLowerCase();
     if (refundPk) strays.set(m[1] + refundPk, { id: m[1], refundPk });
   }
@@ -4760,7 +5152,7 @@ export async function takeStrayBack(storage, { roundIdHex, seed, order = 0, curv
   const id = fromHex(roundIdHex), playerPubkey = playerFor({ id }, { seed, curve, order }).pubkey;
   const kept = readJson(storage, savedLockKey(id, playerPubkey));
   if (kept && kept.federationId && String(kept.federationId).toLowerCase() !== toHex(federationId)) return { state: 'not here', msat: 0n };
-  const ask = { roundId: id, playerPubkey, federationId, seed };
+  const ask = { roundId: id, playerPubkey, federationId, seed, roundRead: !!(kept && kept.federationId) };   // a round nobody hands: only a kept record says whose it is
   if ((await nameByWallet(storage, ask)).open)   // kanban #7782
     await nameByWallet(storage, { ...ask, wallet: await openPlayerWallet({ federationId, invite, seed, LockClient, storage }) });
   const locks = new Map();
@@ -4770,7 +5162,7 @@ export async function takeStrayBack(storage, { roundIdHex, seed, order = 0, curv
   const client = await collectWallet({ round, invite, seed, LockClient, storage });
   const due = []; let held = 0;
   for (const l of locks.values()) {
-    const st = JSON.parse(await lockStatusOf(client, l.fields, toHex(l.outpoint.txid), Number(l.outpoint.outIdx)));
+    const st = JSON.parse(await orphanStatus(client, l));
     if (!st.stored) continue;
     held++;
     if (Number(st.stored.blocks_left) <= 0) due.push({ outpoint: l.outpoint, fields: l.fields });
@@ -4902,7 +5294,7 @@ export function savedCollects(storage, { seed = null } = {}) {
         const [txid, outIdx] = r.stakeLock ? String(r.stakeLock.outpoint).split(':') : [null, null];
         out.push({ roundIdHex: r.roundIdHex, round: decodeRoundContract(fromHex(r.round)), contractHex: r.round, invite: r.invite, nodes: r.nodes, seed: fromHex(r.seed),
           stakeLock: r.stakeLock ? { outpoint: { txid: fromHex(txid), outIdx: BigInt(outIdx) }, fields: lockFieldsFromJson(r.stakeLock.fields) } : null,
-          done: r.done || null, savedMs: Number(r.savedMs) || 0, order: Number(r.order) || 0, ...(r.unanswered ? { unanswered: true } : {}), ...(r.framed ? { framed: true } : {}), ...(Number(r.refusedCloseMs) > 0 ? { refusedCloseMs: Number(r.refusedCloseMs) } : {}) });
+          done: r.done || null, savedMs: Number(r.savedMs) || 0, order: Number(r.order) || 0, ...(r.unanswered ? { unanswered: true } : {}), ...(r.framed ? { framed: true } : {}), ...(r.stakeLock ? { lockAt: String(r.stakeLock.outpoint) } : {}), ...(Number(r.refusedCloseMs) > 0 ? { refusedCloseMs: Number(r.refusedCloseMs) } : {}) });
       } catch { /* an unreadable record is no record */ }
     }
   } catch { /* no storage: nothing kept */ }
@@ -5011,6 +5403,8 @@ export function collectState(look, co = null) {
   if (got.feeHeld) return { state: 'open', why: 'this tab\'s fee lock is still in the federation' };
   // AND ANY LOCK THE TAB MADE (kanban #2451, #2497): its stake lock still stored after the collect keeps the record open the same way
   if (got.keptHeld) return { state: 'open', why: 'a lock this tab made is still in the federation' };
+  // A LOCK NOT READ IS NOT COLLECTED (kanban #8061): one lock redeemed or refunded beside it, the record was marked done and passed over for good
+  if ([look, got.stake, got.refund].some((x) => !!x && x.unread > 0)) return { state: 'open', why: 'a lock could not be read at the federation' };
   const tabEmpty = look.inTabMsat === undefined || (look.inTabMsat !== null && BigInt(look.inTabMsat) === 0n);   // null: not read (kanban #1265)
   if (payoutDone && stakeDone && tabEmpty) return { state: 'done' };
   return { state: 'open', why: [!payoutDone && `payout ${look.payout.state}`, !stakeDone && `stake ${look.stake.state}`, !tabEmpty && 'this tab\'s round wallet holds money'].filter(Boolean).join(', ') };
@@ -5079,12 +5473,13 @@ export function markCollectDone(storage, roundIdHex, done, seed = null, order = 
 }
 const COLLECT_NOTE = 'arena.collect.';
 /** The seats took no entry for that lock (kanban #6902): kept with its record, so a page opened later too knows that only the stake comes back, and from when. No
- *  `closeMs`: taken back, the entry stands after all. */
-export function markCollectRefused(storage, roundIdHex, order, closeMs) {
+ *  `closeMs`: taken back, the entry stands after all. `at`: the stake lock it was said of, "txid:index". A refusal is noted on that lock's record alone, as two wallets of
+ *  one browser can have the same order number in a round (kanban #7814); without `at` none is noted, and a mark is only taken back, by the number. */
+export function markCollectRefused(storage, roundIdHex, order, closeMs, { at = null } = {}) {
   try {
     for (const k of Array.from({ length: storage.length }, (_, i) => storage.key(i))) {
       if (!k || (k !== `${COLLECT_NOTE}${roundIdHex}` && !k.startsWith(`${COLLECT_NOTE}${roundIdHex}.`))) continue;
-      const r = JSON.parse(storage.getItem(k)); if (r && !r.done && (Number(r.order) || 0) === (Number(order) || 0)) { const { refusedCloseMs: _was, ...rest } = r; storage.setItem(k, JSON.stringify(Number(closeMs) > 0 ? { ...rest, refusedCloseMs: Number(closeMs) } : rest)); }
+      const r = JSON.parse(storage.getItem(k)); if (r && !r.done && (at ? !!r.stakeLock && r.stakeLock.outpoint === at : !(Number(closeMs) > 0) && (Number(r.order) || 0) === (Number(order) || 0))) { const { refusedCloseMs: _was, ...rest } = r; storage.setItem(k, JSON.stringify(Number(closeMs) > 0 ? { ...rest, refusedCloseMs: Number(closeMs) } : rest)); }
     }
   } catch { /* said later then, never wrongly */ }
 }
@@ -5347,11 +5742,12 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
   // seat that signed a list is asked, whether it still lists the round or not: the fields more than half of the answers name, and at least owedLeast(nodes) - more than a third of seven,
   // counted by the nodes known and not by those that answer, so one more than may be wrong together. Not the round's own threshold of five: with three seats down a win would never be read; what it is worth is still said by five at the settlement. A tie, or too few,
   // is no contract: the round is read again at the next scan. (Any other round's id is the hash of its fields; the seat list outside it decides nothing here.)
-  const agreedContract = (id, template) => {
+  // `sure`: told of the fields more than half of ALL asked seats name, whoever is still to answer
+  const agreedContract = (id, template, sure = () => {}) => {
     const asked = [...new Map([...signerAt].map(([n, key]) => [key, n])).values()], least = owedLeast(nodes.length);
     const votes = new Map(); let answers = 0, open = asked.length;
     return new Promise((resolve) => {
-      const top = (end) => { const [a] = [...votes.values()].sort((x, y) => y.length - x.length); if (a && a.length >= least && a.length * 2 > (end ? answers : asked.length)) resolve(a[0]); else if (end) resolve(null); };
+      const top = (end) => { const [a] = [...votes.values()].sort((x, y) => y.length - x.length); if (a && a.length >= least && a.length * 2 > asked.length) sure(a[0]); if (a && a.length >= least && a.length * 2 > (end ? answers : asked.length)) resolve(a[0]); else if (end) resolve(null); };
       if (!open) resolve(null);
       for (const node of asked) owedRead(async (signal) => { const r = await fetcher(`${base(node)}/round?id=${id}`, { signal }); if (!r.ok) return null; const c = decodeRoundContract(await bytesUpTo(r, OWED_ROUND_BYTES_MAX)); return toHex(roundId(c)) === id && roundLocks(c) ? c : null; })
         .then((c) => { open -= 1; if (c && template) { if (seriesRoundCheck(c, [template]).ok) resolve(c); } else if (c) { answers += 1; const k = toHex(encodeRoundContract(idBodyOf(c))); if (!votes.has(k)) votes.set(k, []); votes.get(k).push(c); } top(open === 0); });
@@ -5360,8 +5756,14 @@ export async function findOwedRounds({ seed, seeds = null, curve, nodes = [], fe
   const readContract = async (id) => {
     const c = await readOneContract(id);
     if (!c || cachedOwed(id) === c || c.seriesId === undefined || c.seriesId === null) return c;
-    const t = await seriesTemplateHashed(toHex(c.seriesId), nodes, fetcher);
-    const good = t && seriesRoundCheck(c, [t]).ok ? c : await agreedContract(id, t);
+    // Without a checked census nobody can tell the seats from one box's many addresses: no votes, the round is left for the next scan (kanban #7858).
+    // The template is waited for, but once only silent seats are left to ask for it, the votes are taken beside it
+    const sid = toHex(c.seriesId), template = seriesTemplateHashed(sid, nodes, fetcher);
+    // (kanban #7859). Beside a template still being read only a majority of all asked seats counts: what fewer say waits for it, and is read once
+    let votes = null;
+    const early = bondedSet ? seriesOnlySilent(sid).then(() => new Promise((sure) => { votes = agreedContract(id, null, sure); })) : new Promise(() => {});
+    let good = await Promise.race([template.then(() => null), early]);
+    if (!good) { const t = await template; good = t ? (seriesRoundCheck(c, [t]).ok ? c : await agreedContract(id, t)) : bondedSet ? await (votes || agreedContract(id, null)) : null; }
     if (good) keepRoundContract(id, good, 'the owed scan');
     return good;
   };
@@ -5639,7 +6041,7 @@ export function waitingForfeit(locks, msat, why) {
   return { state: 'waiting', how: 'forfeit', refused: true, msat, why, ...(at.length ? { expiration: Math.max(...at) } : {}) };
 }
 
-async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, client, handoutBody = null, curve = null, contractIdOf = null }) {
+async function refusedReturn({ ask, roundId, playerPubkey, locks, nodes, fetcher, client, handoutBody = null, curve = null, contractIdOf = null }) {
   const still = [];
   for (const lock of (locks || []).filter((l) => l && l.outpoint)) {
     const st = JSON.parse(await lockStatusOf(client, lock.fields, toHex(lock.outpoint.txid), Number(lock.outpoint.outIdx)));
@@ -5649,6 +6051,7 @@ async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, cli
   // PAST ITS EXPIRY, THE PLAYER'S OWN KEY TAKES IT BACK BEFORE ANY SEAT IS ASKED (kanban #3060): the federation's read-only status decides it,
   // so an expired lock never waits on a seat's answer (measured: one silent seat held this whole look)
   { const back = await expiredBack(client, still); if (back) return back; }
+  if (!(await ask.may())) return null;   // its entry may still go in: not handed over as refused either (kanban #7819)
   // THE STAKE'S HANDOUT HANDED AGAIN FIRST (kanban #593): a seat keeps the lock only against a handout it holds for the round,
   // and an order cut off mid-join (a seat restarting) may have reached a seat with its lock and without its handout. The tab
   // kept the handout's bytes with the lock; a seat that holds it already answers so
@@ -5682,7 +6085,7 @@ async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, cli
   for (const v of versions) {
     let f = null;
     for (const l of v) {
-      f = await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+      f = await returnOf({ ask, lock: l, roundId, nodes, fetcher,
         check: forfeitCheck({ curve, fields: l.fields, storedId: await storedIdAt(client, l), contractIdOf }) });
       if (f.ok) break;
     }
@@ -5692,36 +6095,126 @@ async function refusedReturn({ roundId, playerPubkey, locks, nodes, fetcher, cli
   return { state: 'owed', how: 'forfeit', refused: true, msat: owed };
 }
 
-// THE ORDER'S FEE LOCK AS THIS TAB KEPT IT (kanban #2149): the given record's, else this seed's saved lock's; null when none
-async function keptFeeLock({ kept, storage, roundId, player }) {
+// THE FEE LOCK AS THE SEATS NAME IT (kanban #5414 #7978): a browser that never saw the round (the same phrase, empty storage) has no saved lock,
+// and /stake-lock names the stake lock only - a called-off round gave back 90 of 100 sat. The entry carries the fee lock's outpoint (GET
+// /entry?id=), its fields come from GET /order-locks?entry=. NOTHING HERE IS A SEAT'S WORD ALONE: the entry hashes to the id asked and is this
+// player's in this round, the fields refund to this player's key, and the guardians hold exactly their contract at that outpoint. Every seat is
+// asked and every version tried. { fee: { outpoint, fields }, entryId } - { none: true } when there is no fee lock or it is spent -
+// { unknown: why } when that could not be told (never read as none).
+async function namedFeeLock({ roundId, player, nodes, fetcher = fetch, client, contractIdOf, hint = null }) {
+  try {
+    const locks = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher });
+    const ids = [...new Set([hint, ...locks.filter((l) => !l.refused).map((l) => l.entryId)].filter((x) => typeof x === 'string' && /^[0-9a-f]{64}$/i.test(x)).map((x) => x.toLowerCase()))].slice(0, LOCKS_PER_SEAT);
+    // no seat names an entry: "none" only on the word of more than half of them
+    if (!ids.length) return locks.answered * 2 > locks.asked ? { none: true } : { unknown: 'no seat names this seed\'s entry, so its fee lock is not known yet' };
+    const bases = [...new Set((nodes || []).map((n) => seatBaseOf(n).base))];
+    const refund = toHex(refundKeyOf(player.pubkey)), round = toHex(roundId), mine = toHex(player.pubkey);
+    const entryAt = async (base, id) => {
+      try {
+        const r = await fetcher(`${base}/entry?id=${id}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
+        if (!r.ok) return null;
+        const e = decodeEntryContract(await bytesUpTo(r, SEAT_ANSWER_BYTES_MAX));
+        return toHex(entryId(e)) === id && toHex(e.roundId) === round && toHex(e.playerPubkey) === mine ? e : null;
+      } catch { return null; }
+    };
+    // an entry is its hash: the first seat that has it is enough, and one that never answers costs no time (the whole collect has 120 s)
+    const firstOf = (reads) => Promise.any(reads.map(async (r) => { const v = await r; if (!v) throw new Error('none'); return v; })).catch(() => null);
+    const entries = (await Promise.all(ids.map(async (id) => ({ id, e: await firstOf(bases.map((b) => entryAt(b, id))) })))).filter((x) => x.e);
+    if (!entries.length) return { unknown: 'no seat gave this seed\'s entry, so its fee lock is not known yet' };
+    let unknown = null;
+    for (const { id, e } of entries) {
+      const outpoint = e.feeLockOutpoint;
+      if (outpoint.txid.every((b) => b === 0)) continue;   // this entry has no fee lock
+      const versions = (await Promise.all(bases.map(async (base) => {
+        try {
+          const r = await fetcher(`${base}/order-locks?entry=${id}`, { signal: AbortSignal.timeout(SEAT_READ_MS) });
+          if (!r.ok) return null;
+          const fields = lockFieldsFromJson((await readJsonUpTo(r, SEAT_ANSWER_BYTES_MAX)).fee);
+          return toHex(fields.refundPk) === refund ? fields : null;
+        } catch { return null; }
+      }))).filter(Boolean);
+      if (!versions.length) { unknown = 'no seat gave the fields of this seed\'s fee lock'; continue; }
+      // BOTH KINDS OF LOCK ARE READ at the outpoint: a version of the wrong kind must not make a stored lock read as spent
+      const read = async (arena) => {
+        if (!client || typeof (arena ? client.arenaLockStatus : client.lockStatus) !== 'function') return null;
+        try { return JSON.parse(await lockStatusOf(client, { arena }, toHex(outpoint.txid), Number(outpoint.outIdx))); } catch { return null; }
+      };
+      const st = { false: await read(false), true: await read(true) };
+      const stored = [st.false, st.true].some((x) => x && x.stored);
+      const fields = versions.find((f) => {
+        const s = st[isArenaLock(f)]; let c = null;
+        try { c = String(isArenaLock(f) ? toHex(arenaLockContractId(f)) : contractIdOf(f)).toLowerCase(); } catch { c = null; }
+        return !!(s && s.stored) && c === String(s.stored.contract_id || '').toLowerCase();
+      });
+      if (fields) return { fee: { outpoint, fields }, entryId: id };
+      if (stored || !versions.some((f) => st[isArenaLock(f)])) unknown = 'the federation did not confirm the fee lock the seats name';
+    }
+    return unknown ? { unknown } : { none: true };
+  } catch (e) { return { unknown: `the fee lock was not looked up: ${String((e && e.message) || e).slice(0, 80)}` }; }
+}
+
+// THE ORDER'S FEE LOCK AS THIS TAB KEPT IT (kanban #2149): the given record's, else this seed's saved lock's, else - with `seek` - the one the
+// seats name (#7978). { fee } or { fee: null }; `unknown` when this browser has no record of the lock and the seats could not tell either.
+async function keptFeeLock({ kept, storage, roundId, player, seek = null }) {
   let k = null;
   try { k = kept && kept.lock && kept.lock.feeLock ? kept : (storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null); } catch { k = null; }
   const fee = k && k.lock && k.lock.feeLock;
-  return fee && fee.outpoint && fee.fields ? fee : null;
+  if (fee && fee.outpoint && fee.fields) return { fee };
+  if (!seek) return { fee: null };
+  const named = await namedFeeLock({ ...seek, roundId, player });
+  return { fee: named.fee || null, ...(named.unknown && !(kept && kept.lock) && !(k && k.lock) ? { unknown: named.unknown } : {}) };
 }
 
 // EVERY LOCK THIS TAB MADE FOR THE ROUND (kanban #2451, #2497): the stake lock and the order's fee lock, as the given record or this seed's
 // saved lock keeps them, each { outpoint, fields, fee }. The seats' word decides nothing here - one seat may name the fee lock as the stake lock.
-async function keptLocksOf({ kept, storage, roundId, player }) {
+// Only a fee lock no record names is taken from the seats, checked against the guardians (namedFeeLock, #7978; `seek`).
+async function keptLocksOf({ kept, storage, roundId, player, seek = null }) {
   const out = [];
   const add = (l, fee) => { if (l && l.outpoint && l.fields && !out.some((o) => lockAt(o) === lockAt(l))) out.push({ outpoint: l.outpoint, fields: l.fields, fee }); };
   let k = null;
   try { k = kept && kept.lock ? kept : (storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null); } catch { k = null; }
   if (k && k.lock) add(k.lock, false);
-  add((k && k.lock && k.lock.feeLock) || await keptFeeLock({ kept: null, storage, roundId, player }), true);
+  const own = k && k.lock && k.lock.feeLock ? { fee: k.lock.feeLock } : await keptFeeLock({ kept, storage, roundId, player, seek });
+  add(own.fee, true);
+  if (own.unknown) out.feeUnknown = own.unknown;
   return out;
 }
 const lockAt = (l) => `${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`;
 
+/** The page's ask for this round's refused locks (lock-return.js): over the locks its own record holds, the ones kept aside with them. */
+function askerOf({ round, roundId, player, curve, kept = null, storage, nodes, fetcher, joining = false }) {
+  const who = { roundId, playerPubkey: player.pubkey };
+  const entry = () => { const r = lockRecordOf(storage, who).record || kept; return (r && (r.entry || r.committedTo)) || null; };
+  return returnAsker({ round, roundId, player, curve, joining,
+    own: async () => [...await keptLocksOf({ kept, storage, roundId, player }), ...orphanLocksOf(storage, { ...who, seed: player.seed }).filter((l) => l.fields)],
+    held: async () => { const id = entry(); return !!id && (await entryHeldAt({ entryId: id, nodes, fetcher })).heldBy.length > 0; } });
+}
+/** One named lock's forfeit. A refused lock is asked for with the page's signature or not at all: a node of before #7819 begins that return for anybody. An entry's
+ *  lock is signed for once the round takes none any more: a seat that holds the entry without the page's claim (lock-claim.js) returns it on that alone. */
+async function returnOf({ ask, lock, ...rest }) {
+  const sig = lock.refused || ask.closed() ? await ask.sign(lock.entryId, lock) : null;
+  if (lock.refused && !sig) return { ok: false, why: 'the seats keep that lock as refused, and this page does not ask for it back now: it is not in its record, or its entry may still go in' };
+  return forfeitOf({ ...rest, entryId: lock.entryId, named: isArenaLock(lock.fields), sig });
+}
+/** The fee lock's return under its entry: signed when it is time; a seat that holds the entry's stake lock and its claim needs no signature. */
+const feeReturnOf = async ({ ask, entryId, fee, ...rest }) => forfeitOf({ ...rest, entryId, lock: 'fee', named: isArenaLock(fee.fields), sig: await ask.sign(entryId, fee) });
+
 // THE TAB'S KEPT FEE LOCK, WHILE THE FEDERATION STILL HOLDS IT (kanban #1642): null when there is none or it is spent; else the fee's own
 // state, read the way the stake's is - { state: 'owed', how: 'refund', locks } past its expiry, { state: 'owed', how: 'forfeit', entryId } when
 // the seats give its forfeit, { state: 'waiting' } otherwise. `fee: true` marks it: collectOwed redeems it alone (redeemFee), never the stake again.
-async function keptFeeHeld({ round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf }) {
+async function keptFeeHeld({ ask, round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf, settled = false }) {
   let k = null;
   try {
     k = kept && kept.lock && kept.lock.feeLock ? kept : savedLock(storage, { roundId, playerPubkey: player.pubkey });
   } catch { k = null; }
-  const fee = k && k.lock && k.lock.feeLock;
+  let fee = k && k.lock && k.lock.feeLock, namedUnder = null;
+  // A ROUND THAT ENDED WITH A RESULT: the seats are not asked for a fee lock this browser does not know (kanban #7978)
+  if (!fee && !settled) {
+    const named = await namedFeeLock({ roundId, player, nodes, fetcher, client, contractIdOf });
+    // a browser with no record of this round's lock stays open until the seats could tell (kanban #7978)
+    if (named.unknown && !(kept && kept.lock) && !(k && k.lock)) return { state: 'waiting', fee: true, why: named.unknown };
+    fee = named.fee; namedUnder = named.entryId;
+  }
   if (!fee || !fee.outpoint || !fee.fields) return null;
   let st; try { st = JSON.parse(await lockStatusOf(client, fee.fields, toHex(fee.outpoint.txid), Number(fee.outpoint.outIdx))); } catch { return { state: 'waiting', fee: true, msat: BigInt(fee.fields.amountMsat), why: 'the federation was not read for the fee lock' }; }
   if (!st || !st.stored) return null;
@@ -5729,11 +6222,11 @@ async function keptFeeHeld({ round, roundId, player, kept, storage, client, node
   const left = Number(st.stored.blocks_left);
   if (!(left > 0)) return { state: 'owed', how: 'refund', fee: true, msat, locks: [{ outpoint: fee.outpoint, fields: fee.fields }] };
   // the entry its forfeit is asked under: the kept record's, else the one the seats name for this seed's stake lock
-  let entryId = (k && k.entry) || null;
+  let entryId = namedUnder || (k && k.entry) || null;
   if (!entryId) { try { const named = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher }); entryId = (named.find((l) => l.entryId) || {}).entryId || null; } catch { entryId = null; } }
   const waiting = { state: 'waiting', how: 'forfeit', fee: true, msat, blocksLeft: left, blockCount: Number(st.block_count), expiration: Number(fee.fields.expiration) };
   if (!entryId) return { ...waiting, why: 'no seat names this seed\'s entry, so the fee lock\'s forfeit cannot be asked yet' };
-  const f = await forfeitOf({ roundId, entryId, nodes, fetcher, lock: 'fee', named: isArenaLock(fee.fields),
+  const f = await feeReturnOf({ ask, entryId, fee, roundId, nodes, fetcher,
     check: forfeitCheck({ curve, fields: fee.fields, storedId: st.stored.contract_id || null, contractIdOf }) });
   if (f.ok) return { state: 'owed', how: 'forfeit', fee: true, msat, entryId };
   return { ...waiting, why: f.why };
@@ -5741,20 +6234,25 @@ async function keptFeeHeld({ round, roundId, player, kept, storage, client, node
 
 /** THE KEPT FEE LOCK ALONE, REDEEMED BY ITS FORFEIT (kanban #1642): the stake already came back; the fee forfeit the seats give now. */
 export async function redeemFee({ round, roundId, invite, seed, curve, LockClient, storage, nodes, fetcher = fetch, client: given = null,
-  entryId = null, kept = null, onStep = () => {}, order = 0 } = {}) {
+  entryId = null, kept = null, onStep = () => {}, order = 0, joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so its fee is not a lock');
   const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
   const k = kept && kept.lock && kept.lock.feeLock ? kept : (storage ? savedLock(storage, { roundId, playerPubkey: player.pubkey }) : null);
-  const fee = k && k.lock && k.lock.feeLock;
-  if (!fee) return { ok: false, final: false, why: 'this tab keeps no fee lock for this round' };
-  let eid = entryId || (k && k.entry) || null;
+  let fee = k && k.lock && k.lock.feeLock, eid = entryId || (k && k.entry) || null, joined = given;
+  if (!fee) {
+    joined = joined || await LockClient.join(invite, toHex(round.federationId), toHex(lockSecretFor(seed, roundId)),
+      storage ? lockStoreFor(storage, roundId, lockSecretFor(seed, roundId)) : unkeptLockStore());
+    const named = await namedFeeLock({ roundId, player, nodes, fetcher, client: joined, contractIdOf: contractIdVia(LockClient || (joined && joined.constructor)), hint: eid });
+    if (!named.fee) return { ok: false, final: false, why: named.unknown || 'this tab keeps no fee lock for this round', client: joined };
+    fee = named.fee; eid = named.entryId;
+  }
   if (!eid) { const named = await findLock({ roundId, playerPubkey: player.pubkey, nodes, fetcher }); eid = (named.find((l) => l.entryId) || {}).entryId || null; }
   if (!eid) return { ok: false, final: false, why: 'no seat names this seed\'s entry, so the fee lock\'s forfeit cannot be asked yet' };
   onStep('asking the seats for the forfeit of the fee lock');
-  const client = given || await LockClient.join(invite, toHex(round.federationId), toHex(lockSecretFor(seed, roundId)),
+  const client = joined || await LockClient.join(invite, toHex(round.federationId), toHex(lockSecretFor(seed, roundId)),
     storage ? lockStoreFor(storage, roundId, lockSecretFor(seed, roundId)) : unkeptLockStore());
   const cid = contractIdVia(LockClient || (client && client.constructor));
-  const f = await forfeitOf({ roundId, entryId: eid, nodes, fetcher, lock: 'fee', named: isArenaLock(fee.fields),
+  const f = await feeReturnOf({ ask: askerOf({ round, roundId, player, curve, kept, storage, nodes, fetcher, joining }), entryId: eid, fee, roundId, nodes, fetcher,
     check: forfeitCheck({ curve, fields: fee.fields, storedId: await storedIdAt(client, fee), contractIdOf: cid }) });
   if (!f.ok) return { ok: false, final: false, why: f.why, client };
   onStep('redeeming the fee lock');
@@ -5796,19 +6294,35 @@ function orphanLocksOf(storage, { roundId, playerPubkey, seed, saved = null }) {
       }
       if (!r.txid) continue;
       const outs = Array.isArray(r.outputs) && r.outputs.length ? r.outputs : [{ role: 'stake', outIdx: 0 }];
+      const arena = !!(r.arena || (r.submitted && r.submitted.arena === true));
       for (const o of outs) {
         let fields = null;
-        if (r.claimPk && r.refundPk && o.amountMsat !== undefined && Number.isFinite(o.expiration)) {
+        if (arena) fields = arenaOrphanFields(r, o, { roundId, seed });
+        else if (r.claimPk && r.refundPk && o.amountMsat !== undefined && Number.isFinite(o.expiration)) {
           const paymentImage = o.role === 'fee' ? { kind: 'hash', bytes: sha256(feeSecretFor(seed, roundId)) }
             : { kind: 'point', bytes: decodeHandout(fromHex(r.body)).commitments[0] };
           fields = { paymentImage, amountMsat: BigInt(o.amountMsat), claimPk: fromHex(r.claimPk), refundPk: fromHex(r.refundPk), expiration: o.expiration };
         }
-        locks.push({ outpoint: { txid: fromHex(r.txid), outIdx: BigInt(o.outIdx) }, fields, ...(r.gone ? { gone: true } : {}) });
+        locks.push({ outpoint: { txid: fromHex(r.txid), outIdx: BigInt(o.outIdx) }, fields, ...(arena ? { arena: true } : {}), ...(r.gone ? { gone: true } : {}) });
       }
     } catch { /* a record that does not read is left as it is */ }
   }
   return locks;
 }
+/** An Arena lock's fields rebuilt from what the record keeps (kanban #7959), taken only when they compute the output's own contract id; else null. */
+function arenaOrphanFields(r, o, { roundId, seed }) {
+  try {
+    const { claimKeys, threshold } = r.arena || {};
+    if (!claimKeys || !r.refundPk || !o.contractId || !Number.isFinite(o.expiration) || !Number.isFinite(o.fallbackAfter)) return null;
+    const paymentImage = o.role === 'fee' ? { kind: 'hash', bytes: sha256(feeSecretFor(seed, roundId)) }
+      : { kind: 'point', bytes: decodeHandout(fromHex(r.body)).commitments[0] };
+    const fields = { paymentImage, amountMsat: BigInt(o.amountMsat), roundId, claimKeys: claimKeys.map((k) => fromHex(k)), threshold,
+      refundPk: fromHex(r.refundPk), expiration: o.expiration, fallbackAfter: o.fallbackAfter, arena: true };
+    return toHex(arenaLockContractId(fields)) === String(o.contractId).toLowerCase() ? fields : null;
+  } catch { return null; }
+}
+/** The federation's status of an orphaned lock: an Arena one is asked as one, also when its fields could not be rebuilt. */
+const orphanStatus = (client, l) => lockStatusOf(client, l.fields || (l.arena ? { arena: true } : null), toHex(l.outpoint.txid), Number(l.outpoint.outIdx));
 /**
  * WHAT A ROUND HAS ALREADY PUT INTO THE WALLET (kanban #7032: a winner read "990 sat, 270 pending" with 90 sat to come): this seed's notes of the
  * payout it collected (one per federation) and of the stake it took back, each written in the same step as its money, summed per leg
@@ -5837,7 +6351,7 @@ async function orphansHeld(client, locks, except = new Set()) {
   for (const l of locks) {
     if (seen.has(at(l))) continue;
     seen.add(at(l));
-    const st = JSON.parse(await client.lockStatus(toHex(l.outpoint.txid), Number(l.outpoint.outIdx)));
+    const st = JSON.parse(await orphanStatus(client, l));
     if (!st || !st.stored) continue;
     if (l.fields) msat += BigInt(l.fields.amountMsat);
     if (Number(st.stored.blocks_left) > 0 || !l.fields) {
@@ -5852,9 +6366,11 @@ async function orphansHeld(client, locks, except = new Set()) {
   return { state: 'owed', how: 'refund', orphan: true, msat, locks: back };
 }
 
-export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, client = null, storage = null, kept = null, order = 0, LockClient = null } = {}) {
+export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = fetch, client = null, storage = null, kept = null, order = 0, LockClient = null,
+  joining = false } = {}) {
   if (!round || !roundLocks(round)) throw new Error('this round names no federation, so nothing in it is owed from a lock');
   const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
+  const ask = askerOf({ round, roundId, player, curve, kept, storage, nodes, fetcher, joining });
   const mine = toHex(refundKeyOf(player.pubkey));
   const rid = toHex(roundId);
   const note = (k) => { try { const v = storage && storage.getItem(k); return v ? JSON.parse(v) : null; } catch { return null; } };
@@ -5864,10 +6380,12 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
   // THE SETTLEMENT THE ROUND'S THRESHOLD OF SEATS AGREES ON (kanban #1163): "none" only on their word, never one seat's
   const s = await settlementOf({ roundId, nodes, fetcher, needed: settlementAgreement(round, nodes), payee: mine, ...seatProofs(round, curve) });
   const contractIdOf = contractIdVia(LockClient || (client && client.constructor));
+  let payoutUnread = 0;   // the payout's status answer carried no block count: not read, and not "not there" (kanban #8061)
   const heldPayout = async (txid, outIdx, p) => {
     if (!client) return true;
     const st = JSON.parse(await lockStatusOf(client, null, txid, Number(outIdx)));
-    if (!st || !st.stored) return false;
+    if (!st || st.block_count == null || !Number.isFinite(Number(st.block_count))) { payoutUnread = 1; return false; }
+    if (!st.stored) return false;
     if (typeof contractIdOf !== 'function') return true;
     let c = null;
     try { c = String(contractIdOf({ paymentImage: { kind: 'hash', bytes: '00'.repeat(32) }, amountMsat: String(p.msat), claimPk: mine, refundPk: mine, expiration: 0 }) || '').toLowerCase(); } catch { c = null; }
@@ -5889,13 +6407,22 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
     // outpoint one seat named (another winner's payout, a stake lock) read as this key's payout of any amount - Withdraw shown, the collect
     // pause dropped, a refund the guardians refuse asked for ever. The stored contract id must be the payout's, as heldByGuardians checks a lock
     else if (await heldPayout(s.txid, at, s.moved.payouts[at])) payout = { state: 'owed', msat: BigInt(s.moved.payouts[at].msat) };
+    else if (payoutUnread) payout = { state: 'waiting', why: 'the federation could not be read about this payout' };
     else if (s.short) payout = { state: 'waiting', why: `only ${s.agreeing} of the ${s.needed} seats needed name this settlement yet, and its payout is not at its outpoint` };
     else payout = { state: 'gone', msat: BigInt(s.moved.payouts[at].msat) };
   }
   let stake;
   let lockAnswers = null;
+  let unread = 0;   // locks of this look the federation could not be read about (kanban #8061): never final while one is left
   const backNote = note(noteKeyOf(STAKE_NOTE, roundId, mine, order));
-  if (backNote) stake = { state: 'collected', msat: BigInt(backNote.amountMsat) };
+  // LOST, WITH ANOTHER LOCK OF THIS PLAYER BESIDE THE STAKED ONE (kanban #7814): the other one kept the look open, and its reason stood in for the run's, so the player
+  // read a wait. `lostBeside` says the round is lost, and the stake's msat is then the other lock alone. Asked of the seats for a lock the guardians no longer hold: one that
+  // came back to the player before is given its forfeit again, and was not lost
+  const lostSaidIn = (f) => !f.ok && /that run is \S+ with score/.test(f.why)
+    && !/not ACCEPTED at this signer node|still inside its window|keeps no record of what its settlement moved/.test(f.why);
+  const lostOf = async (locks) => payout.state === 'none' && (await Promise.all([...new Set(locks.map((l) => l.entryId).filter(Boolean))].map((entryId) => forfeitOf({ roundId, entryId, nodes, fetcher })))).some(lostSaidIn);
+  let named = [];
+  if (backNote) stake = { state: 'collected', msat: BigInt(backNote.amountMsat), ...(backNote.lostBeside ? { lostBeside: true } : {}) };
   else {
     // ASKED WITH OR WITHOUT A SETTLEMENT (kanban #593, playtest 2026-10-23: round 8464c5fd never ran - no settlement - and its
     // seats had already signed the forfeit of the player's unfilled order; the page asked them nothing and said the 100 sat came
@@ -5907,19 +6434,23 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
     // asked back - the page's record of the round ended as if nothing were owed): with no signer node answering where
     // the lock is, the stake is still waiting and the round is looked at again.
     // ONLY THE NAMED LOCKS THE FEDERATION HOLDS (kanban #1238; the seats already answer by this seed's refund key, the guardians check it at the spend)
-    const named = [...locks];
+    named = [...locks];
     const real = await heldByGuardians(client, named, contractIdOf);
+    unread = real.unread;
     // none of the named locks is held while this tab's own lock still is: the seats named a lock that is not this stake's
     const ownHeld = async () => {
       if (!client) return false;
       let k = null; try { k = kept || savedLock(storage, { roundId, playerPubkey: player.pubkey }); } catch { k = null; }
-      return !!(k && k.lock) && (await heldByGuardians(client, [k.lock], contractIdOf)).length > 0;
+      if (!(k && k.lock)) return false;
+      const mineHeld = await heldByGuardians(client, [k.lock], contractIdOf);
+      unread += mineHeld.unread;
+      return mineHeld.length > 0;
     };
     if (!named.length && s.ok && locks.asked > 0 && locks.answered === 0)
       stake = { state: 'waiting', why: `no seat answered where this seed's lock is (${locks.said.join('; ')})` };
     else if (named.length && (real.length || !(await ownHeld()))) {
       const whole = [...new Map(named.map((l) => [`${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`, l])).values()].reduce((t, l) => t + BigInt(l.fields.amountMsat), 0n);   // each outpoint once (kanban #1273)
-      if (!real.length) stake = { state: 'gone', how: 'forfeit', msat: whole };
+      if (!real.length) stake = unread > 0 ? { state: 'waiting', why: 'the federation could not be read' } : { state: 'gone', how: 'forfeit', msat: whole };
       else {
         // ONE OUTPOINT, ITS AMOUNT ONCE, AND ONE GOOD FORFEIT FROM ANY OF ITS VERSIONS (kanban #1273): findLock keeps every seat's version of an outpoint
         const byOutpoint = new Map();
@@ -5935,24 +6466,28 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
         const outs = await Promise.all([...byOutpoint.values()].map(async (v) => {
           let g = { ok: false, why: 'no seat gave a forfeit of this lock' };
           for (const l of v) {
-            g = await forfeitOf({ roundId, entryId: l.entryId, nodes, fetcher, named: isArenaLock(l.fields),
+            g = await returnOf({ ask, lock: l, roundId, nodes, fetcher,
               check: forfeitCheck({ curve, fields: l.fields, storedId: await storedIdAt(client, l), contractIdOf }) });
             if (g.ok) break;
           }
           return { lock: v[0], f: g };
         }));
         const given = outs.filter((o) => o.f.ok), missing = outs.filter((o) => !o.f.ok);
-        const f = missing.length ? missing[0].f : { ok: true };
+        const lost = missing.filter((o) => lostSaidIn(o.f)), others = outs.filter((o) => !lost.includes(o));
+        const lostBeside = others.length > 0 && payout.state === 'none' && (lost.length > 0 || (!unread && await lostOf(named.filter((l) => !byOutpoint.has(lockAt(l))))));   // a lock not read may still be held and come back (kanban #8061): not called lost
+        const beside = lostBeside ? { lostBeside } : {};
+        const f = missing.length ? (missing.find((o) => others.includes(o)) || missing[0]).f : { ok: true };
         if (given.length && missing.length)
-          stake = { state: 'owed', how: 'forfeit', msat: given.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n),
+          stake = { state: 'owed', how: 'forfeit', ...beside, msat: given.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n),
             waiting: missing.map((o) => ({ outpoint: lockAt(o.lock), msat: String(o.lock.fields.amountMsat), why: o.f.why })) };
-        else if (f.ok) stake = { state: 'owed', msat, how: 'forfeit' };
+        else if (f.ok) stake = { state: 'owed', msat, how: 'forfeit', ...beside };
         // NOBODY WON (2026-10-03) - SAID, NEVER FINAL (kanban #1163: "lost" was decided by a regex over the seats' error text and closed the
         // record with the stake still in its lock): a stake the settlement claimed reads gone above; one still held comes back at its expiry
         else {
-          const lostSaid = /that run is \S+ with score/.test(f.why)
-            && !/not ACCEPTED at this signer node|still inside its window|keeps no record of what its settlement moved/.test(f.why);
-          stake = (await expiredBack(client, real)) || { state: 'waiting', msat, why: f.why, ...(lostSaid ? { lostSaid: true } : {}) };
+          const back = await expiredBack(client, real);
+          if (back) stake = lost.length ? back : { ...back, ...beside };   // the staked lock itself past its expiry comes back too: nothing was lost
+          else if (lostBeside) stake = { ...waitingForfeit(others.map((o) => o.lock), others.reduce((t, o) => t + BigInt(o.lock.fields.amountMsat), 0n), f.why), lostSaid: true, lostBeside };
+          else stake = { state: 'waiting', msat, why: f.why, ...(lost.length ? { lostSaid: true } : {}) };
           // AND EVERY LOCK THE TAB MADE, PAST ITS EXPIRY TOO (kanban #2149, #2215; #2451, #2497): the seats' names decide only which locks the
           // refund starts from - they name the stake lock alone, or one seat names the tab's FEE lock as its stake lock and no seat names the stake
           // lock. Each kept lock (the stake lock and the order's fee lock) still stored past its expiry is refunded in the same pass, beside them
@@ -5961,7 +6496,7 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
             // the same contract the guardians hold is the same money, at whatever outpoint it was named
             const cids = new Set();
             for (const l of stake.locks) { const st = await statusOf(l); if (st && st.stored && st.stored.contract_id) cids.add(String(st.stored.contract_id)); }
-            for (const kl of await keptLocksOf({ kept, storage, roundId, player })) {
+            for (const kl of await keptLocksOf({ kept, storage, roundId, player, seek: s.ok ? null : { nodes, fetcher, client, contractIdOf } })) {
               if (stake.locks.some((l) => lockAt(l) === lockAt(kl))) continue;
               const st = await statusOf(kl);
               if (st && st.stored && st.stored.contract_id && cids.has(String(st.stored.contract_id))) continue;
@@ -5996,7 +6531,7 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
         const saved = held.lock.feeLock ? null : savedLock(storage, { roundId, playerPubkey: player.pubkey });
         const feeLock = held.lock.feeLock || (saved && saved.lock && saved.lock.feeLock) || null;
         const handoutBody = (held.stake && held.stake.body) || (saved && saved.stake && saved.stake.body) || null;
-        const back = await refusedReturn({ roundId, playerPubkey: player.pubkey, locks: [held.lock, feeLock], nodes, fetcher, client, handoutBody, curve, contractIdOf });
+        const back = await refusedReturn({ ask, roundId, playerPubkey: player.pubkey, locks: [held.lock, feeLock], nodes, fetcher, client, handoutBody, curve, contractIdOf });
         if (back) stake = back;
         else {
           let owed = 0n; let gone = 0; let waiting = null;
@@ -6023,7 +6558,7 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
   // give one (asked on every look), by refund once it is past its expiry, waiting before that. A lock the tab made that is still stored
   // is never final.
   if (client && (stake.state === 'collected' || stake.state === 'gone')) {
-    const fee = await keptFeeHeld({ round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf });
+    const fee = await keptFeeHeld({ ask, round, roundId, player, kept, storage, client, nodes, fetcher, curve, contractIdOf, settled: s.ok });
     if (fee) stake = fee;
   }
   // AN ORPHANED LOCK IS COLLECTED TOO (kanban #2460, state audit 2026-11-12 SM1 page-4): the round's own lock answered (gone, collected,
@@ -6039,7 +6574,7 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
       for (const l of k && k.lock ? [k.lock, k.lock.feeLock].filter(Boolean) : []) own.add(`${toHex(l.outpoint.txid)}:${l.outpoint.outIdx}`);
     } catch { /* no kept record */ }
     const orphan = await orphansHeld(client, orphanLocksOf(storage, { roundId, playerPubkey: player.pubkey, seed }), own);
-    if (orphan) stake = orphan;
+    if (orphan) stake = stake.state === 'gone' && stake.how === 'forfeit' && await lostOf(named) ? { ...orphan, lostBeside: true } : orphan;
   }
   const owed = (how) => (stake.state === 'owed' && stake.how === how ? stake.msat : 0n);
   const payoutMsat = payout.state === 'owed' ? payout.msat : 0n;
@@ -6053,15 +6588,16 @@ export async function lookOwed({ round, roundId, seed, curve, nodes, fetcher = f
   let tabBalanceMsat = null;
   if (client && typeof client.balanceMsat === 'function') { try { tabBalanceMsat = BigInt(await client.balanceMsat()); } catch { tabBalanceMsat = null; } }
   // FINAL: the federation holds nothing more of this seed's in this round. The tab's own balance is apart.
-  const final = ['none', 'gone', 'collected'].includes(payout.state) && ['lost', 'gone', 'none', 'collected'].includes(stake.state);
-  return { payout, stake, payoutMsat, stakeMsat: owed('forfeit'), refundMsat: owed('refund'), stakeLost: stake.state === 'lost' || !!stake.lostSaid,
+  const final = unread + payoutUnread === 0 && ['none', 'gone', 'collected'].includes(payout.state) && ['lost', 'gone', 'none', 'collected'].includes(stake.state);
+  return { payout, stake, payoutMsat, stakeMsat: owed('forfeit'), refundMsat: owed('refund'), stakeLost: stake.state === 'lost' || !!stake.lostSaid || !!stake.lostBeside,
     owedMsat: payoutMsat + owed('forfeit') + owed('refund'), inTabMsat, tabBalanceMsat, final, settled: s.ok,
-    settledWhy: s.ok ? null : s.why, lockAnswers };
+    settledWhy: s.ok ? null : s.why, lockAnswers, unread: unread + payoutUnread, ...(joining ? { joining } : {}) };   // `joining`: the collect of this look signs for no refused lock either (kanban #7819)
 }
 
 /** WHAT THE PLAYER IS OWED, AS THEY SEE IT: yours in the federation until you withdraw, when it comes back, or nothing. */
 export function owedToLine(o) {
   if (!o || !o.payout || !o.stake) return '';
+  if (o.stake.lostBeside) return lostWords(o.stake.msat, { back: o.stake.state === 'collected', block: o.stake.expiration });
   const parts = [];
   if (o.payoutMsat > 0n) parts.push(`${o.payoutMsat} msat payout`);
   if (o.stakeMsat > 0n) parts.push(`your ${o.stakeMsat} msat stake`);
@@ -6089,12 +6625,12 @@ export function owedToLine(o) {
  * withdraw pays from, in the same action. Nothing is collected while the player is not there.
  */
 export async function collectOwed({ look, client, ...ask } = {}) {
-  const got = { payout: null, stake: null, refund: null };
+  const got = { payout: null, stake: null, refund: null }, joining = !!look.joining;
   if (look.payoutMsat > 0n) got.payout = await redeemPayout({ ...ask, client });
   // the kept fee lock alone, its stake already back (kanban #1642): never the stake's collect again, whose note answers at once
-  if (look.stakeMsat > 0n && look.stake && look.stake.fee) got.stake = await redeemFee({ ...ask, client, entryId: look.stake.entryId || null });
-  else if (look.stakeMsat > 0n) got.stake = await returnStake({ ...ask, client, refused: !!(look.stake && look.stake.refused),
-    forfeited: !!(look.stake && look.stake.state === 'owed' && look.stake.how === 'forfeit') });
+  if (look.stakeMsat > 0n && look.stake && look.stake.fee) got.stake = await redeemFee({ ...ask, client, joining, entryId: look.stake.entryId || null });
+  else if (look.stakeMsat > 0n) got.stake = await returnStake({ ...ask, client, joining, refused: !!(look.stake && look.stake.refused),
+    forfeited: !!(look.stake && look.stake.state === 'owed' && look.stake.how === 'forfeit'), lostBeside: !!(look.stake && look.stake.lostBeside) });
   if (look.refundMsat > 0n) got.refund = await refundKept({ ...ask, client, locks: (look.stake && look.stake.locks) || null });
   // THE FEE LOCK READ AGAIN AFTER THE COLLECT (kanban #2149, #2215): the page marks the record done from the look taken BEFORE this collect,
   // and a fee forfeit missed on its one ask beside the stake's (or a fee lock the stake's refund did not take) stayed in the federation while
@@ -6104,7 +6640,10 @@ export async function collectOwed({ look, client, ...ask } = {}) {
       if (ask.round && roundLocks(ask.round) && client && typeof client.lockStatus === 'function') {
         const player = playerFor({ ...ask.round, id: ask.roundId }, { seed: ask.seed, curve: ask.curve, order: ask.order || 0 });
         // EVERY KEPT LOCK, NOT ONLY THE FEE LOCK (kanban #2451, #2497): a refund that took the lock a seat named and left the tab's own stake lock
-        for (const kl of await keptLocksOf({ kept: ask.kept || null, storage: ask.storage || null, roundId: ask.roundId, player })) {
+        const locks = await keptLocksOf({ kept: ask.kept || null, storage: ask.storage || null, roundId: ask.roundId, player,
+          seek: look.settled ? null : { nodes: ask.nodes, fetcher: ask.fetcher, client, contractIdOf: contractIdVia(ask.LockClient || client.constructor) } });
+        if (locks.feeUnknown) got.feeHeld = true;
+        for (const kl of locks) {
           let st = null; try { st = JSON.parse(await lockStatusOf(client, kl.fields, toHex(kl.outpoint.txid), Number(kl.outpoint.outIdx))); } catch { st = null; }
           if (!st || st.stored) { if (kl.fee) got.feeHeld = true; else got.keptHeld = true; }
         }
@@ -6128,11 +6667,12 @@ export async function collectOwed({ look, client, ...ask } = {}) {
  * client's, right before its transaction and once it is accepted) are what it brought - the lock's amount less the federation's fee; a
  * read another spend or issue cut (no growth, or more than the lock, or under 90 % of it) is counted at the lock's amount.
  */
+export const nearAmount = (msat, amount) => msat * 10n >= amount * 9n;   // what counts as all of `amount`: less the federation's fee, not under 90 % of it (kanban #6556)
 export function broughtOf(amountMsat, before, after) {
   const amount = BigInt(amountMsat || 0);
   if (before === undefined || before === null || after === undefined || after === null) return amount;
   const grew = BigInt(after) - BigInt(before);
-  return grew > 0n && grew <= amount && grew * 10n >= amount * 9n ? grew : amount;
+  return grew > 0n && grew <= amount && nearAmount(grew, amount) ? grew : amount;
 }
 /** What a collect brought (kanban #2350): the parts the federation accepted in this call, each by broughtOf; a part read off its kept note came before. */
 export function collectBrought(got) {
