@@ -300,6 +300,19 @@ jobs:
           { echo "### The waiting words and the light on the bars (blocks nothing yet)"; echo '```'; cat "$RUNNER_TEMP/bars.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
           if [ "$code" != 0 ]; then echo "::warning title=waiting words and bar light::exit $code (1 red, 124 stopped: no result), see the job's summary. It blocks nothing"; fi
           exit "$code"
+      - name: the header over the framed game
+        if: steps.reach.outputs.it == 'true'
+        continue-on-error: true
+        working-directory: packages/arena-client
+        env:
+          PLAYWRIGHT_CORE: ${{ github.workspace }}/packages/arena-node/node_modules/playwright-core/index.mjs
+        run: |
+          code=0
+          timeout 120 node --test --test-reporter=spec test/play-frame-header.test.js > "$RUNNER_TEMP/frame-header.log" 2>&1 || code=$?   # no pipe: this shell has no pipefail and would lose a red
+          cat "$RUNNER_TEMP/frame-header.log"
+          { echo "### The header over the framed game (blocks nothing yet)"; echo '```'; cat "$RUNNER_TEMP/frame-header.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$code" != 0 ]; then echo "::warning title=header over the framed game::exit $code (1 red, 124 stopped: no result), see the job's summary. It blocks nothing"; fi
+          exit "$code"
 
   # A PR'S REDS NEXT TO THE MERGE BASE'S (kanban #5404): the base line keeps red tests of its own, so this lists every failure of the PR's
   # run as CI printed it, and each failing test's file run alone here and, when it failed here, in a tree of the merge base; the merge

@@ -11,6 +11,7 @@ import { generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
 import { npubEncode } from 'nostr-tools/nip19';
 import * as nip44 from 'nostr-tools/nip44';
+import { phraseFromSeed } from '../../arena-client/src/bip39.js';
 import { crxUrl, manifestFromCrx } from './compat-package.mjs';
 
 const SITE = 'https://testnet.bitcoinarena.io/';
@@ -20,6 +21,25 @@ const bounded = async (promise) => {
   try { return await Promise.race([promise, new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('extension did not answer in 30 s')), 30000); })]); }
   finally { clearTimeout(timer); }
 };
+
+// Where the login page says why it stopped (a node check, a failed login); a wait ends with those words. The predicates below are
+// functions, not strings: the page's script policy refuses a string that is evaluated in it.
+const PAGE_ERROR = '#signin-state.errcard, #signin-state.bad';
+
+// kanban #7854: from a first visit to the "Login with Nostr" button, answering only what the page asks: trust this page, then a home
+// base (the node the page itself marks as suggested).
+async function toSignIn(page) {
+  for (;;) {
+    const next = await (await page.waitForFunction((error) => {
+      for (const s of ['#nostr-go', '#trust-yes', 'li.suggested button.pick']) if (document.querySelector(s)?.checkVisibility()) return s;
+      const why = document.querySelector(error)?.textContent?.trim();
+      if (why) throw new Error(why);
+      return false;
+    }, PAGE_ERROR)).jsonValue();
+    await page.locator(next).first().click();
+    if (next === '#nostr-go') return;
+  }
+}
 
 async function connects(relay) {
   const pool = new SimplePool();
@@ -108,8 +128,13 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     });
     context.setDefaultTimeout(90000);
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
+    // The site may answer with a redirect to the login page on another host: the permission is given for the address it ends on.
+    stage = 'open login';
+    const first = await context.newPage();
+    await first.goto(site, { waitUntil: 'domcontentloaded' });
+    const address = first.url(), host = new URL(address).host;
+    await first.close();
     stage = 'configure test account';
-    const host = new URL(site).host;
     if (product.adapter === 'alby') {
       await configureAlby(context, worker, Buffer.from(key).toString('hex'), pubkey, host);
     } else await bounded(worker.evaluate(async ({ secret, host, adapter, pubkey }) => {
@@ -124,27 +149,29 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     }, { secret: Buffer.from(key).toString('hex'), host, adapter: product.adapter, pubkey }));
     stage = 'open login';
     const page = await context.newPage();
-    await page.goto(site, { waitUntil: 'domcontentloaded' });
-    await page.getByRole('button', { name: /^Login with Nostr/ }).click();
-    await page.getByRole('button', { name: /^Browser extension/ }).click();
-    // The page calls the extension only once our own module is there. (A finished login has reloaded and left its seed.)
-    await page.waitForFunction(() => {
-      if (window.ARENA_NOSTR || sessionStorage.getItem('arena.player.seed')) return true;
-      const why = document.querySelector('#ws-nostr-pane .ws-why')?.textContent?.trim();
-      if (why) throw new Error(why);
-      return false;
+    await page.goto(address, { waitUntil: 'domcontentloaded' });
+    await toSignIn(page);
+    // The page calls the extension when its "Browser extension" button starts the login; its words then ask the player to confirm.
+    await page.evaluate(() => {
+      const act = document.getElementById('nostr-act-text');
+      new MutationObserver(() => { if (act.textContent) window.arenaCompatAsked = true; })
+        .observe(act, { childList: true, characterData: true, subtree: true });
     });
-    asked();
+    await page.locator('#nostr-ext').click();
     stage = 'read wallet seed';
-    await page.waitForFunction((pk) => {
-      const why = document.querySelector('#ws-nostr-pane .ws-why')?.textContent?.trim();
-      if (why) throw new Error(why);
-      try { return JSON.parse(localStorage.getItem('arena.nostr') || '{}').npub === pk && /^[0-9a-f]{64}$/.test(sessionStorage.getItem('arena.player.seed') || ''); } catch { return false; }
-    }, npubEncode(pubkey));
-    stage = 'wallet reload';
-    // Login restores the seed and reloads. Wait for that new document and its injected provider.
-    await page.waitForFunction(() => window.ARENA_WALLET_SCREEN?.shown === false && !!window.nostr?.nip44?.decrypt);
-    checks.login = 'ok';
+    // A new account gets a new wallet, so the page shows its words.
+    let words;
+    try {
+      words = await (await page.waitForFunction((error) => {
+        const shown = [...document.querySelectorAll('#words li span:last-child')].map((e) => e.textContent);
+        if (shown.length) { window.arenaCompatAsked = true; return shown.join(' '); }
+        const why = document.querySelector(error)?.textContent?.trim();
+        if (why) throw new Error(why);
+        return false;
+      }, PAGE_ERROR)).jsonValue();
+    } finally {
+      if (await page.evaluate(() => !!window.arenaCompatAsked).catch(() => false)) asked();
+    }
     stage = 'read seed from relay';
     // Read the signed event back from our relay rather than just trusting local storage.
     const pool = new SimplePool();
@@ -154,8 +181,7 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     if (!event || event.pubkey !== pubkey || !verifyEvent(event)) throw new Error('our relay did not return the signed seed event');
     const plain = nip44.decrypt(event.content, nip44.getConversationKey(key, pubkey));
     const seed = JSON.parse(plain).seed;
-    const local = await page.evaluate(() => sessionStorage.getItem('arena.player.seed'));
-    if (seed !== local) throw new Error('the published seed differs from the wallet that opened');
+    if (phraseFromSeed(new Uint8Array(Buffer.from(String(seed), 'hex'))).phrase !== words) throw new Error('the published seed differs from the wallet that opened');
     checks.seed = 'ok';
     stage = 'decrypt seed';
     const decrypted = await bounded(page.evaluate(async ({ pk, content }) => window.nostr.nip44.decrypt(pk, content), { pk: pubkey, content: event.content }));
@@ -165,12 +191,23 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     const signed = await bounded(page.evaluate(async () => window.nostr.signEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags: [['u', location.origin + '/'], ['method', 'GET']], content: '' })));
     if (signed.pubkey !== pubkey || !verifyEvent(signed)) throw new Error('the extension returned an invalid auth signature');
     checks.sign = 'ok';
+    stage = 'finish sign in';
+    await page.locator('#words-later').click();
+    await page.waitForFunction(([from, error]) => {
+      if (location.host !== from) return true;
+      if (/Signed in/.test((document.getElementById('signin-state')?.textContent || '') + (document.getElementById('steps-modal')?.textContent || ''))) return true;
+      const why = document.querySelector(error)?.textContent?.trim();
+      if (why) throw new Error(why);
+      return false;
+    }, [host, PAGE_ERROR]);
+    checks.login = 'ok';
     return { checks, version };
   } catch (error) {
     // Avoid browser dumps, which may include page state; diagnostics stay generic and bounded.
     const why = String(error?.message ?? error).split('\n')[0].replaceAll(Buffer.from(key).toString('hex'), '[redacted]').slice(0, 160);
     // A step that needs our relay, while that relay takes no connection, says nothing about the extension.
-    const ours = ['read wallet seed', 'read seed from relay'].includes(stage) && !await connects(relay) ? ['browser'] : [];
+    // After the extension has done its part, the rest of the sign-in is our node's: it says nothing about the extension either.
+    const ours = stage === 'finish sign in' || (['read wallet seed', 'read seed from relay'].includes(stage) && !await connects(relay)) ? ['browser'] : [];
     return { version, checks: { ...checks, browser: `${stage}: ${why}` }, ours };
   } finally {
     // A clean-up that fails must not replace what was measured.

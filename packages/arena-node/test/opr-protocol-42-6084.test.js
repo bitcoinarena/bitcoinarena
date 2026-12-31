@@ -67,7 +67,7 @@ test('#6084 the client library: it reads a day round and its entry at 42, and ha
   assert.ok(lib.GENESIS instanceof Uint8Array);
 });
 const lib = scriptsOf('orange-pill-run').find((s) => s.key === 'client'), stale = ['74049eb0', '182b1d4e', 'da745bfc', '89b93f40', '03464721', '2bc16982'].some((s) => lib.hash.startsWith(s));
-test('#6084 the build takes the library Next Block v16 is proven with', { todo: stale && `not taken yet: ${lib.hash.slice(0, 8)}` }, () => {
+test('#6084 the build takes the library Next Block v16 is proven with', () => {
   assert.equal(stale, false, `the library is the older ${lib.hash.slice(0, 8)}`); const src = lib.bytes.toString('utf8');
   for (const [what, card] of [['updateOfNativeBond', '#5538'], ['HEADER_READ_CAP_MS', '#5373'], ['get.delta = true', '#5378'], ['agreedChainOnce', '#6023'], // (#6074's marker is in the player's own publishing client; a game's small build (#6928) leaves that out, as the game never calls it)
     ...(/\nclass Client\b/.test(src) ? [['its address answered', '#6074']] : [])]) assert.ok(src.includes(what), `${card}: the library has no ${what}`);
