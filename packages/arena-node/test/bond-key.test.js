@@ -295,7 +295,7 @@ test('the internal key is the MuSig2 aggregate of the node and arbitration keys'
   const terms = keyAggCoefficients([NODE, set.key]);
   assert.equal(terms[1].coefficient[31], 1);
   assert.equal(terms[1].coefficient.slice(0, 31).every((b) => b === 0), true);
-  assert.notEqual(terms[0].coefficient[31], 1);
+  assert.notDeepEqual(terms[0].coefficient, terms[1].coefficient, 'the first key has a coefficient of its own');   // the whole of it: its last byte alone is 1 in one run of 256
 });
 
 /**
