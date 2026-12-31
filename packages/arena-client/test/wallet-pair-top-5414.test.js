@@ -92,6 +92,16 @@ async function open({ top: topOrigin = LOGIN, signedIn = SEED, flat = false, alo
 }
 const answer = (nonce, seed = SEED) => pairedMessage({ seedHex: seed, nwc: null, nodes: NODES, federation: FED }, nonce);
 
+// kanban #8415: the popup's list may be older than the sealed wallet's, which names the node typed by its address (the node this frame stands in)
+test('#8415 a popup pairing with an older list and a sealed wallet that has the typed node: the frame has it as its hoster', async () => {
+  const key = 'b7'.repeat(32), typed = { node: 'cc'.repeat(32), endpoint: NODE, keep: true }, older = [{ node: NODES[0].node, endpoint: 'https://seat2.example' }];
+  const t = await open({ signedIn: null });
+  await t.deliver(NODE, t.parent, { proto: WALLET_FRAME_PROTO, t: WALLET_MSG.sealed, sealed: await sealWallet(key, { seed: SEED, nwc: null, nodes: [typed], federation: FED }), login: LOGIN });
+  await t.deliver(LOGIN, {}, { ...pairedMessage({ seedHex: SEED, nwc: null, nodes: older, federation: FED }), walletKey: key });   // the pairing popup
+  assert.ok(await until(() => t.paired().length === 1), 'the frame paired');
+  assert.equal(t.paired()[0].hoster, typed.node);
+});
+
 test('#5414 framed in a node framed in the login page: paired from the top, without a tap', async () => {
   const t = await open();
   assert.ok(await until(() => t.paired().length === 1), 'the frame paired');
