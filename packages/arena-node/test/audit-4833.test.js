@@ -72,6 +72,9 @@ test('price_signed result5 rows of a round no longer held are never deleted (unb
   t = endMs + 3 * 86400000;
   for (const r of rounds) r.gone = true;
   const let_go = seats[0].tidy();
+  // a pass of the hourly sweep goes through the table in pieces, one a tidy (kanban #8378)
+  for (let calls = 1; seats[0].endsSweeping && calls < 10; calls++) seats[0].tidy();
+  assert.equal(seats[0].endsSweeping, false, 'the pass is over');
   assert.equal(let_go.length, N, 'tidy saw every round as finished (none held)');
   for (const r of rounds) assert.equal((await seats[0].result(r.rh)).ok, false, 'no read of a pruned round is answered');
   // SAFE: the ends of rounds the seat no longer holds are gone too

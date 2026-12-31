@@ -59,3 +59,19 @@ test('#4008 Orange Pill Run is an app of the release, listed and hosted like the
   }
   assert.ok(appsIn(ROOT).some((a) => a.id === 'orange-pill-run'));
 });
+
+test('#8393 a fresh install hosts the live versions from its first start: Next Block 18, Rock Paper Scissors 21, Up or Down 35, Orange Pill Run 4', { skip }, async () => {
+  const apps = appsIn(ROOT);
+  const regs = apps.flatMap((a) => a.registrations).map((r) => r.slice(ROOT.length));
+  const games = await hostedGameIdsOf(ROOT, apps.map((a) => a.id), apps);
+  // the registration each live version loads from, and the first 12 digits of the game id it advertises
+  for (const [file, id] of [
+    ['packages/nextblock/plugin/nextblock-v18.js', '1a3e91e30748'],
+    ['packages/rock-paper-scissors/plugin/rock-paper-scissors-v21.js', '5b3ce864cf82'],
+    ['packages/btc-updown/plugin/btc-updown-v35.js', '777634d67748'],
+    ['packages/orange-pill-run/plugin/orange-pill-run-v4.js', 'c25a0fe4f95d'],
+  ]) {
+    assert.ok(regs.includes(file), `the release registers ${file}`);
+    assert.ok(games.some((g) => g.startsWith(id)), `the advertisement names ${id} (${file})`);
+  }
+});
