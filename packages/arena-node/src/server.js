@@ -1177,7 +1177,7 @@ const ruleSwitches = [
   'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
   'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',
   'ARENA_PAGE_CHECK_EACH_OPERATOR', 'ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_RELEASE_VERSION', 'ARENA_DEVNET_FOREIGN_FILE',
-  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REQUIRE_DEAL_PROOF', 'ARENA_REACH_ALLOW_PRIVATE',
+  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE',
   'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
@@ -1190,8 +1190,8 @@ const ruleSwitches = [
 // kanban #5413: ARENA_DUP_DROP (#742) drops real duplicate day postings on every live testnet4 seat, so it is a testnet switch,
 // not a devnet-only one (in the devnet list a testnet4 seat refused to start)
 // kanban #6976: ARENA_RESERVE_MOVES=1 opens the reserve's moves, which are held without it
-// kanban #7945: ARENA_REQUIRE_CENSUS_DEAL_PROOF=<epoch> reaches only seats whose operator sets it. On testnet4 every holder of the census key is ours; elsewhere the rule comes with a protocol version (23134)
-const testnetSwitches = ['ARENA_FUNDING_SCHEDULE', 'ARENA_DUP_DROP', 'ARENA_RESERVE_MOVES', 'ARENA_REQUIRE_CENSUS_DEAL_PROOF'];
+// kanban #7945: ARENA_REQUIRE_CENSUS_DEAL_PROOF=<epoch> reaches only seats whose operator sets it. On testnet4 every holder of the census key is ours; elsewhere the rule comes with a protocol version (23134); kanban #6273: the deal proof rule is switched on by the operators on testnet4 as well
+const testnetSwitches = ['ARENA_FUNDING_SCHEDULE', 'ARENA_DUP_DROP', 'ARENA_RESERVE_MOVES', 'ARENA_REQUIRE_CENSUS_DEAL_PROOF', 'ARENA_REQUIRE_DEAL_PROOF'];
 export function checkRuleSwitches(env, chain) {
   const network = chain ? String(chain).replace(/^bitcoin-/, '') : env.ARENA_DONATION_NETWORK;
   if (network === 'regtest' || network === 'devnet') return;
