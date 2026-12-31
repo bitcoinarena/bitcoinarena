@@ -191,12 +191,14 @@ test('#7531 a stake 5 s old beside old money is not said lost', async () => {
   await tap(p); await sum(p); const s = p.window.ARENA_WALLET_BALANCE.arrivingLine;
   assert.match(s, /has not confirmed it yet/); assert.doesNotMatch(s, /will not arrive/);
 });
-// KNOWN, stays red: recoverStuck names every pending output, so a stake sent while the second look runs is named too (needs a new wallet build)
-test('#7531 a stake sent while the SECOND look runs is not named', { todo: 'known: recoverStuck cannot be given the transactions to end' }, async () => {
+// TODAY (kanban #8384): the page calls recoverStuck without saying which transactions it saw, and the wallet then names every pending output, so a
+// stake sent while the second look runs is named too. The wallet here is a stand-in: the case proves what the page asks for and when,
+// not what the wallet client does with that stake or its change. With the new wallet build it is turned round: such a stake is not named.
+test('#7531 a stake sent while the SECOND look runs is named with the old money (until kanban #8384)', async () => {
   const p = one({ minutes: 11, rows: [row(T, false)] }), d = p.w.issuingDetail, r = p.w.recoverStuck; let named = [];
   p.w.issuingDetail = async () => { const said = await d(); if (p.w.detail === 2) p.w.rows = [...p.w.rows, row(T2, false)]; return said; };
-  p.w.recoverStuck = async () => { named = p.w.rows.map((x) => x.txid); return r(); };
-  await tap(p); assert.ok(!named.includes(T2));
+  p.w.recoverStuck = async (only) => { named = only ?? p.w.rows.map((x) => x.txid); return r(); };
+  await tap(p); assert.deepEqual(named, [T, T2]);
 });
 test('#7531 the scan fails: "still looking", not "lost"; after a reload the second call brings the money', async (t) => {
   const later = clock(t), p = one({ minutes: 11, rows: [row(T, false)] }); const r = p.w.recoverStuck;

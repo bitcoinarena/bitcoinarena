@@ -35,7 +35,7 @@ console.log(JSON.stringify({ before, after: await ask() }));
 test('#6041 the first GET and POST to a seat after a 10 s hold are answered', async () => {
   const seat = await serve(openStore(':memory:'), { port: 0 });
   try {
-    seat.http.keepAliveTimeout = 5000;   // Node's default, which a seat keeps; a test harness must not lengthen it here
+    seat.http.keepAliveTimeout = 5000; seat.http.keepAliveTimeoutBuffer = 1000;   // Node's defaults, which a seat keeps; a test harness must not lengthen them here
     let connections = 0;
     seat.http.on('connection', () => { connections++; });
     const caller = spawn(process.execPath, ['--input-type=module', '-e', CALLER, `http://127.0.0.1:${seat.port}`], { stdio: ['ignore', 'pipe', 'inherit'] });
