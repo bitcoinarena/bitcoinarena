@@ -7,14 +7,15 @@
 // GitHub API, no token, no git, no tar), each file checked against its SHA-256 before anything is placed, and put where the release
 // would have carried it (<release>/<copy>), so ARENA_APPS and arena-sdk's link resolve as before.
 //
-//   cache   <home>/apps/<app>@<commit>: the checked files, kept - an update to a release with the same pin downloads nothing
+//   cache   <home>/apps/<app>@<commit>: the checked files, kept - an update to a release with the same pin downloads nothing; a content
+//           that several paths share is downloaded once and copied to the others (kanban #8393)
 //   marker  <release>/<copy>/.arena-app.json { repo, commit, files }: an app placed by this; a pin that moved is fetched again.
 //           A folder without it (a checkout, an older release that bundled its apps) is the release's own and left alone.
 //
 // Run by the installer before its wizard, by an update before the node is moved, and by the seat's start (run.js) - so a node updated by
 // an older updater, which knows nothing of this, gets its apps at the first start of the new release.
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, cpSync, chmodSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync, rmSync, renameSync, cpSync, copyFileSync, chmodSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -50,14 +51,28 @@ async function pool(items, n, fn) {
   await Promise.all(Array.from({ length: Math.min(n, items.length) }, run));
 }
 
-/** One app into the cache: every file present there with its SHA-256, the missing or wrong ones downloaded. Throws on a mismatch. */
+/**
+ * One app into the cache: every file present there with its SHA-256. A missing or wrong one is copied from a path of the same content
+ * that is there and checked, else downloaded, each content once. Answers the number of downloads. Throws on a mismatch.
+ */
 async function fill(app, cache, { fetcher, concurrency, timeoutMs, log }) {
   const paths = Object.keys(app.files).sort();
   for (const p of paths) if (!safePath(p) || !/^[0-9a-f]{64}$/.test(app.files[p])) throw new Error(`${app.name}: the manifest names ${JSON.stringify(p)}, not a file of the app`);
-  const missing = paths.filter((p) => { try { return sha256(readFileSync(join(cache, p))) !== app.files[p]; } catch { return true; } });
+  const have = new Map(), lack = new Map();   // SHA-256 -> a path the cache has it at, checked | the paths that lack it
+  for (const p of paths) {
+    let ok = false;
+    try { ok = sha256(readFileSync(join(cache, p))) === app.files[p]; } catch { /* not there */ }
+    if (ok) have.set(app.files[p], p); else lack.set(app.files[p], [...(lack.get(app.files[p]) || []), p]);
+  }
+  const copy = (from, to) => { mkdirSync(dirname(join(cache, to)), { recursive: true }); copyFileSync(join(cache, from), join(cache, to)); };
+  const missing = [];
+  for (const [hash, at] of lack) {
+    if (have.has(hash)) for (const p of at) copy(have.get(hash), p);
+    else missing.push(at);
+  }
   if (!missing.length) return 0;
   log(`${app.name}: downloading ${missing.length} of ${paths.length} files at ${app.commit.slice(0, 12)}`);
-  await pool(missing, concurrency, async (p) => {
+  await pool(missing, concurrency, async ([p, ...twins]) => {
     let last;
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
@@ -69,6 +84,7 @@ async function fill(app, cache, { fetcher, concurrency, timeoutMs, log }) {
         if (got !== app.files[p]) throw Object.assign(new Error(`${p} has SHA-256 ${got.slice(0, 16)}..., not the pinned ${app.files[p].slice(0, 16)}...: refused`), { final: true });
         mkdirSync(dirname(join(cache, p)), { recursive: true });
         writeFileSync(join(cache, p), b);
+        for (const q of twins) copy(p, q);
         return;
       } catch (e) { last = e; if (e.final) break; }
     }
