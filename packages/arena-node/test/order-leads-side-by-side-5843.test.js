@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import { lockRound, lockAndPlay } from './lock-round-fixture.js';
 import { b32, LOSER } from './window-fixture.js';
-import { skipTo, skipBy, testNow } from './test-clock.js';
+import { skipTo, skipBy, testNow, holdClock, releaseClock } from './test-clock.js';
 import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
 import { testAttestedGame } from './plugins/sign.js';
 import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
@@ -131,20 +131,26 @@ test('two batches of one round in flight at once: no order is traded in both', {
   // two turns in a row, both led by well seats
   let k = Math.floor(testNow() / B);
   while (leaderOf(k) === w.nodes[6] || leaderOf(k + 1) === w.nodes[6]) k++;
-  await sleep(Math.max(0, (k + 1) * B + 100 - testNow()));
+  holdClock();   // the first lead begins 100 ms after its cutoff, however long the second pair takes to make (kanban #8397)
+  skipTo((k + 1) * B + 100);
   const second = await pair(w);
+  releaseClock();
   console.log(`first turn ${k}, its cutoff ${testNow() - (k + 1) * B} ms ago`);
   const own = (d) => { delete d.orderBook.leads; return d; };
   let firstOver = false;
   const t0 = testNow();
   const one = own(leaderOf(k)).orderBook.lead(w.rid, k).then((r) => { firstOver = r; return r; });
-  await sleep(Math.max(50, (k + 2) * B + 100 - testNow()));
+  await sleep(50);
+  skipTo((k + 2) * B + 100);
   assert.equal(firstOver, false, `the first lead is still in flight when the second begins: ${t0 - (k + 1) * B} ms after its cutoff, ${testNow() - t0} ms ago, ${JSON.stringify(firstOver)}`);
   const two = own(leaderOf(k + 1)).orderBook.lead(w.rid, k + 1);
   const got = await Promise.all([one, two]);
   assert.ok(got[0].ok && !got[0].empty, `the first batch holds orders: ${got[0].why || got[0].orderIds}`);
+  assert.ok(first.every((id) => got[0].orderIds.includes(id)), 'the first pair is in the first batch');
+  // a batch whose signatures came too late is decided by the leaders after it: the seats lead again until every order is in a certified one (kanban #8397)
+  for (const d of w.nodes.slice(0, 6)) own(d);
+  await until('all four orders in certified batches', () => [...first, ...second].every((id) => tradedIn(w).has(id)));
   const traded = tradedIn(w);
-  assert.ok(first.every((id) => traded.has(id)), 'the first pair is in a certified batch');
   for (const [id, ks] of traded) assert.equal(ks.size, 1, `order ${id.slice(0, 16)} is in batches ${[...ks]}`);
   assert.ok([...first, ...second].length === 4 && second.every((id) => !(got[0].orderIds || []).includes(id)), 'the second pair is not in the first batch');
 });

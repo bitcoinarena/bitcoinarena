@@ -389,6 +389,10 @@ test('one silent node costs one pass one wait, not two for every run; it is aske
       seat.round.db.prepare('DELETE FROM postings WHERE round_id = ?').run(rid);
       seat.round.db.prepare('DELETE FROM results WHERE round_id = ? AND node_pubkey <> ?').run(rid, seat.round.pubkey);
     };
+    // the daemon's own loop may have one more pass to go: it would ask for the results that are counted here (kanban #8397). To it, all is posted
+    const [publish, gather] = ['publish', 'gather'].map((k) => seat.verifier[k].bind(seat.verifier));
+    seat.verifier.publish = async (r, entryId) => ({ ok: true, entryId });
+    seat.verifier.gather = async (r, entryId) => ({ ok: false, entryId });
     const onePost = async (peers, onPass = () => {}) => {
       seat.verifier.peers = peers;
       const w = { passes: 0, published: 0, gathered: 0 };
@@ -398,8 +402,8 @@ test('one silent node costs one pass one wait, not two for every run; it is aske
         hasResult: (...a) => seat.round.hasResult(...a), noQuorum: (e) => seat.round.noQuorum(e), entryVoid: (e) => seat.round.entryVoid(e),
       };
       const verifier = {
-        publish: (...a) => { w.published++; return seat.verifier.publish(...a); },
-        gather: (...a) => { w.gathered++; return seat.verifier.gather(...a); },
+        publish: (...a) => { w.published++; return publish(...a); },
+        gather: (...a) => { w.gathered++; return gather(...a); },
       };
       await postAsAgreed({ round, verifier, stopped: () => w.passes > 3, everyMs: 50 })(rid);
       return w;
