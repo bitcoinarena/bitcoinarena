@@ -33,7 +33,7 @@ function guard(net) {
     const b = net.get(u.pathname.replace('/site/', '') || 'index.html');
     return b ? new Response(b, { status: 200, headers: { 'content-type': 'text/html', 'content-security-policy': "default-src 'none'", 'x-arena-served-file': signedHeader(`/site/${u.pathname.replace('/site/', '') || 'index.html'}`, b) } }) : new Response('no', { status: 404 });
   };
-  const ctx = vm.createContext({ self, caches, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, DataView, BigInt, Uint8Array, Array, Number, String, Math, Date, JSON, module: { exports: null }, decodeURIComponent });
+  const ctx = vm.createContext({ self, caches, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, TextDecoder, atob, DataView, BigInt, setTimeout, clearTimeout, AbortController, Uint8Array, Array, Number, String, Math, Date, JSON, module: { exports: null }, decodeURIComponent });
   vm.runInContext(SRC.toString(), ctx);
   return { sw: ctx.module.exports, told, fetchFn, caches };
 }
@@ -108,4 +108,100 @@ test('#5208 guard: a node that answers with a wrong file gets the tampering page
   assert.equal(unlisted.status, 409); assert.match(await unlisted.text(), /not in its signed Bitcoin Arena release/);
   const t = told.filter((m) => m.t === 'arena-sw-stop');
   assert.ok(t.length >= 5 && t.every((m) => !m.down), 'no wrong file is told as a node that is down');
+});
+
+// kanban #7540: a node that falls silent - no headers, or half a file and then nothing - was waited for without end and the lobby stayed blank.
+// Silence means no new byte for `silentMs` (20 s in the built guard); it is asked once more, then the "does not answer" page says so.
+const BIG = enc.encode('x=1;'.repeat(400));
+/** A signed answer for arena-client.js whose body `feed(controller)` sends. */
+const streamed = (feed) => new Response(new ReadableStream({ start: feed }), { status: 200, headers: { 'content-type': 'text/javascript', 'x-arena-served-file': signedHeader('/site/arena-client.js', BIG) } });
+const halfThenNothing = async () => streamed((c) => c.enqueue(BIG.slice(0, BIG.length / 2)));
+const noHeaders = () => new Promise(() => {});
+/** Its own short limit: today the guard waits without end. */
+const within = (p, ms = 4000) => { let t; return Promise.race([p, new Promise((_, no) => { t = setTimeout(() => no(new Error('the guard still waits for the silent node')), ms); })]).finally(() => clearTimeout(t)); };
+async function silentNode(answers, silentMs) {
+  const files = { 'arena-client.js': BIG, 'verify-sw.js': SRC };
+  const g = guard(new Map(Object.entries(files)));
+  await g.sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE });
+  const asked = [];
+  const fetcher = (r) => { asked.push(r); return answers[Math.min(asked.length, answers.length) - 1](); };
+  const res = await within(g.sw.answer(req('arena-client.js'), { fetcher, silentMs }));
+  const kept = await (await g.caches.open('arena-files')).match(`/site/__sha256/${sha(BIG)}`);
+  return { res, asked, kept, told: g.told };
+}
+const assertDown = ({ res, asked, kept, told }) => {
+  assert.equal(res.status, 503); assert.equal(res.headers.get('x-arena-sw'), 'unreachable');
+  assert.equal(asked.length, 2, 'asked once more, then told');
+  assert.ok(asked.every((r) => r.signal.aborted), 'both silent asks are given up');
+  assert.equal(kept, undefined, 'nothing partial is kept');
+  assert.deepEqual(told.filter((m) => m.t === 'arena-sw-stop').map((m) => [m.why, m.down]), [['the node fell silent', true]]);
+};
+
+test('#7540-1 guard: half a file and then nothing - asked twice, then the "does not answer" answer', async () => {
+  assertDown(await silentNode([halfThenNothing], 200));
+});
+
+test('#7540-2 guard: the headers never come - asked twice, then the "does not answer" answer', async () => {
+  assertDown(await silentNode([noHeaders], 200));
+});
+
+test('#7540-3 guard: a slow line that keeps sending is never cut, however long the whole file takes', async () => {
+  const slow = async () => streamed((c) => {
+    let i = 0;
+    const next = () => { if (i === 8) return c.close(); c.enqueue(BIG.slice(i * 200, (i + 1) * 200)); i++; setTimeout(next, 200); };
+    setTimeout(next, 200);
+  });
+  const { res, asked } = await silentNode([slow], 1000);   // 1.8 s in all, 0.2 s between two pieces
+  assert.equal(res.status, 200); assert.equal(res.headers.get('x-arena-sw'), 'verified');
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), BIG);
+  assert.equal(asked.length, 1);
+});
+
+test('#7540-4 guard: silent once, whole at the second ask - served', async () => {
+  const whole = async () => streamed((c) => { c.enqueue(BIG.slice()); c.close(); });
+  const { res, asked, told } = await silentNode([halfThenNothing, whole], 200);
+  assert.equal(res.status, 200);
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), BIG);
+  assert.equal(asked.length, 2);
+  assert.equal(told.filter((m) => m.t === 'arena-sw-stop').length, 0);
+});
+
+// kanban #7540: the node's own release, read again when a file is not the listed one (kanban #5121), has the same silence limit as a file.
+const OTHER = enc.encode('y=2');
+const listed = (files) => Object.fromEntries(Object.entries(files).map(([p, b]) => [p, { sha256: sha(b), size: b.length }]));
+const signedOther = async (path) => new Response(OTHER, { status: 200, headers: { 'content-type': 'text/javascript', 'x-arena-served-file': signedHeader(`/site/${path}`, OTHER) } });
+
+test('#7540-5 guard: silent at /release/* - asked twice, then the file is stopped as before, and not asked for again at once', async () => {
+  const g = guard(new Map());
+  const config = { files: listed({ 'arena-client.js': BIG, 'verify-sw.js': SRC }), node: NODE, selfHash: sha(SRC), trust: { keys: ['bb'.repeat(32)], threshold: 1 } };
+  for (const name of ['new-in-the-release.js', 'arena-client.js']) {   // not in the list; in it with other bytes
+    const asked = [];
+    const fetcher = (r) => { if (!/\/release\//.test(r.url)) return signedOther(name); asked.push(r); return new Promise(() => {}); };
+    const res = await within(g.sw.answer(req(name), { fetcher, config, silentMs: 100, sleep: async () => {} }));
+    assert.equal(res.status, 409, name); assert.equal(res.headers.get('x-arena-sw'), 'stopped', name);
+    assert.equal(asked.length, 6, 'three files, each asked twice');
+    assert.ok(asked.every((r) => r.signal.aborted && r.cache === 'no-store' && r.credentials === 'omit' && r.redirect === 'error'), name);
+    const next = await within(g.sw.answer(req('one-more.js'), { fetcher, silentMs: 100 }));   // what was kept: asked a moment ago
+    assert.equal(next.status, 409); assert.equal(asked.length, 6, 'not before the minute is over');
+  }
+});
+
+test('#7540-6 guard: silent once at /release/*, whole at the second ask - the newer signed release is taken and the file served', async () => {
+  const g = guard(new Map());
+  const pair = await webcrypto.subtle.generateKey({ name: 'Ed25519' }, true, ['sign', 'verify']);
+  const key = Buffer.from(await webcrypto.subtle.exportKey('raw', pair.publicKey)).toString('hex');
+  const list = enc.encode(listOf({ 'arena-client.js': OTHER, 'verify-sw.js': SRC })), sums = enc.encode(`${sha(list)}  PAGE-SHA256SUMS\n`);
+  const sigs = enc.encode(`${key} ${Buffer.from(await webcrypto.subtle.sign({ name: 'Ed25519' }, pair.privateKey, sums)).toString('base64')}\n`);
+  const release = { sums, 'sums.sigs': sigs, 'page-hashes': list }, seen = new Map();
+  const fetcher = (r) => {
+    const m = /\/release\/(.+)$/.exec(r.url);
+    if (!m) return signedOther('arena-client.js');
+    seen.set(m[1], (seen.get(m[1]) || 0) + 1);
+    return seen.get(m[1]) === 1 ? new Promise(() => {}) : Promise.resolve(new Response(release[m[1]]));
+  };
+  const config = { files: listed({ 'arena-client.js': BIG, 'verify-sw.js': SRC }), node: NODE, selfHash: sha(SRC), trust: { keys: [key], threshold: 1 } };
+  const res = await within(g.sw.answer(req('arena-client.js'), { fetcher, config, silentMs: 100 }));
+  assert.equal(res.status, 200); assert.equal(res.headers.get('x-arena-sw'), 'verified');
+  assert.deepEqual(new Uint8Array(await res.arrayBuffer()), OTHER);
+  assert.deepEqual([...seen.values()], [2, 2, 2]);
 });

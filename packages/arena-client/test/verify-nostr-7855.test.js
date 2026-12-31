@@ -420,6 +420,6 @@ test('no words of a relay or signer reach the player, and no key', () => {
 
 test('the page: ended by log-out, node change and any other login; the wallet goes the way the words\' wallet goes', () => {
   const page = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
-  for (const at of ['const logOut = async () => {\n', 'const changeNode = () => {', "$('back-to-list').onclick = () => {", 'const signed = async (s, how) => {\n']) { const i = page.indexOf(at); assert.ok(i > 0 && /^\s*if \(nostrIn\) nostrIn\.close\(\);/.test(page.slice(i + at.length)), at); }
+  for (const at of ['const logOut = async () => {\n', 'const changeNode = () => {', "$('back-to-list').onclick = () => {", 'const signed = async (s, how, unlocking = null, listed = null) => {\n']) { const i = page.indexOf(at); assert.ok(i > 0 && /^\s*if \(nostrIn\) nostrIn\.close\(\);/.test(page.slice(i + at.length)), at); }
   assert.match(page, /if \(made\) \{[^\n]*showWords\(s, null, more\); \} else signed\(s, /);
 });

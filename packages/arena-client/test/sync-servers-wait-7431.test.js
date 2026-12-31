@@ -149,7 +149,7 @@ test('#7431 an open wallet that refreshes its backups is not held', async () => 
   const one = page({ seats: { [A]: all }, waitMs: 5000 });
   assert.equal((await one.ctx.servers({ wait: false })).length, 0);
   assert.equal(one.seen.length, 1, 'asked once');
-  assert.match(SRC, /if \(\(r\.needsReshare \|\| newNwc\) && fromKept\) \{[^}]*set = await servers\(\{ wait: false \}\); \}/);
+  assert.match(SRC, /const write = r\.needsReshare \|\| newNwc,[^]*?if \(write && !twoOnly && fromKept\) \{[^}]*set = await servers\(\{ wait: false \}\); \}/);
 });
 
 test('#7431 the page waits up to 15 s, with a bar that moves', () => {

@@ -83,3 +83,10 @@ test('no reserve key from five nodes: refused at "reserves", and nothing is paid
   const odd = await buyItem({ drawnOf: DRAWN, manifest: V4, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet: walletPaying(), federationId: FED, player, seats: SEATS, fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), devsPct: 50 });
   assert.deepEqual([odd.ok, odd.step], [false, 'share']);
 });
+
+test('no census checked yet: refused at "fees" with nothing paid, however many seats name the same fees (kanban #7857)', async () => {
+  const before = paid.length, { fetch, posted } = seatsWith();
+  const r = await buyItem({ drawnOf: DRAWN, manifest: V4, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet: walletPaying(), federationId: FED, player, seats: SEATS, fetch, verify, nowMs: () => NOW });
+  assert.deepEqual([r.ok, r.step], [false, 'fees']); assert.match(r.why, /^nothing paid: .*census/);
+  assert.deepEqual([paid.length, posted.length], [before, 0]);
+});

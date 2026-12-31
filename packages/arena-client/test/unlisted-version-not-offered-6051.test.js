@@ -36,9 +36,9 @@ test('#6050 with only an unlisted version\'s rounds open, no money is moved ahea
   const from = PAGE.indexOf('    window.ARENA_PREPARE_FUNDS = async () => {'), to = PAGE.indexOf('    window.ARENA_PAINT_CONFIRMED', from); assert.ok(from > 0 && to > from);
   const run = async (n) => {
     const moved = [];
-    const w = { sessionStorage: { getItem: () => 'x' }, ARENA_LOBBY_ROWS: [row(V14, 'r14')], ARENA_WALLET_BALANCE: { parts: [{ federation: 'bb'.repeat(32), sats: 3000 }] }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }),
+    const w = { ARENA_FED_LOADS: new Map([[FED, { status: 'OPEN', allows: { deposit: true, join: true } }]]), sessionStorage: { getItem: () => 'x' }, ARENA_LOBBY_ROWS: [row(V14, 'r14')], ARENA_WALLET_BALANCE: { parts: [{ federation: 'bb'.repeat(32), sats: 3000 }] }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }),
       ARENA_INVITE_OF: () => 'inv', ARENA_ROW_NODES: () => [], ARENA_COMMITTEE_SEATS: async () => [], ARENA_EXCHANGE_INTO: async (o) => { moved.push(o.to); return { ok: true, msat: 1n, from: 'b', ms: 1 }; } };
-    new Function('window', 'ARENACLIENT', 'console', PAGE.slice(from, to))(w, { ...library(n), tabSeed: () => new Uint8Array(32), federationIsKnown: () => true }, { log() {}, warn() {} });
+    new Function('window', 'ARENACLIENT', 'console', 'location', PAGE.slice(from, to))(w, { ...library(n), tabSeed: () => new Uint8Array(32), federationIsKnown: () => true, roundKnown: async () => ({ ok: true }) }, { log() {}, warn() {} }, { origin: 'https://page.example' });
     await w.ARENA_PREPARE_FUNDS(); return moved;
   };
   assert.deepEqual(await run(6), [], 'nothing moves for a round the page refuses');

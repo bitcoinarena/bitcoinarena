@@ -101,7 +101,7 @@ test('the whole stuck balance is counted: a part under the federation\'s first 1
 
 test('a head-to-head move the seats took ends the join, not in a refusal (2026-10-30: "this page did not join that round")', () => {
   const src = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  const hidden = src.indexOf("if (done && done.way === 'move') {"), refusal = src.indexOf("refuse(window.ARENA_JOIN_REFUSED || 'this page did not join that round')");
+  const hidden = src.indexOf("if (done && done.way === 'move') {"), refusal = src.indexOf("refuse(press.refused || 'this page did not join that round')");
   assert.ok(hidden > 0 && hidden < refusal, 'read before the refusal');
   assert.match(src.slice(hidden, hidden + 400), /join\.state = 'picked'/);
 });
@@ -156,7 +156,7 @@ test('a paid round whose donation set could not be read locks nothing and says s
   const held = page.indexOf('ARENACLIENT.roundPaysReserves(named.round)) {\n          console.error(\'[arena] no donation set', again);
   const going = page.indexOf("console.error('[arena] no donation: ' + ds.why)", again);
   assert.ok(read > 0 && again > read && held > again && going > held, 'read, asked again, held back before the no-donation path');
-  assert.match(page.slice(held, going), /Nothing was locked[^\n]*\n[^\n]*\n\s*return;/);
+  assert.match(page.slice(held, going), /refuse\([^\n]*Nothing was locked[^\n]*\n\s*return;/);
 });
 
 test('the funds note is said once per page load, whatever the amount does after (2026-10-30: "nur einmal ... nach einem Load")', () => {
@@ -216,7 +216,7 @@ test('the order strip speaks to the player: no msat or inner steps, a refusal in
   assert.ok(!/'Order not placed: ' \+ \(j\.why/.test(strip), 'the raw reason is not the line');
   assert.ok(!/return 'locking your stake: '/.test(strip), 'no inner step on the line');
   // the refusal's one sentence, with the round's first 8 hex after it since 7ec761ef8 (kanban #1485)
-  assert.match(strip, /if \(j\.state === 'refused'\) \{ line = refusedWords\(j\.why\) \+ \(j\.round \? ' \(round ' \+ String\(j\.round\)\.slice\(0, 8\) \+ '\)' : ''\); cls = 'bad'; \}/);
+  assert.match(strip, /if \(j\.state === 'refused'\) \{ line = refusedWords\(j\.why\) \+ \(j\.round && !NOT_KNOWN\.test\(j\.why\) \? ' \(round ' \+ String\(j\.round\)\.slice\(0, 8\) \+ '\)' : ''\); cls = 'bad'; \}/);
   for (const words of ['Your order came too late for this round. Tap again to play the next one.', 'Not enough sats in your wallet for this round.', ' Add some with Deposit or Get 300 sats.',
     " sat of your winnings arrive ' + pendingWhen() + '.'"]) assert.ok(strip.includes(words), words);   // #1391: the pending winnings are named, #1398: with their own window
   assert.ok(strip.includes("return mins <= 1 ? 'within about a minute' : 'within about ' + mins + ' minutes'; };"), 'when they arrive, from the seats\' window close');

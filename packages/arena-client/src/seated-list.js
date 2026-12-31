@@ -42,7 +42,7 @@ export async function takeSeatedList(named, seated, { curve, localOk = false, fe
     const bonds = found.length ? found.slice(0, COMMITTEE_BONDS_ASKED).map((b) => bondProvider(b.where, { fetcher, body: b.body }))
       : [bondProvider(chain.bond, { fetcher })];
     const contract = { ...round, nodes: list };
-    const session = await Client.at({ headers: chain.headers, bonds, committee: list, nodes,
+    const session = await Client.at({ headers: chain.headers, pageRead: chain.pageRead, moreHeaders: chain.moreHeaders, bonds, committee: list, nodes,
       signedAdvert: advert && advert.signedAdvert ? fromHex(advert.signedAdvert) : undefined },
     { core: { hash: () => new Uint8Array(32) }, sign: async () => new Uint8Array(64), verify: curve.verify, contract, roundIdGiven: fromHex(roundIdHex), localOk });
     await session.openRound(contract);

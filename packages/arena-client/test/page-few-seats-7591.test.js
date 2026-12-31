@@ -92,7 +92,7 @@ test('#7591 a seat that never answers is waited for SEATS_ASK_MS on the clock ha
 });
 
 test('#7591 the join takes the step once the committee is known, before the claim key, the handout and the lock', () => {
-  const join = TEXT.slice(TEXT.indexOf('    async function joinTheRoundIfOneWasNamed() {'));
+  const join = TEXT.slice(TEXT.indexOf('    async function joinNamedRound('));
   const order = ["joinStep('clientSettlementSignerNodes'", 'await moreSeatsBeforeStake(named, signerNodes.signerNodes', 'ARENACLIENT.awaitAttestedClaimKey(', 'ARENACLIENT.postHandout(', 'await ARENACLIENT.lockStake(']
     .map((x) => join.indexOf(x));
   assert.ok(order.every((x, i) => x > 0 && (i === 0 || x > order[i - 1])), order.join(' '));
@@ -114,7 +114,7 @@ async function order({ nodes = SIX, entries = census(), answerOf = null } = {}) 
   const a = TEXT.indexOf('        putP = reuse ? '), b = TEXT.indexOf('        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK', a);
   assert.ok(a > 0 && b > a);
   const Async = Object.getPrototypeOf(async () => {}).constructor;
-  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'pickFor', 'joinStep', 'console', 'stageEl', 'moreSeatsBeforeStake', 'lock', `const handedOut = {}; let putP;\n${TEXT.slice(a, b)}\nlock();\nreturn handedOut;`);
+  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'pickFor', 'joinStep', 'console', 'stageEl', 'moreSeatsBeforeStake', 'lock', `const pressed = {}, refuse = (why) => { window.ARENA_JOIN_REFUSED = why; }; const handedOut = {}; let putP;\n${TEXT.slice(a, b)}\nlock();\nreturn handedOut;`);
   const named = { roundIdHex: 'r', nodes, round: {} };
   const handedOut = await run(window, ARENACLIENT, named, STAKE, null, { signerNodes: COMMITTEE.map(key) }, () => null, (n, f) => f(), { log() {}, error() {} }, {}, more, () => locks.push(1));
   return { window, named, posts, locks, said, handedOut };

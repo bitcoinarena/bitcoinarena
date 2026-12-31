@@ -701,15 +701,34 @@ Persisted: localStorage `arena.lock.saved.<round>.<pk16>` (the record), `arena.l
 | from | event | guard | to |
 |---|---|---|---|
 | none | PLAY: intent written (putRoomy, room reserved) | - | intent |
-| intent | an intent that failed or is > 120 s old | copied to orphan (only when not failed) | intent (new) |
+| intent | PLAY: it failed, was never handed on, or the guardians refused it for good (`gone`) | under the round's Web Lock | intent (new) |
+| intent, handed on, > 120 s old | the round is opened or pressed again, or the lobby after a reload of a game in its frame (`ARENA_STAKES_ON`): `takeUpStake`, the federation holds it | asked outside the Web Lock, written inside it on the same try | record written accepted, with its press, wallet and order number |
+| intent, handed on, > 120 s old | the same, the guardians' own final refusal | same | intent `gone` |
+| intent, handed on, > 120 s old | the same, no answer | - | as it was: "still being checked", nothing is paid |
+| intent, handed on, > 120 s old | the same, no transaction known and nobody can tell | same | intent `closed`: this key never pays for the round again |
 | intent | lockSubmit answered (txid written into the intent) | - | intent removed, record written submitted (accepted for an old lock client) |
 | submitted | `made.accepted` resolves (only in the making tab) | - | accepted |
 | submitted | reload: lockStatus stored | - | accepted |
-| submitted | reload: 3 reads 2 s apart, none stored | - | refused |
-| submitted/accepted | markLockCommitted | entry matches | committed (final) |
-| refused | new PLAY | - | overwritten by the new lock |
+| submitted | reload: the guardians' own final refusal (`lockAccepted`); "not stored" is no refusal | - | refused |
+| submitted | reload: neither within 30 s | - | submitted: "still being checked", nothing is paid |
+| submitted/accepted | markLockCommitted (a page: seatCommittedLock, under the round's navigator lock) | entry and outpoint match | committed (final) |
+| refused | new PLAY | copied to orphan first | intent (new) |
 
-Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Nothing outside keptLockStake and the tests reads `arena.lock.intent` / `arena.lock.orphan`.
+Invariants: only accepted/committed records are reused (submitted is checked first); `entry` written once; lockRecordOf reads the saved record first, so an intent under it is invisible. Outside keptLockStake, `arena.lock.intent` is read by `keptLocks` alone.
+
+The press kept with the lock (kanban #7814, `packages/arena-client/src/kept-press.js`, model `spec/tla/way-back`): the intent is v4 and holds `press` (the way in, the choice, the entry's bytes, the session key, a hidden move's salt); the record takes it over. `submitting` and, for an Arena lock, `untagged` are written before the lock client is asked: an untagged submission with no transaction id cannot be found again, so no second lock is made over it. The press goes with the lock's commit, a failed intent and a copy kept aside. A seat's commit is noted only on the record of the lock it names.
+
+| the round's own address opened again, the lock is | press | what the page does |
+|---|---|---|
+| submitted, accepted | kept | goes on with it: the same lock, the entry of that press; its bytes are written into the record (`entryToSend`) before the first post, and from then on only they are sent |
+| submitted, accepted | its order or the entry close is past, or every seat refused the entry (`over`) | sends nothing; tells why, and when the stake comes back. An entry that was named for its post and has no commit noted is told as one this browser does not know about, never as one that did not go in |
+| submitted, accepted | none (an older page's lock) | a run goes on; for the other ways the player is told and can choose again on the same lock |
+| intent, `submitting` | kept | is taken up first (`takeUpStake`, the table above). Not settled: makes no stake and asks for no deposit, also when it lies beside a refused record, and tells what is known |
+| no lock | - | locks nothing; only a press does |
+
+`press.key` and `press.salt` leave the record when a seat has committed the lock, when every seat refused that very entry (`pressRefused`), or one hour after the round's end (`dropOldPresses`, as the page opens and every minute it is open); a record kept aside (`arena.lock.orphan`) and the copy the wallet frame gets have no press. An entry whose bytes are kept is never let go of (`releaseUntakenEntry`). When a join has ended, the round's other kept locks are gone on with, each once a page (`otherKeptLocks`). `stakeWords` alone decides whether "nothing was locked" may be said; a record an older page called 'refused' only by "not stored" answers counts as submitted, and one kept aside still counts until its refusal is booked.
+
+One press, one record (kanban #7814, #7822 to #7826): no stake is made beside one of the round that is not settled, whatever its order number (`stakesOf`, `blocks`, asked inside the Web Lock). Ten minutes after its press (`STAKE_FIND_MS`) such a stake shuts out no further ORDER; the player first reads what is known of it and that a new one is a second stake, and the next press locks. Only that sentence makes a stake `told` (`stakesTold`), but for one refused by every seat or of a closed round, beside which no press locks a second one: a stake that still holds a press back is told as such and noted as nothing. Until then the page's order line says what the order waits for, with a bar (`stakeWait`, `ARENA_ORDER_WAIT`): the refused press locks nothing, and the earlier stake is asked for again every 30 s by a join of its own, beside presses in other rounds, until it is settled, the ten minutes are over or the entry closes. The kept first choice stays, also against the same order with another amount, and is named (`choiceWords`); a hidden choice made in a game's frame is known here by its commitment alone and is called the one made first in the game. A round with one entry a player stays shut to that key until the close. `onLockRecord` is the only way to write a record: the Web Lock `arena.lock.<round>` is one for all order numbers of the round, and each write looks at the record again inside it. No answer from the network is waited for inside it, but for the lock client's own answer to the lock it is making.
 
 #### SM-L2 Collect record (kanban #1163 fix)
 `saveCollect` 2519, `markCollectDone` 2650 gated by `collectState` 2634, `tidyStorage` 354. Persisted: `arena.collect.<round>.<seed16>[.oN]` `{done}`, notes `arena.payout.*` / `arena.stakeback.*`, `arena.tabempty.<round>` (index.html 4388).
@@ -717,6 +736,7 @@ open -> done only when the payout is none/gone/collected (or owed with a final r
 
 #### SM-L3 lookOwed sub-states (page-lock.js 2931-3032, memory, re-derived on every look)
 payout: collected (note) | waiting (no agreed settlement) | none | owed | gone (`held(s.txid)` false). Stake: collected | waiting | gone (no seat-named lock held) | owed by forfeit (forfeitOf on `locks[0]`) | owed by refund (`expiredBack`) | refused-return. Locks come from `findLock` 2020-2045: the union of every asked seat's `/stake-lock` answer, in node order.
+Lost beside another lock (kanban #7814): `lostBeside` on the stake once the settlement stands and pays this key nothing, the seats say of the played lock's entry "that run is ... with score", and another lock of the player (one the round did not take, or one kept aside) is still held. Its msat is that other lock alone; the round is never final while it is held. The words are `lostWords` (stakes.js), in the tab's line, the Rescan row and the notice; a framed round carries it as `paid.besideMsat`. Not set for a played lock that came back before (the seats give its forfeit again) or that is past its expiry and still held.
 
 #### SM-L4 Pending deposit (kanban #1179 fix)
 `pendingAdd` 1033, `depositEnded` 1060, `scanLostDeposits` 1109. Key `arena.deposit.pending.<fed>.<op>` one per deposit. pending -> Claimed (history row `dep-<invoiceHash>` first, then the entry removed) | Expired | Failure. `lost` entries dropped only after a complete scan.
@@ -2169,7 +2189,7 @@ State machine audit round 9 (#1489, base f64efd1bb). Each machine as it stands a
 #### SM-R1 (change) Roster census cache (roster.js `censusFor`: memory `censuses`, store `census_kept`, `REFUSED_AT_BLOCK`)
 - A kept census is served only to a round whose every derivation input is the one it was derived for (kanban #1970). A round of no series is keyed by network, protocol version, `bond_min`, `census_confirmations`, view start, census height and the block at that height; a round of a series by its series id, which hashes the whole template. Two rounds at one census height with different bond floors never share a census, so the verdict on a round does not depend on which round a seat was asked first. Rows kept under the old key are no longer read; the census is derived again once.
 #### Lock binding page <-> seat: a lock named in an entry the seats hold (kanban #1839, sm3-entry-1)
-- The page lets go of a lock named in an untaken entry (`releaseUntakenEntry`, #1254) only when every seat answered GET /stake-lock without it AND every seat answered GET /entry?id=<kept entry> 404 (`entryHeldAt`). An entry a seat holds keeps the lock "staked" in it; without the entry's answer the lock is never let go of. A later entry naming that lock is still refused at every seat (#1489-1: a lock stakes the entry that named it first).
+- The page never lets go of a lock named in an entry (#1254, changed by #7814): the very bytes of that entry go out again. One an older page named, with no press kept, is not used again in that round, whatever the seats answer: the player is told, no other stake is made beside it, and it comes back at its lock's end. A later entry naming that lock is still refused at every seat (#1489-1: a lock stakes the entry that named it first).
 #### SM-C6 (change) Merge runs x the empty mark: notes still being issued after a send (kanban #3222, sm1-page-6, gap in #3140)
 - A kept phrase's wallet is marked empty (`arena.wallet.empty.<fed>.<phrase>` = its entry count) only when it reads 0 spendable AND 0 being issued (`issuingMsat`), both on the first read and after its spendable notes were sent. One that reads 0 with notes still being issued keeps its remembered balance (`arena.wallet.known`, the issuing amount), is not marked, and is opened again by the next merge pass - so tidyStorage never removes its database while its issuance is unfinished.
 - `arena.recover.tried.<fed>.<phrase>` is written only by the recovery open: the phrase had no wallet entries in that federation before the open (read before it). An ordinary open never spends the phrase's recover-once.

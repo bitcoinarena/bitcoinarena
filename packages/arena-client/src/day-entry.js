@@ -13,6 +13,7 @@
 // refuse, and says why in words.
 import { ticksForMs } from '../../arena-protocol/src/tick.js';
 import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
+import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 
 /** A game whose signed manifest names a DAY duty shape plays day rounds (arena-protocol day-round.js dayShapeOf; manifest-info.js DUTY_KIND.DAY = 4). */
 export const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty) && manifest.duty.some((x) => x && Number(x.kind) === 4);
@@ -20,6 +21,10 @@ export const dayGameOf = (manifest) => !!manifest && Array.isArray(manifest.duty
 export function dayEntriesOpenMs(contract, manifest) {
   const shape = manifest && Array.isArray(manifest.duty) ? manifest.duty.find((x) => x && Number(x.kind) === 4) : null;
   return shape && contract ? Number(contract.startTimeMs) + Number(shape.entryOpenAfterS || 0) * 1000 : 0;
+}
+/** How many seats must hold the day's level for a run to start (kanban #6092): the game's own rule (receiptsNeeded, 5 of 7), a majority for a count it does not know. */
+export function dayLevelNeed(slots) {
+  try { return receiptsNeeded(slots); } catch { return Math.floor(slots / 2) + 1; }
 }
 /** How far ahead of now a day round entry's run starts: the hand-over and the game's load. */
 export const DAY_JOIN_LEAD_MS = 20000;
@@ -33,6 +38,7 @@ export const DAY_JOIN_LEAD_MS = 20000;
  * player - so one seat listed first moved the player's run to the day's last entry tick (an invented run row) or said every attempt was played.
  * Now the day (attempts, run length, entry times) counts only when a majority of the seats asked name the same, and a run row of this player only
  * when a majority list it; a join tick further than every attempt's run from now is refused in words rather than sent.
+ * THE LEVEL NEEDS MORE (kanban #6092): the boards that hold it must reach dayLevelNeed, as the game waits for that many before a run starts.
  */
 export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = Date.now(), leadMs = DAY_JOIN_LEAD_MS }) {
   // A BOARD WITHOUT THE LEVEL IS NOT THE ROUND'S (kanban #4898, measured 2026-12-14): seats not drawn for the round answered its day without a level,
@@ -53,7 +59,7 @@ export function dayEntryOf({ board, boards, seats, playerHex, startMs, nowMs = D
   const now = Number(nowMs), open = Date.parse(d.entryOpen), close = Date.parse(d.entryClose);
   if (Number.isFinite(open) && now < open) return { ok: false, why: `the day's entries open at ${new Date(open).toISOString().slice(11, 16)} UTC` };
   if (Number.isFinite(close) && now + Number(leadMs) >= close) return { ok: false, why: 'the day\'s entries are closed: the next day\'s round opens at midnight UTC' };
-  if (all.filter((b) => b.level).length < need) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
+  if (all.filter((b) => b.level).length < dayLevelNeed(asked)) return { ok: false, why: 'the round\'s nodes do not hold the day\'s level yet: try again in a minute' };
   const me = String(playerHex || '').toLowerCase();
   // a row of this player counts only when a majority of the seats asked list it (kanban #4678); one seat's invented row is not counted
   const rowVotes = new Map();
@@ -96,9 +102,9 @@ export const dayBoardStale = (why) => /already holds attempt \d|holds all \d+ at
 export const DAY_BOARD_KEPT_MS = 1800000;
 /**
  * The board for a tap to come, in the idle lobby (kanban #5990, the critic of 2026-12-23: every listed node each five minutes was up to 14 MB an hour): the round's own `seats` alone,
- * one after the other, until as many as dayEntryOf needs named the day's level. `read(url)` answers the JSON or null. -> as readDayBoards, or null when too few did: the tap asks all.
+ * one after the other, until as many as dayEntryOf needs named the day's level (`need`, else dayLevelNeed of the round's `slots`). `read(url)` answers the JSON or null. -> as readDayBoards, or null when too few did: the tap asks all.
  */
-export async function dayBoardsAhead({ seats, roundIdHex, need, read, nowMs = () => Date.now() }) {
+export async function dayBoardsAhead({ seats, roundIdHex, slots, need = dayLevelNeed(slots), read, nowMs = () => Date.now() }) {
   const t0 = nowMs(), boards = [], answered = [], keys = new Set();
   for (const seat of seats) {
     if (keys.size >= need) break;

@@ -123,21 +123,20 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   assert.match(html, /entryIdHex: null, gameId: ARENACLIENT\.toHex\(round\.gameId\)/);
   assert.match(html, /session: o\.sessionPubHex \|\| null/);
   assert.match(html, /if \(C\.confirmAllowanceCovers\(C\.confirmAllowanceOf\(store\(\), rid\), req, \{ feeBps \}\)\) \{/);
-  assert.match(html, /stake: \(req, rec\) => \{[^\n]*confirmJoin\(req\.round/);
+  assert.match(html, /stake: \(req, rec\) => confirmJoin\(req\.round/);
   // kanban #6086: the order takes its number and its round's close first, then the same confirmed join
   assert.match(html, /\n      order: \(req, rec\) => \{ let mine = null, [^\n]*\n[^\n]*\n        return confirmJoin\(req\.round, \(retry\) => \{/);
   // the stake and order acts, run: each joins the round with what the player confirmed, and answers with the entry made
   const from = html.indexOf('    // A TOP-UP ASKED FROM A HOSTED ROUND'), to = html.indexOf('    function openMoney(', from);
   assert.ok(from > 0 && to > from, 'the page has its confirmation acts');
-  const joined = [], made = 'cd'.repeat(32); let asked = null;
+  const joined = [], pressed = [], made = 'cd'.repeat(32);
   const w = { console: { log() {}, warn() {} }, sessionStorage: { getItem: () => null, setItem() {} }, location: { pathname: '/', search: '' },
     history: { state: null, replaceState() {} }, URLSearchParams, Date, Promise, setTimeout, clearTimeout, setInterval, clearInterval,
     ARENACLIENT: { lobbyStakeSats: () => 2500, confirmOrderMost }, openMoney: async () => ({ ok: true }), showTheLobbyIfOneWasNamed: async () => true,
     ARENA_LOBBY_ROWS: [{ id: RID, joinable: true, stakeSats: 2500 }],
-    ARENA_LOBBY_ACT: { join: (id) => {
-      joined.push(id); asked = w.ARENA_STAKE_ASKED || asked;
-      w.ARENA_STAKE_DONE = w.ARENA_STAKE_ASKED && { round: id, ok: true, entry: made };
-      if (w.ARENA_PICK_CHOSEN) w.ARENA_PICKED = { round: id, entryIdHex: made, orderIndex: w.ARENA_PICK_CHOSEN.orderIndex };
+    ARENA_LOBBY_ACT: { join: (id, { press }) => {
+      joined.push(id); pressed.push(press);
+      if (press.asked) press.done = { ok: true, entry: made }; else press.picked = { entryIdHex: made, state: 'placed' };
       return true;
     } } };
   w.window = w;
@@ -145,11 +144,10 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   vm.runInContext(html.slice(from, to), w);
   const stake = await w.ARENA_CONFIRM_ACTS.stake({ kind: 'stake', round: RID, stake: 2500, session: PUB, commit: 'ab'.repeat(32) }, { round: RID, game: GAME, index: 3 });
   assert.equal(stake.result?.entry, made, stake.why);
-  assert.deepEqual([asked.round, asked.session, asked.index, asked.commit, asked.stakeSats], [RID, PUB, 3, 'ab'.repeat(32), 2500], 'the join gets the stake as asked');
-  assert.equal(w.ARENA_STAKE_ASKED, null, 'and the next PLAY does not take it up again (kanban #7803)');
+  const { asked } = pressed[0]; assert.deepEqual([asked.round, asked.session, asked.index, asked.commit, asked.stakeSats], [RID, PUB, 3, 'ab'.repeat(32), 2500], 'the join gets the stake as asked');
   const order = await w.ARENA_CONFIRM_ACTS.order({ kind: 'order', round: RID, side: 1, price: 74000, size: 10, expiry: 0 }, { round: RID, game: GAME });
   assert.equal(order.result?.entry, made, order.why);
-  const chosen = w.ARENA_PICK_CHOSEN;
+  const { chosen } = pressed[1];
   assert.deepEqual([chosen.round, chosen.pick, chosen.confirmed, chosen.limitPrice, chosen.gameId, chosen.stakeMsat], [RID, 1, true, 74000, GAME, '8000'], 'the join gets the order as confirmed');
   assert.deepEqual(joined, [RID, RID]);
   assert.doesNotMatch(html, /askedStake\.fields/, 'ruling 12093: no fields travel');
@@ -158,6 +156,6 @@ test('#3978b the page: the notice\'s times, the running flag, a looking handoff,
   // the navigation goes through goHosted (kanban #4406): the url as before, or in the login page's frame the handoff to the page, which navigates
   assert.match(handoff, /goHosted\(url, pick\.hoster\.origin, h\);/);
   // kanban #5121 (owner ruling #5128 "Spiel wird in die Lobby eingebettet"): else the play page in this tab's frame, or the url as before when it is switched off
-  assert.match(html, /const goHosted = \(url, hoster, h\) => \{ const leave = [^\n]*\n\s+if \(window\.ARENA_FRAME\) leave\(\(\) => window\.ARENA_FRAME\.openRound\(hoster, h\)\);\s+else if \(C\.frameSpeaks\(\{ off: window\.ARENA_PLAY_FRAME === false, game: gameOfHandoff\(h\) \}\)\) playFrame\(url, hoster, h\); else leave\(\(\) => location\.assign\(url\)\); \};/);
+  assert.match(html, /const goHosted = \(url, hoster, h\) => \{ const leave = [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s+const go = [^\n]*return location\.assign\(url\);[^\n]*a\.rel = 'noreferrer';[^\n]*\n\s+if \(window\.ARENA_FRAME\) leave\(\(\) => window\.ARENA_FRAME\.openRound\(hoster, h\)\);\s+else if \(C\.frameSpeaks\(\{ off: window\.ARENA_PLAY_FRAME === false, game: gameOfHandoff\(h\) \}\)\) playFrame\(url, hoster, h\); else leave\(go\); \};/);
   assert.doesNotMatch(handoff, /console\.[a-z]+\([^;]*\burl\b/, 'no log line carries the handoff address');
 });

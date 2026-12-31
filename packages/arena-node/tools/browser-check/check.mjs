@@ -62,6 +62,8 @@ const lobby = async ({ page }) => {
 const enter = async ({ page }) => {
   await press(playButton(page), 'Play');
   const game = page.frameLocator('#arena-play-frame');
+  // for some 100 ms after a frame appears the browser gives the mouse to the page around it: the one press waits until the game feels the mouse
+  await until('the mouse reaches the game', async () => { await page.mouse.move(1, 1); await game.locator('#rock').hover({ timeout: LIMIT_MS }); return game.locator('#rock').evaluate((b) => b.matches(':hover')); });
   await press(game.locator('#rock'), 'the move in the game');
   return game;
 };
@@ -73,6 +75,38 @@ const round = async (stage) => {
   await page.locator('#arena-play-frame').waitFor({ state: 'detached', timeout: LIMIT_MS });
   await shown(page.getByRole('heading', { name: 'Rock Paper Scissors' }), 'the lobby after the game');
   await balance(page, 4900);
+};
+/** The move is made and the stake has left the wallet, and the page does not know yet what became of it: here the player reloads. `named`: the address still names the
+ * round, as it does until the page has stepped back in the browser's history; else it is the lobby's. */
+const reloadedInTheEntry = async (stage, { named = false, then = () => {} } = {}) => {
+  const { page, wallet } = stage;
+  if (named) await page.evaluate(() => { history.go = () => {}; });
+  await enter(stage);
+  await until('the stake leaves the wallet', () => wallet.made.length > 0);
+  await until(named ? 'the address names the round' : 'the address is the lobby\'s', () => new URL(page.url()).searchParams.has('round') === named);
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  then();
+};
+const until = async (what, is, seen = () => undefined) => { for (const end = Date.now() + LIMIT_MS; !(await is()); await new Promise((ok) => setTimeout(ok, 100))) holds(`never: ${what}`, Date.now() < end, seen()); };
+const kept = (page) => page.evaluate(() => Object.keys(localStorage).filter((k) => /^arena\.lock\.(saved|intent|orphan)\./.test(k)).map((k) => { const r = JSON.parse(localStorage.getItem(k)); return { at: k.split('.')[2], state: r.state, in: !!r.committedTo }; }));
+/** The choice made before the reload goes in without a second press, on the stake that was locked, and the browser knows that it is in. */
+const enteredOnce = async ({ wallet, doors, page }) => {
+  await until('the entry goes in after the reload', () => doors.entries.size > 0);
+  await until('the browser knows that it is in', async () => (await kept(page)).some((r) => r.in));
+  await shown(playButton(page), 'the lobby after the reload');
+  await balance(page, 4900);
+  holds('one stake is locked and one entry is out', wallet.made.length === 1 && doors.entries.size === 1, [wallet.made.length, doors.entries.size]);
+};
+
+/** Nobody can say what became of the stake: the player is told, and nothing more is paid. */
+const unnamedAfterReload = async (stage) => {
+  await reloadedInTheEntry(stage);
+  await shown(stage.page.getByText('This page got no answer about an earlier payment for this round'), 'what became of the stake');
+  holds('no second stake and no entry', stage.wallet.made.length === 1 && stage.doors.entries.size === 0, [stage.wallet.made.length, stage.doors.entries.size]);
+  // the page logs its refusal as an error, and here the refusal is what is asked for: this one line, once, and every other error still counts
+  const refusal = (e) => e.startsWith('[arena] join refused: This page got no answer about an earlier payment for this round');
+  await until('the console names the refusal', () => stage.errors.some(refusal));
+  stage.errors.splice(stage.errors.findIndex(refusal), 1);
 };
 
 const FLOWS = [
@@ -101,13 +135,25 @@ const FLOWS = [
   ['c. a reload in the middle of the round', {}, async (stage) => {
     const { page, wallet } = stage, game = await enter(stage);
     await shown(game.getByText('You win'), 'the entry in the game');
-    // while the address still names the round, a reload goes another way, and that one is broken: kanban #7814 brings its own flow
     await page.waitForURL((u) => !u.searchParams.has('round'), { timeout: LIMIT_MS });
     await page.reload({ waitUntil: 'domcontentloaded' });
     await shown(playButton(page), 'the lobby after the reload');
     await balance(page, 4900);
     holds('the stake is locked once', wallet.made.length === 1, wallet.made.length);
   }],
+  ['c. a reload as soon as the entry is in', {}, async (stage) => {
+    const { page, wallet, doors } = stage, game = await enter(stage);
+    await shown(game.getByText('You win'), 'the entry in the game');
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await shown(playButton(page), 'the lobby after the reload');
+    await balance(page, 4900);
+    holds('one stake is locked and one entry is out', wallet.made.length === 1 && doors.entries.size === 1, [wallet.made.length, doors.entries.size]);
+  }],
+  ['c. a reload while the guardians have not accepted the stake', { walletStops: 'accept' }, async (stage) => { await reloadedInTheEntry(stage, { then: () => stage.wallet.goOn() }); await enteredOnce(stage); }],
+  ['c. a reload while the stake is on its way', { walletStops: 'submit' }, async (stage) => { await reloadedInTheEntry(stage); await enteredOnce(stage); }],
+  ['c. a reload by the round\'s address while the stake is on its way', { walletStops: 'submit' }, async (stage) => { await reloadedInTheEntry(stage, { named: true }); await enteredOnce(stage); }],
+  ['c. a reload while the stake is on its way, and the wallet cannot name it', { walletStops: 'submit', walletKeepsTags: false }, unnamedAfterReload],
+  ['c. a reload while the stake is on its way, locks to named seats', { walletStops: 'submit', namedLocks: true }, unnamedAfterReload],
   ['d. the lobby with 3 silent seats', { silent: SILENT }, lobby],
   ['d. a whole round with 3 silent seats', { silent: SILENT }, round],
   ['d. a wallet short of the stake, 3 silent seats', { silent: SILENT, balanceSats: 10 }, async (stage) => {

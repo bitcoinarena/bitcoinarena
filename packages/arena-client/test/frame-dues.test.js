@@ -370,9 +370,9 @@ test('#6019 a wallet opened as new whose payout was taken elsewhere: read back o
 }));
 test('#6019 the login page marks the first hand-over after a creation, and nothing else', async () => {
   const src = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8'), a = src.indexOf('  let newWalletMs = 0'), take = src.slice(a, src.indexOf('\n', src.indexOf('const takeNewWallet', a)));
-  const run = new Function(`${take}; return { made: (at) => { newWalletMs = at; }, take: takeNewWallet };`)(); assert.deepEqual(run.take(), {}); run.made(Date.now()); assert.ok(Math.abs(run.take().made - Date.now()) < 1000); assert.deepEqual(run.take(), {}, 'a second node gets none');
+  const run = new Function('hex', `${take}; return { made: (at) => { newWalletMs = at; seedMade = 'w'; }, take: () => takeNewWallet('w') };`)(String); assert.deepEqual(run.take(), {}); run.made(Date.now()); assert.ok(Math.abs(run.take().made - Date.now()) < 1000); assert.deepEqual(run.take(), {}, 'a second node gets none');
   run.made(Date.now() - 16 * MIN); assert.deepEqual(run.take(), {}); run.made(Date.now() + 5 * MIN); assert.deepEqual(run.take(), {});
-  assert.equal((src.match(/newWalletMs = madeMs/g) || []).length, 1); assert.match(src, /if \(!made\.seed\) \{ newWalletMs = madeMs; seedMade = w\.seed; \}/); assert.match(src, /if \(!\(seedMade && hex\(seedMade\) === hex\(s\)\)\) newWalletMs = 0;/);
+  assert.equal((src.match(/newWalletMs = madeMs/g) || []).length, 2); assert.match(src, /if \(!made\.seed\) \{ newWalletMs = madeMs; seedMade = w\.seed; \}/); assert.match(src, /if \(!\(seedMade && hex\(seedMade\) === hex\(s\)\)\) newWalletMs = 0;/);
   const { installPocket } = await import('../src/verify-pocket.js'), { openSealedWallet } = await import('../src/wallet-frame.js'), win = { location: new URL(`${LOGIN}/verify.html?pocket=1`), addEventListener() {}, document: { cookie: `arena_wk=${WK}` }, opener: null };
   const p = installPocket({ win, on: true, pairing: () => ({ seedHex: SEED, nwc: null, nodes: NODES }) }), sealed = async () => (await openSealedWallet(WK, p.handover().walletSealed)).made; await p.prepare({ made: 5 }); assert.equal(await sealed(), 5); await p.prepare({}); assert.equal(await sealed(), undefined, 'the next sealing has none');
 });
@@ -486,7 +486,7 @@ test('#6823 the stake asked for in the very moment: nothing is handed out, the n
 test('#6823 the frame collected by itself: a lobby that asks afterwards is told what the round paid, and before the settlement that it is open', async () => {
   const s = scene(), a = await s.open(), { mine } = await s.stake(a); s.at(6 * MIN); const early = await a.ask('collect', { contract: s.contractHex, order: 0 }); assert.deepEqual([early.ok, early.collected, early.final, early.open], [true, false, false, true], early.why);
   s.settle(mine, true); s.at(10 * MIN); const b = await s.open(); await b.pass(); assert.deepEqual(s.fed.paid, [PAYOUT]);
-  const said = await b.ask('collect', { contract: s.contractHex, order: 0 }); assert.deepEqual([said.ok, said.final, said.open, said.paid.payoutMsat], [true, true, false, String(PAYOUT)], said.why); assert.deepEqual(s.fed.paid, [PAYOUT], 'and nothing is paid twice');
+  const said = await b.ask('collect', { contract: s.contractHex, order: 0 }); assert.deepEqual([said.ok, said.final, said.open, said.paid.payoutMsat, said.payoutTaken], [true, true, false, String(PAYOUT), true], said.why);   // payoutTaken: in this wallet, not only owed (kanban #7436) assert.deepEqual(s.fed.paid, [PAYOUT], 'and nothing is paid twice');
 });
 test('#6823 what the frame answers of a lost round and of one called off', async () => {
   const s = scene(), a = await s.open(); await s.stake(a); s.settle('02' + 'ac'.repeat(32), true); s.at(10 * MIN); const l = await a.ask('collect', { contract: s.contractHex, order: 0 });
@@ -529,16 +529,18 @@ test('#6902 the page: a refusal after the lock starts it, for the newest entry o
   assert.deepEqual(got, [[third, 7], 'asked', [first, 7], 'asked']); assert.deepEqual(kept, [2, 0]);
   assert.match(page, /if \(window\.ARENA_STAKE_REFUSED && \(entry === 'in' \|\| \(x && entry === 'no'\)\)\) window\.ARENA_STAKE_REFUSED\(/);
 });
+// a stake lock as a collect record keeps it: a refusal is noted on the lock it was said of (kanban #7814)
+const lockNo = (n) => { const key = new Uint8Array(33).fill(2); return { outpoint: { txid: new Uint8Array(32).fill(n), outIdx: 0n }, fields: { paymentImage: { kind: 'point', bytes: key }, amountMsat: 1n, claimPk: key, refundPk: key, expiration: 1 } }; }, lockAt = (n) => ({ at: `${toHex(new Uint8Array(32).fill(n))}:0` });
 test('#6902 the browser was closed and opened again: the record still says that the entry was refused, for that entry alone', async () => {
-  const s = scene(), store = storageOf(), rec = (order) => PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order, framed: true, round: s.contract, stakeLock: null });
-  rec(0); rec(1); PL.markCollectRefused(store, s.ridHex, 1, 7); const read = [...PL.savedCollects(store)].map((r) => [r.order, r.refusedCloseMs]).sort();
+  const s = scene(), store = storageOf(), rec = (order) => PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order, framed: true, round: s.contract, stakeLock: lockNo(order + 1) });
+  rec(0); rec(1); PL.markCollectRefused(store, s.ridHex, 1, 7, lockAt(2)); const read = [...PL.savedCollects(store)].map((r) => [r.order, r.refusedCloseMs]).sort();
   assert.deepEqual(read, [[0, undefined], [1, 7]]);
-  const page = readFileSync(process.env.PAGE_HTML || new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'); assert.match(page, /if \(fr && !fr\.returnMs && rec\.refusedCloseMs && ARENACLIENT\.framedRefused\) ARENACLIENT\.framedRefused\(fr, rec\.refusedCloseMs\);/);
+  const page = readFileSync(process.env.PAGE_HTML || new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'); assert.match(page, /if \(fr && !fr\.returnMs && rec\.refusedCloseMs && \(!fr\.lockAt \|\| fr\.lockAt === rec\.lockAt\) && ARENACLIENT\.framedRefused\) ARENACLIENT\.framedRefused\(fr, rec\.refusedCloseMs\);/);
 });
 test('#6902 an entry that was not settled and then counts and wins: the mark is gone, also in the record a reload reads, and the winnings are waited for and named', async () => {
   const { framedRefused, collectFramedRound, framedHold } = await import('../src/pocket-lobby.js'), s = scene(), store = storageOf(), close = Number(s.contract.entryCloseMs);
-  PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order: 0, framed: true, round: s.contract, stakeLock: null });
-  PL.markCollectRefused(store, s.ridHex, 0, close); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, close); PL.markCollectRefused(store, s.ridHex, 0, 0); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, undefined);
+  PL.saveCollect(store, { invite: 'i', roundIdHex: s.ridHex, seed: fromHex(SEED), nodes: ['https://a'], order: 0, framed: true, round: s.contract, stakeLock: lockNo(1) });
+  PL.markCollectRefused(store, s.ridHex, 0, close, lockAt(1)); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, close); PL.markCollectRefused(store, s.ridHex, 0, 0, lockAt(1)); assert.equal([...PL.savedCollects(store)][0].refusedCloseMs, undefined);
   const r = { contractHex: 'aa', order: 0 }; framedRefused(r, close); assert.ok(r.returnMs > close); framedRefused(r, 0); assert.equal(r.returnMs, undefined);
   const answers = [{ ok: true, collected: true, creditedMsat: '100000', final: false, open: true, paid: { payoutMsat: '0', stakeMsat: '100000', refundMsat: '0' } }, { ok: true, collected: true, creditedMsat: '90000', final: true, open: false, paid: { payoutMsat: '90000', stakeMsat: '100000', refundMsat: '0' } }];
   const pocket = { collect: async () => answers.shift() }; await collectFramedRound(pocket, r, { nowMs: 1000 }); assert.equal(framedHold(r).state, 'hold', 'the winnings may follow'); await collectFramedRound(pocket, r, { nowMs: 17000 });
@@ -1113,4 +1115,23 @@ test('#7202 a stake that waited for its turn and for the wallet\'s check, then f
     assert.equal(s.fed.sends.size, 0); assert.equal(s.fed.bal, START);
   }
   const ok = await slow(5_000, 40_000); assert.equal(ok.ok, true, ok.why);   // in time: it is paid
+});
+
+test('#7436 the stake came in, the pot is refused by the guardians: payoutTaken stays false', async () => {
+  const s = scene();
+  const make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => { const c = make(), r = c.refund.bind(c); c.refund = async (tx, ...x) => (tx === PAY_TX ? JSON.stringify({ accepted: false, stored_before: { contract_id: null, blocks_left: 0 }, error: 'try again' }) : r(tx, ...x)); return c; };
+  const a = await s.open(), { mine } = await s.stake(a); s.settle(mine, true); s.S.handed = true; s.at(10 * MIN);
+  const b = await s.open(); const out = [];
+  for (let i = 0; i < 2; i++) { const g = await b.ask('collect', { contract: s.contractHex, order: 0 }); out.push([g.ok, g.collected, g.final, g.stakeOpen, g.payoutTaken, g.paid && g.paid.payoutMsat, g.why]); }
+  assert.ok(!s.fed.paid.includes(PAYOUT)); assert.deepEqual(out.map((x) => x[4]), [false, false]);
+});
+
+test('#7436 another order of this round was won and collected (its ledger row), the pot of this order is refused: payoutTaken stays false', async () => {
+  const s = scene();
+  const make = globalThis.FED_CLIENT; globalThis.FED_CLIENT = () => { const c = make(), r = c.refund.bind(c); c.refund = async (tx, ...x) => (tx === PAY_TX ? JSON.stringify({ accepted: false, stored_before: { contract_id: null, blocks_left: 0 }, error: 'try again' }) : r(tx, ...x)); return c; };
+  const a = await s.open(), { mine } = await s.stake(a); s.settle(mine, true); s.S.handed = true; s.at(10 * MIN);
+  s.local.setItem(PL.ledgerKey((await import('../../arena-protocol/src/contracts.js')).decodeRoundContract(fromHex(s.contractHex)).federationId), JSON.stringify([{ atMs: 1, kind: 'winnings', msat: '190000', round: s.ridHex }]));
+  const b = await s.open(); const out = [];
+  for (let i = 0; i < 2; i++) { const g = await b.ask('collect', { contract: s.contractHex, order: 0 }); out.push([g.ok, g.collected, g.final, g.stakeOpen, g.payoutTaken, g.paid && g.paid.payoutMsat, g.why]); }
+  assert.ok(!s.fed.paid.includes(PAYOUT)); assert.deepEqual(out.map((x) => x[4]), [false, false]);
 });

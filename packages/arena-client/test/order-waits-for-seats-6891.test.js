@@ -19,7 +19,7 @@ const part = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(to, 
 const HANDOUT = part('        putP = reuse ? ', '        // AND A ROUND WHOSE STAKE GOES INTO A FEDERATION LOCK GETS ITS LOCK');
 const RECHECK = part('? await ARENACLIENT.h2hLockRecheck({ stake', '\n').slice(2);
 const GIVEN_UP = part('      const givenUp = ', '\n'), REPLACED = part("if (givenUp()) throw new Error('this join was replaced", '\n');
-const GOING = part('          const going = window.ARENA_JOIN;\n          if (going && going.state', "          // A MARKET'S ROW: joined by its pick sheet");
+const GOING = part('          const going = window.ARENA_JOIN; let from = null;\n          if (going && going.state', "          // A MARKET'S ROW: joined by its pick sheet");
 const Async = Object.getPrototypeOf(async () => {}).constructor;
 const R = 'cd'.repeat(32), HOST = 'seats.example';
 const secrets = Array.from({ length: 14 }, (_, i) => new Uint8Array(32).fill(0x31 + i)), keys = secrets.map((s) => schnorr.getPublicKey(s));
@@ -43,7 +43,7 @@ function order(fetcher, { join = { state: 'joining', round: R }, w = { ARENA_JOI
   const C = { handoutRefusalWords, sharesNeededFor: () => 5, bindsIdentity,
     postHandout: (s, n, o) => postHandout(s, n, { ...o, fetcher, waitMs, keys: keys.slice(0, 7), verify: (sig, m, k) => schnorr.verify(sig, m, k) }) };
   const locks = w.locks = w.locks || [], t0 = Date.now();
-  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'press', 'joinStep', 'thisJoin', 'console', 'lock', 'moreSeatsBeforeStake', `${GIVEN_UP}\nconst handedOut = {}; let putP;\n${HANDOUT}\n${REPLACED}\nlock();`);
+  const run = new Async('window', 'ARENACLIENT', 'named', 'stake', 'reuse', 'signerNodes', 'press', 'joinStep', 'thisJoin', 'console', 'lock', 'moreSeatsBeforeStake', `const pressed = {}, refuse = (why) => { window.ARENA_JOIN_REFUSED = why; };\n${GIVEN_UP}\nconst handedOut = {}; let putP;\n${HANDOUT}\n${REPLACED}\nlock();`);
   const done = run(w, C, { roundIdHex: R, nodes: at, round: { protocolVersion } }, { body: new Uint8Array([1]) }, null, { signerNodes: keys.slice(0, 7) }, { chosen: { limitPrice } },
     (name, f) => f(), join, { log() {}, error() {} }, () => locks.push({ round: R, ms: Date.now() - t0 }),
     async () => false /* kanban #7591: no further address to learn */);
@@ -82,7 +82,7 @@ test('#6891 one seat of seven, silent or slow, does not hold the order: five tha
 });
 
 test('#6891 a second tap while the first waits makes no second lock', async () => {
-  const tap = (w, id, next = false) => new Function('window', 'id', 'next', 'answer', 'console', `${GOING}\nreturn answer(true, 'starts');`)(w, id, next, (ok, why) => ({ ok, why }), { log() {} });
+  const tap = (w, id, next = false) => new Function('window', 'id', 'next', 'answer', 'console', `const press = {}, staked = false; ${GOING}\nreturn answer(true, 'starts');`)(w, id, next, (ok, why) => ({ ok, why }), { log() {} });
   const same = order(seats({ late: { 1: 400, 2: 400, 3: 400 } }));
   assert.deepEqual(tap(same.w, R), { ok: true, why: 'already-joining' }, 'the same round tapped twice started a second join');
   await same.done;

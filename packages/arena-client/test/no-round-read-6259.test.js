@@ -27,7 +27,7 @@ test('#6259 not read yet: loading, with the bar; listed and not joinable yet: ge
 });
 
 test('#6259 the tile\'s words go through it, and the page notes when a game was chosen and which read answered', () => {
-  assert.match(PAGE, /says\(saidWhenRead\(ARENACLIENT\.tileWords\(/);
+  assert.match(PAGE, /const tile = ARENACLIENT\.tileWords\([\s\S]{0,1500}?says\(saidWhenRead\(\{ \.\.\.tile/);
   assert.match(PAGE, /const says = \(said, price = false\) => \{ tileState\(game, said\);/);
   assert.match(PAGE, /window\.ARENA_GAME_SINCE = Date\.now\(\);/);
   assert.match(PAGE, /if \(seatHeard\(g\)\) window\.ARENA_LOBBY_HEARD_FROM = Math\.max\(window\.ARENA_LOBBY_HEARD_FROM \|\| 0, askedAt\);/);

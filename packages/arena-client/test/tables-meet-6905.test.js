@@ -34,7 +34,7 @@ export function player(t, { rows, bal = READY, ready = () => ({ go: true, why: '
   const document = { getElementById: (x) => (x === 'arena-games' ? games : null), createElement: el, querySelectorAll: () => [tile], body: el(), addEventListener() {}, removeEventListener() {} };
   const ARENACLIENT = { ...H, ...W, toHex: (u) => Buffer.from(u).toString('hex'), loadsFirst: null, roundTakesStake: null, handoffReturned: () => false,
     hostedPick: (rs, o) => H.hostedPick(rs, { nowMs: t.now, ...o }), hostedKinds: (rs) => H.hostedKinds(rs, { nowMs: t.now }) };   // the test's clock
-  const window = { ARENA_HOSTED_QUIET: RPS, ARENA_GAME_FAMILY: [], ARENA_LOBBY_ROWS: [], ARENA_JOIN: null, get ARENA_WALLET_BALANCE() { return p.bal; }, ARENA_HOSTED_READY: (f, r) => ready(r), ARENA_PAID_PICK: (x) => ({ id: x, why: '' }),
+  const window = { ARENA_STAKE_WORDS: (_, said) => said, ARENA_HOSTED_QUIET: RPS, ARENA_GAME_FAMILY: [], ARENA_LOBBY_ROWS: [], ARENA_JOIN: null, get ARENA_WALLET_BALANCE() { return p.bal; }, ARENA_HOSTED_READY: (f, r) => ready(r), ARENA_PAID_PICK: (x) => ({ id: x, why: '' }),
     ARENA_LOBBY_ACT: { join: (x) => { p.sat = x; window.ARENA_JOIN = { round: x, state: 'joining', stage: '' }; } }, ArenaText: { say: (e, s) => { if (e) e.textContent = s; } }, addEventListener() {} };
   const box = { window, document, ARENACLIENT, rowHosted: () => true, console: { log: (s) => p.log.push(String(s)), warn() {} }, Date: { now: () => t.now }, setInterval: (f) => { p.ticks.push(f); return 1; }, clearInterval() {}, setTimeout: (f) => f(), URLSearchParams, Promise, Uint8Array, BigInt, AbortSignal: { timeout: () => null },
     fetch: async () => { throw new Error('no net'); }, location: { search: '?game=x', pathname: '/site/', origin: 'https://s', hash: '', reload() {} }, history: { replaceState() {}, state: null }, sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} } };
@@ -103,8 +103,8 @@ test('#6905 a) three seats that invent an open table cost a look at it, never a 
   assert.equal((await seatsSay([Y, Y, Y, S, S, S, S])).short, true); assert.equal((await seatsSay([Y, Y, Y, N, N, N, N])).short, false);
   const rowsOf = (o) => [table(4, 134000, { joinable: false, signerNodesAgree: 3, ...o }), table(3, 194000)], why = cut('      const notJoinableWhy = (id) => {', '      // A BALANCE THAT CANNOT BE PLAYED SAYS SO');
   const find = cut('          let r = (window.ARENA_LOBBY || []).find(', '          { const closeAt = Number(');
-  const act = (rows, asked) => { const window = { ARENA_LOBBY: [], ARENA_LOBBY_ROWS: rows, ARENA_STAKE_ASKED: asked ? { round: id(4) } : null, ARENA_GAMES_FULL: [{ id: RPS, manifest: { resultType: 3, requiredProtocolVersion: 40 } }] };
-    const got = new Function('window', 'id', 'next', 'link', 'holdUntilMs', 'ARENACLIENT', 'rowSearch', 'search', 'ORDER_CUTOFF_MS', 'answer', 'Date', `const checked = false;\n${why}\n${find}\nreturn { row: r };`)(window, id(4), false, false, 0,
+  const act = (rows, asked) => { const window = { ARENA_STAKE_WORDS: (_, said) => said, ARENA_LOBBY: [], ARENA_LOBBY_ROWS: rows, ARENA_GAMES_FULL: [{ id: RPS, manifest: { resultType: 3, requiredProtocolVersion: 40 } }] };
+    const got = new Function('window', 'id', 'next', 'link', 'holdUntilMs', 'ARENACLIENT', 'rowSearch', 'search', 'ORDER_CUTOFF_MS', 'answer', 'Date', `const checked = false, staked = ${asked}, press = {}, noJoin = () => {};\n${why}\n${find}\nreturn { row: r };`)(window, id(4), false, false, 0,
       { ...H, toHex: hex, lobbyStakeSats: () => 100, lobbyJoinSearch: () => '?x' }, new Map(), '', 3000, (ok, w, more) => ({ ok, why: (more && more.why) || w }), { now: () => T0 }); return { ...got, window }; };
   assert.equal(act(rowsOf({ short: true }), false).row.id, id(4), 'its game is not opened');
   const refused = act(rowsOf({ short: true }), true); assert.equal(refused.row, undefined, 'a stake went to a table five seats do not know');

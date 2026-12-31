@@ -131,7 +131,7 @@ test('the client\'s join carries the signature behind its proof, and a stop is n
 test('the page keeps the hidden move of an entry it sends again, whether the frame does not sign or no seat takes it', () => {
   const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), from = page.indexOf("if (joinAs.way === 'move') {");
   const branch = page.slice(from, page.indexOf('window.ARENA_HIDDEN = { round: named.roundIdHex', from));
-  const [, body] = /const forgetUnsent = \(\) => \{(.*)\};/.exec(branch), forgets = (hiddenKept) => { let n = 0; new Function('hiddenKept', 'forgetHidden', 'named', body)(hiddenKept, () => { n++; }, { roundIdHex: 'ab' }); return n; };
+  const [, body] = /const forgetUnsent = \(\) => \{(.*)\};/.exec(branch), forgets = (hiddenKept) => { let n = 0; new Function('hiddenKept', 'back', 'forgetHidden', 'named', body)(hiddenKept, null, () => { n++; }, { roundIdHex: 'ab' }); return n; };
   assert.deepEqual([forgets(null), forgets({ entry: {} })], [1, 0]);
   assert.equal(branch.split('forgetHidden(').length - 1, 1, 'the branch forgets a move nowhere else');
   assert.equal(branch.split('forgetUnsent();').length - 1, 2);

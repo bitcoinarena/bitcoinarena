@@ -16,6 +16,7 @@ import { NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { chainAnchorsFor } from '../src/directory.js';
 import { CHAIN_BASES } from '../src/chain-base-compiled.js';
 import * as H from '../src/headers.js';
+import { BOOTSTRAP_HINTS } from '../src/bootstrap-hints-compiled.js';
 
 const KEY = 'net-shipped-6017';
 function run(n, { previous = new Uint8Array(32), seed = 1 } = {}) {
@@ -24,7 +25,9 @@ function run(n, { previous = new Uint8Array(32), seed = 1 } = {}) {
   return out;
 }
 const hashes = (hs) => hs.map((h) => toHex(blockHashOf(h)));
-async function seat(chain) {
+// the seats are asked under names the page knows, two of them its built-in ones, as on the login page and the lobby (kanban #7064)
+async function seat(chain, i) {
+  const tag = i < 2 ? BOOTSTRAP_HINTS[i].endpoint : `https://seat-${i}.example`;
   const body = Buffer.concat(chain.map((h) => Buffer.from(h))), seen = { bytes: 0, asks: [] };
   const s = createServer((req, res) => {
     const from = new URL(req.url, 'http://x').searchParams.get('from');
@@ -33,7 +36,7 @@ async function seat(chain) {
     res.writeHead(200, from === null ? {} : { 'x-arena-headers-from': from }); res.end(part);
   });
   await new Promise((ok) => s.listen(0, '127.0.0.1', ok));
-  return { get: H.httpProvider(`http://127.0.0.1:${s.address().port}/headers`), seen, close: () => { s.closeAllConnections(); return new Promise((ok) => s.close(ok)); } };
+  return { get: H.httpProvider(`http://127.0.0.1:${s.address().port}/headers`, { tag }), seen, close: () => { s.closeAllConnections(); return new Promise((ok) => s.close(ok)); } };
 }
 /** One page load with nothing kept: `chains` the seats' own, `file` what is served for the shipped file, `pinned` the chain the page's code names; without it the pins are the compiled ones. */
 async function load(chains, { pinned, file, anchor, reads = 1, key = KEY, timeoutMs = 2000 } = {}) {
@@ -45,6 +48,7 @@ async function load(chains, { pinned, file, anchor, reads = 1, key = KEY, timeou
     return file === undefined ? new Response(bytes) : file();
   });
   const seats = await Promise.all(chains.map(seat));
+  H.setKnownSources(seats.map((s) => s.get.tag));
   try {
     let got;
     for (let i = 0; i < reads; i++) got = await H.agreedChain(seats.map((s) => s.get), { anchor, keep: key, timeoutMs });
@@ -137,8 +141,9 @@ test('#6017 a chain this browser stored comes before the shipped one and before 
   const m = new Map(), store = { get: async (k) => m.get(k) || null, set: async (k, v) => { m.set(k, v); } };
   H.forgetAgreedChains(); H.setChainStore(store);
   const seats = await Promise.all(four(chain).map(seat));
+  H.setKnownSources(seats.map((s) => s.get.tag));
   try {
-    m.set(`arena.agreed-chain.${KEY}`, { at: Date.now(), bytes: new Uint8Array(Buffer.concat(chain.slice(0, 190).map((h) => Buffer.from(h)))) });
+    m.set(`arena.agreed-chain.2.${KEY}`, { at: Date.now(), bytes: new Uint8Array(Buffer.concat(chain.slice(0, 190).map((h) => Buffer.from(h)))) });
     const got = await H.agreedChain(seats.map((s) => s.get), { anchor, keep: KEY });
     assert.equal(got.ok, true, got.why); assert.equal(got.storedBase, true);
     assert.deepEqual(seats.map((s) => s.seen.asks), four([String(190 - H.DELTA_BACK_BLOCKS)]), 'a seat was read whole although the chain was stored');

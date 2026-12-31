@@ -26,7 +26,7 @@ import { setListingCensus } from '../../arena-protocol/src/game-registry.js';
 import { seriesRoundIdOf } from '../../arena-protocol/src/contracts.js';
 import { reseatDigest, reseatChecks, wordsSeatingProved, RESEATS_KEPT } from '../../arena-protocol/src/early-reseat.js';   // kanban #4455
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
-import { agreedChain, agreedChainKey, httpProvider, headerSources, keepAgreedChain, keptAgreedChain, pageStore, STORED_WAIT_MS } from './headers.js';
+import { agreedChain, agreedChainKey, answeredProvider, httpProvider, builtInUnasked, headerSources, headerSourceKey, isBuiltIn, keepAgreedChain, keptAgreedChain, pageStore, STORED_WAIT_MS } from './headers.js';
 import { fetchRound } from './join.js';
 import { explorerAgrees } from './explorer-check.js';
 import { explorerBaseFor } from './balance-view.js';
@@ -62,6 +62,8 @@ const CENSUS_KEY_SEATS_ASKED = 3;
 export const COMPARE_GRACE_MS = 400;
 /** How long a seat whose committee differs has to say it again (kanban #6928): a seat that lies and then stalls does not hold the join (#3870). */
 export const RECOMMITTEE_MS = 1500;
+/** How old the seats' answers asked beside headers and census may be when the draw is there (kanban #6928); older, they are asked again. */
+export const EARLY_GOOD_MS = 1500;
 const SEATING_ASK_MS = 6000;
 /** Resolves once every promise settled, or `graceMs` after more than half did - whichever is first (kanban #625: no wait for the slowest seat). */
 /**
@@ -207,7 +209,6 @@ export async function earlyReseatOf({ anchorHex, contract, nodes, fetcher = fetc
 }
 // ONE SOURCE PER SEAT, as join.js counts its chain sources (sourceKey): the origin and the first path segment - testnet4's
 // seats share one public host and are told apart by their path
-const originOf = (u) => { try { const x = new URL(u); const head = x.pathname.split('/').filter(Boolean)[0] || ''; return head ? `${x.origin}/${head}` : x.origin; } catch { return String(u); } };
 
 /** The height of the network's anchor block: testnet4's compiled-in one, else Bitcoin's genesis. */
 export const anchorHeightFor = (networkId) => (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4) ? TESTNET4_ANCHOR_HEIGHT : 0);
@@ -264,24 +265,50 @@ const chainReads = new Map();     // network:explorer -> the chain read under wa
 async function readChain(contract, nodes, { fetcher, least, anchorAt, explorer, key, nowMs }) {
   const anchor = anchorAt ? anchorAt.hash : chainAnchorsFor(contract.networkId);
   // A FEW SEATS, NOT EVERY ONE (headers.js headerSources): two must agree, two may be slow
-  const picked = headerSources(nodes);
-  const providers = picked.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
+  const withKnown = !(Array.isArray(anchor) && anchor.length > 1);   // a regtest round's two anchors: no hint of ours holds them (kanban #7064)
+  const picked = headerSources(nodes, { withKnown });
+  // WHAT THE BUILT-IN NODES ANSWERED HOLDS FOR THE WHOLE READ (kanban #7064; headers.js fills it): source -> its chain, or null where only some of its
+  // headers were seen. One that failed or was silent is not in it
+  const builtInSaid = new Map();
+  const sourceOf = (u) => headerSourceKey(u) || String(u);
+  // `called`: the sources a request really went to. A KEPT NODE DECIDES ONLY WHEN EVERY BUILT-IN ONE WAS ASKED AND FAILED (kanban #7064)
+  const called = new Set(), left = () => (withKnown ? builtInUnasked(nodes, called).length : 0);
+  const provider = (u) => {
+    const tag = sourceOf(u), p = httpProvider(baseOf(u) + '/headers', { tag, fetcher });
+    return Object.assign((...a) => { called.add(tag); return p(...a); }, p);
+  };
+  const providers = picked.map(provider);
   // kanban #5378: with a chain this client agreed before (kept per network), each seat is asked only for the headers past it
   const keep = anchorAt ? undefined : agreedChainKey(contract.networkId);
-  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor, keep });
+  // a later turn: a built-in node's chain is weighed again beside `some`, without asking it again: a kept node's word never counts against it. Where its
+  // chain was not read whole, it is asked again (kanban #7064)
+  const turnOf = (some, builtInLeft) => {
+    const inSome = new Set(some.map(sourceOf));
+    const before = [...builtInSaid].filter(([tag]) => !inSome.has(tag)).map(([tag, headers]) => (headers ? answeredProvider(headers, { tag }) : provider(tag)));
+    const more = [...before, ...some.map(provider)];
+    return agreedChain(more, { least: Math.min(least, more.length), anchor, keep, builtInSaid, builtInLeft });
+  };
+  const askedKeys = new Set(picked.map(sourceOf)), unasked = withKnown ? builtInUnasked(nodes, askedKeys) : [];
+  let chain = await agreedChain(providers, { least: Math.min(least, providers.length), anchor, keep, builtInSaid, builtInLeft: unasked.length });
+  // THE OTHER BUILT-IN NODES NEXT, ALL AT ONCE (kanban #7064), when the ones drawn settled nothing or hold less than others showed: dead ones cost one
+  // wait together. Beside them the others of the first draw again, so that one built-in node that answers, or a kept one when none does, is not alone
+  if (unasked.length && (!chain.ok || chain.short)) {
+    const again = await turnOf([...unasked, ...picked.filter((u) => !isBuiltIn(u))], 0);
+    if (again.ok ? !chain.ok || again.headers.length > chain.headers.length : false) chain = again;
+    else if (!chain.ok) chain = { ...chain, why: `${chain.why}; the other ${unasked.length} built-in nodes: ${again.why}` };
+    for (const u of unasked) askedKeys.add(sourceOf(u));
+  }
   // AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED (playtest 2026-10-24 21:08Z: "no agreed headers: only 1 of 4 providers gave a
   // chain" - two of the four picked were second-host seats answering /headers in 4-15 s right after a restart, while 12 others answered in
   // 0.2 s): every seat not asked yet is asked, the same two needed to agree
   // IN TURNS OF FOUR, NOT ALL AT ONCE (kanban #4708, live 2026-12-12: "the other 41 seat(s): only 1 of 41" - 41 reads of ~1 MB each started
   // together through one browser, and every one was aborted at its 10 s): the next few, then the next, until two agree or HEADER_TURNS are used
   if (!chain.ok) {
-    const askedKeys = new Set(picked.map(originOf));
-    const rest = headerSources(nodes, { n: 64 }).filter((u) => !askedKeys.has(originOf(u)));
+    const rest = headerSources(nodes, { n: 64, withKnown }).filter((u) => !askedKeys.has(sourceOf(u)));
     const turn = Math.max(2, picked.length || 4);
     for (let i = 0, k = 0; !chain.ok && i < rest.length && k < HEADER_TURNS; i += turn, k++) {
       const some = rest.slice(i, i + turn);
-      const more = some.map((u) => httpProvider(baseOf(u) + '/headers', { tag: originOf(u), fetcher }));
-      const again = await agreedChain(more, { least: Math.min(least, more.length), anchor, keep });
+      const again = await turnOf(some, left());
       chain = again.ok ? again : { ...chain, why: `${chain.why}; seats ${i + 1}-${i + some.length} of the other ${rest.length}: ${again.why}` };
     }
   }
@@ -393,7 +420,8 @@ async function readEvidence(roundIdHex, contract, nodes, { fetcher, skip, provid
     seen.add(root); queue.push(u);
   }
   // not always the same two: in the order headers are asked (headers.js headerSources: drawn by chance, verified and public addresses first), the rest behind
-  { const first = headerSources(queue, { n: queue.length, random }); queue = [...first, ...queue.filter((u) => !first.includes(u))]; }
+  // Its order only: a list is checked against the round's census_root, so no built-in node takes a listed seat's place (kanban #7064)
+  { const first = headerSources(queue, { n: queue.length, random, withKnown: false }); queue = [...first, ...queue.filter((u) => !first.includes(u))]; }
   await new Promise((resolve) => {
     const flights = new Set();   // the reads under way: { stop, timer, counted - whether it is still expected to hand its list in time }
     let silence = hedgeMs, over = false;
@@ -510,7 +538,7 @@ export async function standingKeysFor({ contract, nodes, chain, bond, verify, ge
   const seen = new Map();          // transaction hex -> [{ item, from }], one per seat
   let doorFirst = null;
   const refused = [];
-  await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED }).map(async (u) => {
+  await Promise.all(headerSources(nodes, { n: CENSUS_KEY_SEATS_ASKED, withKnown: false }).map(async (u) => {
     try {
       const r = await readWithOneRetry(fetcher, `${baseOf(u)}/census-key/records`);
       if (!r.ok) { refused.push(`${u}: ${r.status}`); return; }
@@ -705,7 +733,7 @@ export function joinVersionRefusal(contract, entries) {
 }
 
 export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetcher = fetch, least = 2, compare = true, nowMs = Date.now(),
-  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null } = {}) {
+  roles = ['game', 'settlement'], anchorAt = null, explorer = null, genesis = null, early = false } = {}) {
   if (!Array.isArray(nodes) || !nodes.length) return { ok: false, why: 'no node to ask for the chain and the census' };
   if (!curve || typeof curve.bondTweakPoint !== 'function' || typeof curve.bondCombine !== 'function' || typeof curve.verify !== 'function')
     return { ok: false, why: 'this page brings no curve to rebuild the bonds with' };
@@ -721,9 +749,10 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   if (!g) return { ok: false, why: `this client carries no bond terms for ${network}` };
   const t0 = Date.now();
   // THE SEATS' QUESTIONS BESIDE THE HEADERS AND THE CENSUS (kanban #6928, seven recorded page loads 2026-12-23: 0.5 to 1.2 s went by between the checked census and the
-  // seats' last answer, three waves of questions of which none needs an answer of the one before): the seating, the reseat, the absence and the seats' own committee need
-  // the contract alone for their address. They are asked now and judged below, in the order and by the checks of before. An answer that came early may be older than the
-  // draw: a seating or a reseat nobody had yet is asked for again after it, and a committee that differs is asked for again before it counts (the critic, 12-23)
+  // seats' last answer, waves of questions of which none needs an answer of the one before): the seating, the reseat and the seats' own committee need the contract alone
+  // for their address. With `early` (the round a player tapped; a draw made ahead leaves him the line) they are asked now, else once the draw is there, all at once either
+  // way, and judged in the order and by the checks of before. What was asked before the draw may be older than it (the critic, 12-23): a seating or a reseat nobody had yet
+  // is asked for again, and so is all of it when the draw took longer than EARLY_GOOD_MS: an old seating and an old committee would agree with each other
   const roundId = Uint8Array.from(roundIdHex.match(/../g).map((h) => parseInt(h, 16)));
   // A TABLE'S ROUND IS SEATED BY ITS TABLE'S FIRST ROUND (pick (c)): that round's certificate, asked and checked as its own
   const anchor = tableAnchorOf(contract);
@@ -749,13 +778,12 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
       return [role, { keys: keys.sort() }];
     } catch (e) { return [role, { agrees: null, why: e.message }]; }
   })));
-  const askSeats = () => {
+  const askSeats = (again = false) => {
     const heard = nodes.map(() => null);
     const committee = compare ? { heard, enough: majorityThenGrace(nodes.map(async (u, i) => { heard[i] = await readCommittee(u); }), COMPARE_GRACE_MS) } : null;
     const reseat = anchor && roles.includes('settlement') ? { answers: null } : null;
-    if (reseat) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract }).then((a) => { reseat.answers = a; }, () => {});
-    return { seating: Object.fromEntries(roles.map((role) => [role, readSeating(role)])), committee, reseat,
-      absent: dropsAbsent(contract) && !keptAbsence.has(toHex(contract.censusRoot)) ? readAbsent(contract, nodes, fetcher) : null };
+    if (reseat) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract, again }).then((a) => { reseat.answers = a; }, () => {});
+    return { seating: Object.fromEntries(roles.map((role) => [role, readSeating(role)])), committee, reseat };
   };
   // THE TERMS EVERY BOND HERE IS REBUILT WITH, AND THE KEYS A TEMPLATE-3 BOND MAY NAME: read only when this census holds such a bond, so a network with none asks nothing new
   const checked = onceEach(curve);
@@ -764,9 +792,8 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   const drawP = Promise.all([chainP, evidenceP]);
   // headers and census in hand already (another round of this census): the draw is there at once, and nothing is asked before it
   let drawn = false; drawP.then(() => { drawn = true; }, () => { drawn = true; });
-  for (let i = 0; i < 16 && !drawn; i++) await null;
-  let asked = drawn ? null : askSeats();
-  const early = !!asked;
+  for (let i = 0; early && i < 16 && !drawn; i++) await null;
+  const earlyAt = Date.now(); let asked = early && !drawn ? askSeats() : null;
   // THE CENSUS'S SIGNATURES WHILE THE HEADERS AND THE EXPLORER ARE AWAITED (kanban #6993; measured 2026-12-23: the check took 0.21 to 0.36 s behind them, and the thread stood idle before it): one entry a
   // turn, until the draw is there. Nothing is decided by it: committeeFromChain asks everything again, and finds the curve's answers for the very same bytes
   evidenceP.then(async (e) => {
@@ -877,7 +904,8 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   if (got.checkedCensus && got.checkedCensus.entries) censusNetwork.set(got.checkedCensus.entries, toHex(contract.networkId));
   // (kanban #3730) the checked census's adverts name each key's own address: a seat's proof is believed there, not at a path relaying it
   try { noteAdverts(got.checkedCensus && got.checkedCensus.entries); } catch { /* nothing noted */ }
-  if (!asked) asked = askSeats();
+  const before = !!asked && Date.now() - earlyAt <= EARLY_GOOD_MS;   // what was asked early is still good
+  if (!before) asked = askSeats(!!asked);
   // A 22 CENSUS LEAVES OUT A NODE ONLY WITH PROOF, AND THE CLIENT CHECKS IT TOO (§5A.3, kanban #727, the owner 2026-10-27): the claim held
   // for the root (GET /absent), each named seating drawn here from its round's contract and census evidence, every certificate checked
   // on that draw. A wrong proof refuses the round. No claim at any node: nothing named, nothing to check - an omission without a claim
@@ -887,7 +915,7 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
     let absence = keptAbsence.get(rootHex);
     if (!absence) {
       absence = await keptAbsenceFor(contract, nodes, { fetcher, headers: chain.chain.headers, firstHeight: chain.firstHeight, entries: got.checkedCensus ? got.checkedCensus.entries : [],
-        bond: bondRead, verify: curve.verify, ...(asked.absent ? { asked: asked.absent } : {}) });
+        bond: bondRead, verify: curve.verify });
       for (const x of absence.refused || []) censusRefused.push(x);
     }
     return absence;
@@ -1029,10 +1057,10 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
   // judged against that role's own draw, so neither waits for the other. The table's reseat answers are asked for beside them, checked after
   // ASKED BEFORE THE DRAW, NOTHING THERE: ASKED AGAIN (kanban #6928): the seats may have seated the round, or its table anew, since. A certificate or a reseat that
   // came early is checked like any; one not heard yet counts as not there
-  if (early && asked.reseat && !(asked.reseat.answers || []).some((a) => a && a.reseats.length)) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract, again: true }).catch(() => {});
+  if (before && asked.reseat && !(asked.reseat.answers || []).some((a) => a && a.reseats.length)) reseatAnswers({ anchorHex: seatHex, nodes, fetcher, contract, again: true }).catch(() => {});
   const seatingP = Promise.all(roles.map(async (role) => {
     let s = await askSeating(role, false, asked.seating[role]);
-    if (early && !s.found) s = await askSeating(role);
+    if (before && !s.found) s = await askSeating(role);
     return !s.found && !s.answered ? askSeating(role) : s;
   }));
   seatingP.catch(() => {});
@@ -1085,9 +1113,10 @@ export async function clientCommittee(roundIdHex, contract, nodes, { curve, fetc
       seats.push(said ? { node: u, ...verdict(said), roles: said } : { node: u, agrees: null, why: `no committee answer within ${COMPARE_GRACE_MS} ms of the other seats` });
     }
     // ITS ANSWER IS OLDER THAN THE SEATING IT IS HELD AGAINST (kanban #6928: both were asked at once): a seat that differs is asked again before that counts, and its
-    // newer word is the one judged; one that says nothing in RECOMMITTEE_MS keeps the word it gave. Asked before the draw, a seat may not have held the round yet: unless
-    // more than half agree already, the ones that named no committee are asked again too, so that no fewer seats are compared than when they were asked last
-    const few = early && seats.filter((s) => s.agrees === true).length * 2 <= nodes.length;
+    // newer word is the one judged; one that says nothing in RECOMMITTEE_MS keeps the word it gave (so a seat that lies and then stalls costs a join up to that long before
+    // the seating is read again below). Asked before the draw, a seat may not have held the round yet: unless as many agree as make up more than half of the round's seats,
+    // the ones that named no committee are asked again too, so that no fewer are compared than when they were asked last
+    const few = before && seats.filter((s) => s.agrees === true).length * 2 <= Math.max(...roles.map((role) => (got.committees[role] || []).length));
     const unsure = seats.filter((s) => s.agrees === false || (few && s.agrees === null));
     if (unsure.length) {
       const news = unsure.map(() => null), reads = unsure.map(async (s, i) => { news[i] = await readCommittee(s.node); }); let late;

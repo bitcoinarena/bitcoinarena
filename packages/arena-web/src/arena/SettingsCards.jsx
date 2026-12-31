@@ -85,6 +85,10 @@ export class AccountCard extends React.Component {
   constructor(props) { super(props); this.state = { asking: false, holds: '', saved: false, why: '' }; }
   ask() { this.setState({ asking: true, holds: this.props.holds(), saved: false, why: '' }); }
   remove() {
+    // kanban #7958: what the wallet holds or a payment on its way may have changed since the question: it is said first, and asked again. After the
+    // delete the page is left at once - the wallets still open here must not write into stores that are gone
+    const holds = this.props.holds();
+    if (holds !== this.state.holds) { this.setState({ holds, saved: false, why: 'This has changed since you were asked. Read it and confirm again.' }); return; }
     const r = this.props.onDelete();
     if (!r.ok) { this.setState({ why: r.why }); return; }
     this.setState({ why: 'Deleted from this browser - opening the start screen' });

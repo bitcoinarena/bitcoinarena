@@ -49,6 +49,8 @@ import { startDeadlineOf } from '../../arena-protocol/src/first-mark.js';
 import { msForTicks } from '../../arena-protocol/src/tick.js';
 import { provenKeyAt } from './seat-identity.js';
 import { dayGameOf, dayEntriesOpenMs } from './day-entry.js';
+import { STAKE_ELSEWHERE, refusalParts } from './stakes.js';
+import { isLateJoinRound, lateJoinLastEntryMs } from './late-join.js';
 import { cutSignedResults, splitSignedResult, decodePlayerResult, resultId, RESULTS_FOR_FINAL } from '../../arena-protocol/src/result.js';
 
 export const HANDOFF_VERSION = 1;
@@ -592,13 +594,14 @@ const handoffPendingWrite = (tab, all) => handoffListKeep(tab, HANDOFF_PENDING_K
  * KEPT BEFORE THE NAVIGATION (§25B.5: "the frontend kept, before navigating, that the player is in this round and at which rank"): the handoff
  * the tab navigates with (it holds the entry's session key, so it is kept in the TAB's storage only) and the manifest's client hashes.
  */
-export function handoffPendingKeep(tab, h, { clients = [], threshold = 0, failed = [], atMs = Date.now() } = {}) {
+export function handoffPendingKeep(tab, h, { clients = [], threshold = 0, failed = [], atMs = Date.now(), startByMs = 0 } = {}) {
   const c = handoffCheck(h);
   if (!c.ok) throw new Error(c.why);
   const all = handoffPendingRead(tab).filter((x) => x && x.handoff && x.handoff.round !== h.round);
   // `failed`: the hosters of this round the player was sent to since he last came back, that did not answer - passed over on the next way back
+  // `startByMs` (kanban #7119): the start deadline of a paid entry that is out, so that a dead node found on the way back can still be replaced; none: not kept
   all.push({ handoff: h, clients: (clients || []).map((x) => handoffHex(x, 32)).filter(Boolean), threshold: Number(threshold) || 0,
-    failed: (failed || []).map((x) => handoffHex(x, 32)).filter(Boolean), atMs });
+    failed: (failed || []).map((x) => handoffHex(x, 32)).filter(Boolean), atMs, ...(Number(startByMs) > 0 ? { startByMs: Number(startByMs) } : {}) });
   handoffPendingWrite(tab, all.slice(-4));
 }
 
@@ -782,6 +785,16 @@ export function confirmCheck({ event, opener, record, round, nowMs = Date.now() 
   return { ok: true, request };
 }
 
+const outcomeWords = (n, outcomes) => outcomes[n] || (n === 0 ? 'YES' : 'NO');
+const priceWords = (price) => (Number(price) / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+/** The choice a kept press was made for (kept-press.js), in the confirm window's words; '' for one this page cannot name: a hidden one, or a run. */
+export function choiceWords(press, outcomes = []) {
+  const own = (press && press.own) || {}, pick = own.pick;
+  if (pick === undefined || pick === null) return '';
+  if (!own.limitPrice) return outcomes[pick] !== undefined ? String(outcomes[pick]) : `outcome ${pick}`;
+  return `buy ${outcomeWords(Number(pick), outcomes)} at a price of at most ${priceWords(own.limitPrice)}${own.stakeMsat ? `, for ${(BigInt(own.stakeMsat) / 1000n).toLocaleString('en-US')} sat` : ''}`;
+}
+
 /**
  * What the page shows for a request, in its own words (never the game's): `title` the game's title from its signed info, `outcomes` a
  * market's outcome names, `feeBps` the market's fee rate.
@@ -789,8 +802,8 @@ export function confirmCheck({ event, opener, record, round, nowMs = Date.now() 
 export function confirmWords(request, { title = 'this game', outcomes = [], feeBps = 100 } = {}) {
   const sat = (n) => `${Number(n).toLocaleString('en-US')} sat`;
   if (request.kind === 'order') {
-    const side = outcomes[request.side] || (request.side === 0 ? 'YES' : 'NO');
-    const price = (request.price / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+    const side = outcomeWords(request.side, outcomes);
+    const price = priceWords(request.price);
     const until = request.expiry ? `until ${new Date(request.expiry).toISOString().slice(0, 16).replace('T', ' ')} UTC` : 'until it fills or you cancel it';
     return `${title} asks to place an order in round ${request.round.slice(0, 8)}: buy ${side}, ${request.size.toLocaleString('en-US')} shares at a price of at most ${price}, ${until}.\nThe most you can lose: ${sat(confirmOrderMost({ size: request.size, price: request.price, feeBps }))}.`;
   }
@@ -806,8 +819,8 @@ export function confirmWords(request, { title = 'this game', outcomes = [], feeB
   // kanban #5126: a cancel and a sell of the player's own order, in the page's words
   if (request.kind === 'cancel') return `${title} asks to cancel your order ${request.entry.slice(0, 8)} in round ${request.round.slice(0, 8)}. What it has not bought comes back when the market settles.`;
   if (request.kind === 'sell') {
-    const side = outcomes[request.side] || (request.side === 0 ? 'YES' : 'NO');
-    const price = (request.price / CONFIRM_PRICE_SCALE).toFixed(5).replace(/0+$/, '').replace(/\.$/, '');
+    const side = outcomeWords(request.side, outcomes);
+    const price = priceWords(request.price);
     return `${title} asks to sell ${request.size.toLocaleString('en-US')} ${side} shares of your order ${request.entry.slice(0, 8)} at a price of at least ${price}. It stays in the book until it fills or the window closes; what it sells is paid when the market settles.`;
   }
   return `${title} asks for something this page does not do.`;
@@ -866,9 +879,11 @@ export function confirmAllowanceSpend(store, round, act) {
   return a;
 }
 
-/** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. */
+/** How much of a reason a game is told. */
+export const CONFIRM_WHY_MAX = 800;
+/** The answer the page posts back to the hoster's origin: { type, v, id, ok, why?, result? }. `why` has room for the longest words about a stake (stakes.js), whose last sentence matters most, with a seat's reason in them. */
 export function confirmAnswer({ id, ok, why = null, result = null }) {
-  return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, 200) } : {}), ...(result ? { result } : {}) };
+  return { type: CONFIRM_ANSWER, v: HANDOFF_VERSION, id: String(id), ok: !!ok, ...(why ? { why: String(why).slice(0, CONFIRM_WHY_MAX) } : {}), ...(result ? { result } : {}) };
 }
 
 /**
@@ -972,11 +987,14 @@ export function hostedPick(rows, { stakeSats, nowMs = Date.now(), minLeftMs = 0,
  * sats are arriving: a round is that long open for a third of the time at the least, so the wait stays about a minute.
  * `againMs` (kanban #7557): how long the game's page may read the files once more after the stake (loadRound). The page's close is 17 s after the
  * last first mark that counts; 10 s for the lock and the way to the node, 8 s for the game to come up and half as long again as the load took stand before that. Never less than above.
+ * `fullRun` (kanban #7606): at least HOSTED_FULL_RUN_LEAD_MS, so the join enters at the round's start and no second of the run is gone.
  */
-export function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false, loadsAfter = false, againMs = 0 } = {}) {
+export function hostedEntryLead({ stakeSats, coming = false, headToHead = false, entersInGame = false, loadsAfter = false, againMs = 0, fullRun = false } = {}) {
   if (!(Number(stakeSats) > 0) || headToHead || entersInGame) return 0;
-  return Math.max((coming ? 80000 : 45000) + (loadsAfter ? (coming ? 15000 : 30000) : 0), againMs > 0 ? (coming ? 70000 : 35000) + 1.5 * againMs : 0);
+  return Math.max((coming ? 80000 : 45000) + (loadsAfter ? (coming ? 15000 : 30000) : 0), againMs > 0 ? (coming ? 70000 : 35000) + 1.5 * againMs : 0, fullRun ? HOSTED_FULL_RUN_LEAD_MS : 0);
 }
+/** The page's close of a late-join round (32 s after its start, late-join.js entryOpenUntilMs) + the 30 s the join tick lies ahead of the join + 5 s for the lock (measured 1.8 to 2.8 s). */
+export const HOSTED_FULL_RUN_LEAD_MS = 67000;
 /**
  * THE MOST TIME ANY ROUND CAN GIVE A STAKE (kanban #7557): its seats take entries from 120 s before its start and the page until 32 s after it, 152 s; 12 s of that go until its certificates
  * stand and the lobby saw them. A lead over this fits no round, so nobody waits for one: it is said.
@@ -1000,6 +1018,19 @@ export const HOSTED_LEAVE_REST_MS = 25000;
  */
 export const HOSTED_ENTRY_NEEDS_MS = 35000;
 export const hostedEntryTooLate = ({ startByMs, nowMs = Date.now() }) => Number(startByMs) - nowMs < HOSTED_ENTRY_NEEDS_MS;
+/**
+ * The same asked BEFORE THE STAKE IS LOCKED (kanban #8009): a paid round whose game is loaded and driven from its start, and that takes no late entry, is not locked for a run that could no
+ * longer start. Never for a late-join round, a day round (a run may begin at any time), or a game entered in the game itself (a head-to-head move, a market's side: nothing is driven from the
+ * start). `manifest` not known (the page does not know the game): false too, the look after the lock still holds such an entry.
+ */
+export const tooLateBeforeLock = ({ contract, manifest, nowMs = Date.now() }) => !!manifest && !dayGameOf(manifest) && !handoffEntersInGame(manifest) && !!contract && BigInt(contract.stakeMsat || 0) > 0n && !isLateJoinRound(contract)
+  && !contract.market && !(contract.simCoreHash instanceof Uint8Array && contract.simCoreHash.length > 0 && contract.simCoreHash.every((b) => b === 0))
+  && hostedEntryTooLate({ startByMs: handoffStartByMs(contract, 0), nowMs });
+/**
+ * WHETHER A LATE ENTRY WOULD REACH THE NODES AFTER THEIR LAST INSTANT (kanban #8021): a late-join round takes a new entry until start + 37 s, and the round may have taken up to 18 s to open.
+ * From 1 s before that instant on it is not sent. Never for a round without late entry.
+ */
+export const lateJoinEntryTooLate = ({ contract, nowMs = Date.now() }) => isLateJoinRound(contract) && nowMs >= lateJoinLastEntryMs(contract) - 1000;
 export const hostedLeaveAtMs = ({ startMs, startByMs, againMs = null }) => (againMs === null || !(Number(againMs) >= 0) ? -Infinity
   : Math.min(Number(startMs) - HOSTED_LEAVE_MS, Number(startByMs) - HOSTED_LEAVE_NEEDS_MS, againMs > 0 ? Number(startMs) - 1.5 * againMs - HOSTED_LEAVE_REST_MS : Infinity));
 export const HOSTED_STAY_WORDS = 'The game opens by itself shortly before the start.';
@@ -1104,19 +1135,18 @@ export function tileSteps({ tapped = null, committee = null, join = null } = {})
 export const tileTapFree = (manifest) => !!(manifest && (Number(manifest.resultType) === 2 || handoffEntersInGame(manifest) || dayGameOf(manifest)));
 /**
  * A STAKE LOCKED AND THEN NOT ENTERED, IN A PLAYER'S WORDS (kanban #6902, 2026-12-23: the tile read out seven addresses, and a refused move said "Nothing was paid"
- * with its stake locked): why, and when it comes back - the seats hand a lock that entered nothing back two minutes after the round's entry close (server.js
- * unenteredGraceMs), and the wallet asks them while a page is open. `locked`: whether this page made a lock for it - that alone decides, however the refusal is worded;
+ * with its stake locked): why, and that it comes back. No time of day is named: the seats of today give a lock made to them by name back only at its expiry (kanban #7814). `locked`: whether this page made a lock for it - that alone decides, however the refusal is worded;
  * the wording says why, and it answers when the page does not know. null: nothing was locked, and `why` is no seat's refusal. A lock that some of the seats have already
- * taken for the entry is not theirs to hand back so soon: no time is named then.
- * `entry` is what is known of the entry under that lock, the one rule for all words about it (ARENA_LOCK_ENTRY): 'no' no seat has it, and only then "not taken" is said and a
- * time named; 'maybe' not known yet, and that is said; 'in' it stands, and then the refusal is about something else (its game is open in another tab, no node answers): null. (The developers' and the reserves' parts come back too: in the fee lock since
+ * taken for the entry may still be in.
+ * `entry` is what is known of the entry under that lock, the one rule for all words about it (ARENA_LOCK_ENTRY): 'no' no seat has it, and only then "not taken" is said; 'maybe' not known yet, and that is said; 'in' it stands, and then the refusal is about something else (its game is open in another tab, no node answers): null. (The developers' and the reserves' parts come back too: in the fee lock since
  * protocol 27, reserves.js giftsInFeeLock.)
  */
-export function notTakenWords(why, { closeMs = 0, free = false, locked = null, entry = null } = {}) {
+export function notTakenWords(why, { free = false, locked = null, entry = null } = {}) {
   const s = String(why || ''), some = /did not take this entry's stake lock/.test(s);
   const refused = some || /^(the seats refused the (pick|entry)|the node refused the entry): |^this round is already full \(its seats hold its players\)/.test(s);
   if (free) locked = false;
-  if (!refused && locked !== true) return null;
+  const { reason, stake } = refusalParts(s);
+  if ((!refused && locked !== true) || s.includes(STAKE_ELSEWHERE) || (stake && !reason)) return null;   // the reason says already what becomes of the stake; one with no other reason is a press beside a kept stake, which locked nothing itself
   if (locked === true && entry === 'in' && !some) return null;
   if (locked === true && entry !== 'no' && !some) return 'The round’s nodes have not confirmed your entry yet. If they do not take it, your stake comes back to your wallet by itself. Keep Arena open';
   const said = some ? 'Too few of the round’s nodes have your stake, so your game did not open'
@@ -1126,8 +1156,7 @@ export function notTakenWords(why, { closeMs = 0, free = false, locked = null, e
     : 'The round’s nodes did not take your entry';
   if (locked === false) return said + '. Nothing was staked';
   if (some) return said + '. If they do not take it, your stake comes back to your wallet by itself. Keep Arena open';
-  const at = Number(closeMs) > 0 ? new Date(Number(closeMs) + 180000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : '';
-  return said + `. Your stake comes back to your wallet by itself${at ? ` from about ${at} on` : ' a few minutes after the round closes'}. Keep Arena open until then`;
+  return said + '. Your stake comes back to your wallet by itself while Arena is open in this browser, at the latest once its lock has expired, in about a day';
 }
 /**
  * WHAT THE TILE SAYS (kanban #5988): the game starts from its tile and nothing else is drawn, so every state has its words here. -> { words, done, of, busy, bad };
@@ -1138,8 +1167,9 @@ export function tileWords({ tapped = null, committee = null, join = null, wait =
   if (wait) return { words: wait, done: null, of: 0, busy: true, bad: false };
   if (here && join.state === 'refused') {
     if (/played all \d+ attempts/.test(String(join.why || ''))) return { words: 'You played all of today\u2019s attempts. Come back tomorrow for a new round.', done: null, of: 0, busy: false, bad: false };
-    const back = notTakenWords(join.why, { closeMs: join.entryCloseMs, free: join.free === true, locked: typeof join.locked === 'boolean' ? join.locked : null, entry: join.entry || null }); if (back) return { words: `${back}. Tap to play the next round.`, done: null, of: 0, busy: false, bad: true };
-    return { words: `Could not start: ${join.why || 'the round did not take you'}. Tap to try again.`, done: null, of: 0, busy: false, bad: true };
+    const back = notTakenWords(join.why, { free: join.free === true, locked: typeof join.locked === 'boolean' ? join.locked : null, entry: join.entry || null }); if (back) return { words: `${back}. Tap to play the next round.`, done: null, of: 0, busy: false, bad: true };
+    if (/^(No node this page knows confirms this round|This round does not count all nodes of the network)\./.test(join.why || '')) return { words: join.why, done: null, of: 0, busy: false, bad: true };   // kanban #8013: said as it is
+    return { words: `Could not start: ${String(join.why || 'the round did not take you').replace(/\.+$/, '')}. Tap to try again.`, done: null, of: 0, busy: false, bad: true };
   }
   if (here && join.lockWait) return { words: String(join.lockWait), done: step.done, of: step.of, busy: true, bad: false };
   if (asked && !tapped && note) return { words: /reload this page\.$/.test(note) ? note : `${note}${/[.!?]$/.test(note) ? '' : '.'} Tap to try again.`, done: null, of: 0, busy: false, bad: true };

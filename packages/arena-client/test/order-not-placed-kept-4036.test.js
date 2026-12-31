@@ -13,7 +13,7 @@ import { marketLines } from '../src/market.js';
 
 const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const from = HTML.indexOf("        if (!sent.entries.some((x) => x.status === 201) || (sent.why && /not accepted/.test(sent.why))) {");
-const end = "window.ARENA_JOIN_REFUSED = 'the seats refused the pick: ' + sent.why; return;\n        }\n";
+const end = "refuse('the seats refused the pick: ' + sent.why); return;\n        }\n";
 const to = HTML.indexOf(end, from) + end.length;
 assert.ok(from > 0 && to > from, 'index.html holds the refusal branch of the order submit');
 const BRANCH = HTML.slice(from, to);
@@ -31,7 +31,7 @@ function refuse({ stakeLock }) {
   const ARENACLIENT = { toHex: (x) => x, entryId: () => EID };
   const sent = { ok: false, why: 'not accepted: 4 of the 5 seats needed hold the stake', entries: [{ status: 0 }, { status: 0 }] };
   const run = new Function('window', 'readPicks', 'rememberPick', 'recordOf', 'ARENACLIENT', 'sent', 'early', 'stakeLock', 'entry', 'performance', 'tookEnd',
-    `(() => {\n${BRANCH}})();`);
+    `const refuse = () => {}; (() => {\n${BRANCH}})();`);
   run(window, readPicks, rememberPick, recordOf, ARENACLIENT, sent, EID, stakeLock, {}, { now: () => 0 }, () => {});
   return readPicks();
 }

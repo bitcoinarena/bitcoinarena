@@ -47,11 +47,11 @@ test('an entry the seats hold has its move and salt in sessionStorage before the
   };
   const storage = pageFunction(PAGE, ['window'], [STORAGE_SLICE], 'return { readHidden, rememberHidden };')(window);
   const body = pageFunction(PAGE, ['window', 'ARENACLIENT', 'named', 'joinAs', 'newEntry', 'player', 'stakeLock',
-    'roundWithId', 'performance', 'pressAt', 'rememberHidden'], [POCKET_SLICE, JOIN_SLICE], '})();', 'return (async () => {');
+    'roundWithId', 'performance', 'pressAt', 'rememberHidden', 'nameIt', 'refuseEntry', 'seatsSaid', 'back', 'signedOnce'], [POCKET_SLICE, JOIN_SLICE], '})();', 'return (async () => {');
   // the move is settled at the press and its entry built before the lock (kanban #7803)
   const joinAs = await entryChoice({ id: new Uint8Array(32) }, { hiding: { round: R, move: 1 }, random: (n) => new Uint8Array(n).fill(3), newKey: async () => { throw new Error('no Ed25519 here'); } });
   body(window, ARENACLIENT, named, joinAs, () => ({ stakeMsat: 100000n, commit: joinAs.commit }), { pubkey: new Uint8Array(32), order: 0 },
-    { outpoint: 'x' }, { id: new Uint8Array(32) }, { now: () => 1 }, 0, storage.rememberHidden);
+    { outpoint: 'x' }, { id: new Uint8Array(32) }, { now: () => 1 }, 0, storage.rememberHidden, async (entry) => entry, () => {}, (sent) => sent, null, (entry, proof, sign) => sign());
   await seatHasIt;
   await new Promise((r) => setTimeout(r, 50));
   assert.equal(atSeats.length, 1, 'the entry, with its commitment, went to the seats');

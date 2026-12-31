@@ -118,7 +118,9 @@ test('#5412 the login page gates the hand-over on the node\'s rounds (both the r
   const go = src.slice(src.indexOf('const goNodeSite = async'), src.indexOf('const signed = async'));
   assert.ok(go.indexOf('pocketForNode(') > 0 && go.indexOf('pocketForNode(') < go.indexOf('handoverWallet({ on: pocketOn'), 'decided before the hand-over is made');
   assert.ok(go.includes('...(pocket && pocketOn ? pocket.handover() : {})'), 'no frame fields without the pocket');
-  assert.match(src, /wallet: \(pocket\.on && \(await pocketForNode\(/, 'the framed boot too');
+  // the framed boot (kanban #5414): a framed lobby cannot run a pocket, so a wallet that runs on one is stopped before any frame is booted; the cases are in app-frame-4406.test.js
+  const framed = src.indexOf('chromium: false, says:'), boot = src.indexOf("l.boot({ t: 'boot'");
+  assert.ok(framed > 0 && framed < boot && src.slice(framed, boot).includes('if (stop) { progress(null); stateBad(stop); return; }'), 'the framed path asks about the wallet before its boot');
 });
 
 test('#5414 #6586 one paid round of the pocket rule soon is enough; an older line, a game without a round now, or a free round beside it changes nothing', async () => {

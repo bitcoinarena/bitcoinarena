@@ -5,7 +5,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { hostedLeaveAtMs, hostedEntryLead } from '../src/handoff.js';
+import { hostedLeaveAtMs, hostedEntryLead, HOSTED_FULL_RUN_LEAD_MS } from '../src/handoff.js';
+import { entryOpenUntilMs, isLateJoinRound, lateJoinTick } from '../src/late-join.js';
 import { loadRound } from '../src/game-prefetch.js';
 import { rowMayBeSeated, roundSeatedNow, rowAsSeated, lobbyRowNotOffered } from '../src/lobby.js';
 
@@ -22,6 +23,24 @@ test('the time a stake needs is never less than it was, and more where the files
   const lead = (againMs, coming = false) => hostedEntryLead({ stakeSats: 100, coming, againMs });
   assert.deepEqual([lead(0), lead(0, true), lead(5000), lead(5000, true)], [45000, 80000, 45000, 80000]); assert.deepEqual([lead(18000), lead(18000, true)], [62000, 97000]);
   assert.equal(hostedEntryLead({ stakeSats: 0, againMs: 60000 }), 0);
+});
+// kanban #7606: a round was taken until shortly before its start, and the join then entered 30 s from the tap: the first seconds of the run were gone.
+// The close the page counts to is the one of its listed row (entryOpenUntilMs: 32 s after the start), not the contract's 45 s
+test('where a whole run is asked for, a round that has the lead is entered at its start: no second of the run is gone', () => {
+  const start = 1800000000000, round = { seriesId: new Uint8Array(32), startTimeMs: BigInt(start), entryCloseMs: BigInt(start + 45000) };
+  assert.ok(isLateJoinRound(round), 'the round takes late joins');
+  const close = entryOpenUntilMs(round), lead = hostedEntryLead({ stakeSats: 100, fullRun: true });
+  assert.equal(close, start + 32000);
+  let taken = 0;
+  for (let now = start - 200000; now <= start + 45000; now += 1000) {
+    if (close - now < lead) continue;
+    taken += 1; assert.equal(lateJoinTick(round, now + 5000, 30000).joinTick, 0, `${(start - now) / 1000} s before the start`);
+  }
+  assert.equal(taken, 166, 'every round 35 s or more before its start is still taken');
+  assert.equal(HOSTED_FULL_RUN_LEAD_MS, 67000); assert.equal(lead, 67000);
+  assert.equal(hostedEntryLead({ stakeSats: 100, fullRun: true, coming: true }), 80000);
+  assert.equal(hostedEntryLead({ stakeSats: 100, fullRun: true, againMs: 60000 }), 125000);
+  assert.equal(hostedEntryLead({ stakeSats: 0, fullRun: true, againMs: 60000 }), 0);
 });
 
 const G = hex('1'), asset = (c) => `/asset/${hex(c)}`, SEAT = 'https://s';

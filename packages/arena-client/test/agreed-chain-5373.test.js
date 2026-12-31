@@ -89,8 +89,9 @@ test('#5373 the round\'s committee takes the chain the client agreed at the door
   // genesis plus one block mined on it, the way discovery.test.js builds a chain the mainnet anchor holds
   const { header } = blockOf(hash256, [new Uint8Array(32).fill(7)], { previous: blockHashOf(BITCOIN_MAINNET_GENESIS_HEADER) });
   const both = () => [BITCOIN_MAINNET_GENESIS_HEADER, header];
-  const p1 = () => both(); p1.tag = 'one.example';
-  const p2 = () => both(); p2.tag = 'two.example';
+  const p1 = () => both(); p1.tag = 'https://one.example';
+  const p2 = () => both(); p2.tag = 'https://two.example';
+  headersMod.setKnownSources([p1.tag, p2.tag]);   // the two are nodes this page knows, as on the real page (kanban #7064)
   const chain = await agreedChain([p1, p2], { anchor: blockHashOf(BITCOIN_MAINNET_GENESIS_HEADER) });
   assert.equal(chain.ok, true, chain.why);
   headersMod.forgetAgreedChains();

@@ -67,10 +67,10 @@ export async function giftDonation({ game = null, player = null, recipients, net
       try { k = paidRecordPutIf(storage, found.key, kept); } catch { /* finished below all the same */ }
       return finishGift({ rec: kept, keptKey: k, storage, wallet, federationId, walletOf, wallets, donor, seats, fetch, again: true });
     }
-    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('gift')} (started ${new Date(Number(kept.atMs)).toISOString()}; ${look.why})`), unsure: true };
+    if (look.state !== 'not submitted' && !payAgain) return { ...no('payment', `${paidUnsureWhy('gift', kept.sat)} (started ${new Date(Number(kept.atMs)).toISOString()}; ${look.why})`), unsure: true };
     paidRecordDropIf(storage, found.key, kept);   // kanban #3105: only this record, never one another tab wrote since
   }
-  const rec = { seats: [...(seats || [])], federationId, sat: amt.sat, outputs: outs.length, atMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(),
+  const rec = { seats: [...(seats || [])], federationId, sat: amt.sat, outputs: outs.length, atMs: String(nowMs()), submitted: null, body: null, mark: paidRecordMark(), ...(typeof wallet?.readBacks === 'function' ? { readBacks: wallet.readBacks() } : {}),
     target: player ? GIFT_TO_PLAYER : both ? GIFT_TO_BOTH : game ? GIFT_TO_GAME : GIFT_TO_NETWORK, gameDevPubkey: toHex(player || (game ? game.gameDevPubkey : new Uint8Array(32))),
     gameName: !player && game ? game.gameName : '', origin: !player && origin ? String(origin).slice(0, 64) : '', to };
   rec.submitTag = paidRecordTag(keptKey, rec);   // kanban #4110: the lock client keeps it with the transaction (paySubmittedFor)
@@ -84,7 +84,7 @@ export async function giftDonation({ game = null, player = null, recipients, net
     const why = String(e && e.message || e);
     const look = await paidRecordSubmittedFor(wallet, rec);
     if (look.state === 'not submitted') { paidRecordDropIf(storage, keptKey, rec); return no('payment', why); }
-    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('gift')}`), unsure: true };
+    if (look.state !== 'submitted') return { ...no('payment', `${why}: ${paidUnsureWhy('gift', rec.sat)}`), unsure: true };
     rec.submitted = look.submitted;
   }
   // kanban #3117: never over another tab's gift kept under the key since - beside it then, and finished under that key

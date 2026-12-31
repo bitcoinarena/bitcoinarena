@@ -46,6 +46,11 @@ test('the account: the risk below the button, what it holds said, Delete only on
   a.state.saved = true; a.remove();
   assert.equal(gone, 1);
   assert.match(html(a), /Deleted from this browser - opening the start screen/);
+  // kanban #7958: a payment begun since the question is said, and asked again, before anything is deleted
+  let out = ''; const k = live(AccountCard, { who: '', holds: () => out, onDelete: () => ({ ok: true }), onDeleted: () => gone++ });
+  k.ask(); k.state.saved = true; out = 'A payment is on its way.'; k.remove(); h = html(k);
+  assert.equal(gone, 1); assert.match(h, /<div class="risk">A payment is on its way\.<\/div>/); assert.match(h, /id="arena-acct-go"[^>]* disabled=""/);
+  k.state.saved = true; k.remove(); assert.equal(gone, 2);
 });
 
 test('the confirmed federations with Forget, none said; the community link; the donation and items shares as the page hands them; the debug switch', () => {

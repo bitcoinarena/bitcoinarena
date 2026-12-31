@@ -65,21 +65,27 @@ const askedHosts = (base) => {
  * The node key the seat at `base` proves over a fresh nonce (64 hex, lower case), or null. `verify(sig, msg, key)`: BIP-340. `bound`: only a
  * proof bound to the host asked counts (kanban #3800).
  */
-export async function provenKeyAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
+export const provenKeyAt = async (base, opts) => (await proofAt(base, opts)).key;
+
+// SILENT IS NOT UNPROVEN (kanban #7613): `answered` is true only where the address itself said something about its key - a JSON answer, or 404
+// (it has no such door). A timeout, a failed connection, any other status or a page in place of the answer says nothing of who is there
+const SILENT = Object.freeze({ key: null, answered: false }), NO_PROOF = Object.freeze({ key: null, answered: true });
+async function proofAt(base, { fetcher = fetch, verify, ms = 8000, now = Date.now(), bound = false } = {}) {
   base = seatUrlTrimmed(base);
   const keptAs = `${bound ? 'bound' : 'any'} ${base}`;   // a key proven unbound never stands for a bound ask
   const kept = PROVEN_KEYS.get(keptAs);
-  if (kept && now - kept.at < PROOF_KEEP_MS) return kept.key;
-  if (typeof verify !== 'function') return null;
+  if (kept && now - kept.at < PROOF_KEEP_MS) return { key: kept.key, answered: true };
+  if (typeof verify !== 'function') return NO_PROOF;
   const ahead = PROOFS_ASKING.get(keptAs), own = () => askProof(base, { fetcher, verify, ms, now, bound, keptAs });
   if (!ahead) return own();
-  // one asked ahead is still under way: it counts when it comes, within this caller's own time; this caller asks too once it has waited PROOF_JOIN_MS or it brought none
+  // one asked ahead is still under way: its key counts when it comes, within this caller's own time; this caller asks too once it has waited PROOF_JOIN_MS or it brought none,
+  // and without a key what its own ask heard stands (kanban #7613)
   return new Promise((done) => {
-    let mine = null, open = 1, timer = null, late = null;
-    const end = (k) => { clearTimeout(timer); clearTimeout(late); done(k); };
-    const came = (k) => { open -= 1; if (k) end(k); else if (!mine) ask(); else if (!open) end(null); };
-    const ask = () => { if (mine) return; clearTimeout(timer); open += 1; mine = own(); mine.then(came); };
-    timer = setTimeout(ask, PROOF_JOIN_MS); late = setTimeout(() => end(null), ms);
+    let mine = null, open = 1, timer = null, late = null, heard = SILENT;
+    const end = (p) => { clearTimeout(timer); clearTimeout(late); done(p); };
+    const came = (p) => { open -= 1; if (p.key) end(p); else if (!mine) ask(); else if (!open) end(heard); };
+    const ask = () => { if (mine) return; clearTimeout(timer); open += 1; mine = own(); mine.then((p) => { heard = p; came(p); }); };
+    timer = setTimeout(ask, PROOF_JOIN_MS); late = setTimeout(() => end(heard), ms);
     ahead.then(came);
   });
 }
@@ -121,22 +127,24 @@ export function seatsClockOff({ hosters, verify, fetcher = fetch, ms = 4000, now
   });
 }
 async function askProof(base, { fetcher, verify, ms, now, bound, keptAs }) {
+  let said = SILENT;
   try {
     const nonce = proofNonce();
     const r = await fetcher(`${base}/identity?nonce=${toHex(nonce)}`, { signal: AbortSignal.timeout(ms) });
-    if (!r || !r.ok) return null;
+    if (!r || !r.ok) return r && r.status === 404 ? NO_PROOF : SILENT;
     const j = JSON.parse(await r.text());
+    said = NO_PROOF;
     const key = j && typeof j.node === 'string' ? j.node.toLowerCase() : '';
-    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return null;
+    if (!/^[0-9a-f]{64}$/.test(key) || !/^[0-9a-f]{128}$/i.test(String(j.sig))) return NO_PROOF;
     if (bound) {
       const at = typeof j.at === 'string' ? identityHostKey(j.at) : '';
-      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return null;
-      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return null;
-    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return null;
+      if (!at || !askedHosts(base).has(at) || !/^[0-9a-f]{128}$/i.test(String(j.atSig))) return NO_PROOF;
+      if (!verify(fromHex(String(j.atSig).toLowerCase()), identityBoundDigest(nonce, at), fromHex(key))) return NO_PROOF;
+    } else if (!verify(fromHex(String(j.sig).toLowerCase()), identityProofDigest(nonce), fromHex(key))) return NO_PROOF;
     if (PROVEN_KEYS.size >= PROVEN_KEYS_MAX) PROVEN_KEYS.delete(PROVEN_KEYS.keys().next().value);
     PROVEN_KEYS.set(keptAs, { key, at: now });
-    return key;
-  } catch { return null; }
+    return { key, answered: true };
+  } catch { return said; }
 }
 
 // A PROOF IS A KEY'S, NOT AN ADDRESS'S (kanban #3730, audit client-a8-1-1, the gap in #3574): the signed digest names only the nonce, so a
@@ -189,7 +197,8 @@ const advertKeys = (roots) => {
 };
 
 /**
- * THE SEATS BEHIND A NODE LIST: [{ id, urls, key }] in the list's order. `keys`: the round's node keys (bytes or hex) - a host's URL is a
+ * THE SEATS BEHIND A NODE LIST: [{ id, urls, key, silent }] in the list's order (`silent`: how many of its urls were asked for a proof and
+ * gave no answer, for seatsPossible). `keys`: the round's node keys (bytes or hex) - a host's URL is a
  * seat of its own only when it proves one of them (and no other URL proved the same key: those are one seat). `verify`: BIP-340
  * (the page's curve.verify). `advertised`: the addresses the census adverts name per key (key hex -> URLs; a Map, an object or a function;
  * by default the adverts of the censuses this page checked, noteAdverts; null for none) - where one of a key's URLs is its advert's, the
@@ -208,12 +217,13 @@ export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch
   // proofs are asked only where some host has several URLs - and then of every URL (kanban #3730)
   const asking = want.size > 0 && typeof verify === 'function' && (ask || [...byHost.values()].some((us) => us.length > 1));
   const seats = [];
+  const mute = new Set();
   if (!asking) {
     for (const [host, urls] of byHost) seats.push({ id: `host:${host}`, urls, key: null });
   } else {
-    const proven = await Promise.all(sources.map(async (u) => { const k = await provenKeyAt(u, { fetcher, verify, ms, bound }); if (k && onProven && want.has(k)) onProven(u, k); return k; }));
+    const proven = await Promise.all(sources.map(async (u) => { const p = await proofAt(u, { fetcher, verify, ms, bound }); if (p.key && onProven && want.has(p.key)) onProven(u, p.key); return p; }));
     const byKey = new Map();
-    sources.forEach((u, i) => { const k = proven[i]; if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
+    sources.forEach((u, i) => { const k = proven[i].key; if (!proven[i].answered) mute.add(u); if (k && want.has(k)) { if (!byKey.has(k)) byKey.set(k, []); byKey.get(k).push(u); } });
     const advertOf = advertLookup(advertised);
     const keyed = new Set();
     for (const [k, us] of byKey) {
@@ -229,8 +239,15 @@ export async function seatsOf(nodes, { keys = [], verify = null, fetcher = fetch
   }
   const first = (s) => Math.min(...s.urls.map((u) => order.get(u)));
   return seats.map((s) => ({ ...s, urls: [...s.urls].sort((x, y) => order.get(x) - order.get(y)) }))
-    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key }));
+    .sort((x, y) => first(x) - first(y)).map(({ id, urls, key }) => ({ id, urls, key, silent: urls.filter((u) => mute.has(u)).length }));
 }
+/**
+ * HOW MANY SEATS THESE MAY BE (kanban #7613): what a door that needs `needed` seats to agree caps it by. The live seats share one host, so
+ * when their proofs could not be read they are one seat in seatsOf, and a threshold capped by the seats counted fell from five to one: a single
+ * seat's word was the round's. An address that answered and proved nothing is its host's one seat (#3574); one that was silent may be a seat
+ * of its own.
+ */
+export const seatsPossible = (seats) => seats.reduce((n, s) => n + (s.silent ? s.silent + (s.silent < s.urls.length ? 1 : 0) : 1), 0);
 
 /**
  * ONE SEAT'S VOICE: its URLs' answers as one vote. `answers` are the answers of the seat's URLs; `keyOf(a)` what an answer says, or null

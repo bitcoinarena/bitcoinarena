@@ -353,3 +353,141 @@ test('#6115 Create is free again after an error, and a wallet gone on with shows
   assert.deepEqual(page.shown[0].words, ['words of press 1']);
   assert.equal(await opens(net, name), page.shown[0].seed);
 });
+
+// ---- records under the name that could not be read (kanban #6131): the Sign in button, the words and signed(), each run with a page of stubs
+
+const slice = (from, to) => { const a = VP.indexOf(from), b = VP.indexOf(to, a); assert.ok(a > 0 && b > a, `found: ${from.trim()}`); return VP.slice(a, b); };
+const run = (env, body) => new Function(...Object.keys(env), body)(...Object.values(env));
+const memStore = (m = new Map()) => ({ m, get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, String(v)); return true; }, del: (k) => { m.delete(k); } });
+const unreadKeyOf = (seed) => `arena.sync.unread.${W.walletMarkOf(seed).slice(0, 16)}`;
+const inputs = (values) => { const els = new Map(); return (id) => { if (!els.has(id)) els.set(id, { value: values[id] || '', className: '' }); return els.get(id); }; };
+
+function signInButton(wallet, { name = 'some.name', store = memStore(), uri = null } = {}) {
+  const done = [], refused = [];
+  const env = {
+    $: inputs({ name, pin: PIN }), W: wallet, store, refusal: null, typedNwc: () => ({ uri }), nwc: null, stateOk: () => {}, stateBad: (t) => refused.push(t),
+    stepsList: () => ({ step: () => {}, fail: () => {}, done: () => {} }), servers: async () => ['census'], signed: (seed, how) => done.push({ seed, how }),
+    SIGNIN_PROBE_MS: 1, SIGNIN_LIMIT_MS: 60000, mayHoldShares: () => null, localOk: true,
+  };
+  run(env, VP.slice(VP.indexOf("  $('signin').onclick = async () => {"), VP.indexOf(SIGNIN_END) + SIGNIN_END.length));
+  return { click: () => env.$('signin').onclick(), done, refused, store };
+}
+const answered = (seed, extra = {}) => ({ seed, set: [], needsReshare: false, nwc: null, ...extra });
+
+test('#6131 a password sign-in keeps that records could not be read, and takes it away again once they could', async () => {
+  const seed = rnd(32), other = unreadKeyOf(rnd(32)), store = memStore(new Map([[other, '1']]));
+  let r = answered(seed, { unread: true });
+  const wallet = { ...W, keptAccountServers: () => null, keepAccountServers: () => {}, signInPortableWallet: async () => r };
+  const page = signInButton(wallet, { store });
+  await page.click();
+  assert.equal(page.done.length, 1, page.refused.join(' | '));
+  assert.equal(store.get(unreadKeyOf(seed)), '1');
+  r = answered(seed);
+  await page.click();
+  assert.equal(page.done.length, 2);
+  assert.equal(store.get(unreadKeyOf(seed)), null);
+  assert.equal(store.get(other), '1', 'another wallet\'s stays');
+});
+
+test('#6131 kept servers that answer records-unread are forgotten and all servers asked, once', async () => {
+  const seed = rnd(32), asked = [], forgot = [];
+  const unread = () => Object.assign(new Error('unread'), { code: W.SIGNIN_CODE.UNREAD });
+  let right = true;
+  const wallet = { ...W, keptAccountServers: () => ['kept'], keepAccountServers: () => {}, forgetAccountServers: ({ name }) => forgot.push(name),
+    signInPortableWallet: async ({ servers }) => { asked.push(servers[0]); if (right && servers[0] === 'census') return answered(seed); throw unread(); } };
+  const page = signInButton(wallet);
+  await page.click();
+  assert.deepEqual(asked, ['kept', 'census']);
+  assert.deepEqual(forgot, ['some.name']);
+  assert.equal(page.done.length, 1, page.refused.join(' | '));
+  right = false; asked.length = 0;
+  await page.click();
+  assert.deepEqual(asked, ['kept', 'census']);
+  assert.deepEqual(page.refused, ['unread']);
+});
+
+// a wallet of 2 of 2 is never written anew (#7982): nothing is tried, and the words promise no later try
+test('#6131 a wallet kept on two nodes is not re-shared and says why; three nodes are re-shared as before', async () => {
+  const tried = [];
+  const press = async (signedIn, uri = null) => {
+    const wallet = { ...W, keptAccountServers: () => null, keepAccountServers: () => {}, signInPortableWallet: async () => answered(rnd(32), signedIn),
+      resharePortableWallet: async (o) => { tried.push(o.signedIn.count); return { set: [] }; } };
+    const page = signInButton(wallet, { uri });
+    await page.click();
+    assert.equal(page.done.length, 1, page.refused.join(' | '));
+    return page.done[0].how;
+  };
+  const two = { threshold: 2, count: 2 };
+  assert.equal(await press({ ...two, needsReshare: true }), 'Signed in. This wallet is kept on two nodes only, so its backup cannot be changed.');
+  assert.equal(await press(two, 'nostr+walletconnect://new'), 'Signed in. This wallet is kept on two nodes only, so your wallet connection was not saved in it.');
+  assert.equal(await press({ ...two, needsReshare: true }, 'nostr+walletconnect://new'), 'Signed in. This wallet is kept on two nodes only, so your wallet connection was not saved in it.');
+  assert.equal(await press(two), 'Signed in.');
+  assert.equal(await press({ ...two, nwc: 'nostr+walletconnect://kept' }, 'nostr+walletconnect://kept'), 'Signed in.');
+  assert.deepEqual(tried, []);
+  assert.equal(await press({ threshold: 2, count: 3, needsReshare: true }), 'Signed in. Your wallet backups were refreshed.');
+  assert.deepEqual(tried, [3]);
+});
+
+function wordsButton({ name = 'some.name', store = memStore(), seed = rnd(32), unlock = async () => {} } = {}) {
+  const calls = [], forgot = [];
+  const env = {
+    $: inputs({ name }), refusal: null, seedFromPhrase: () => ({ ok: true, seed }), typedNwc: () => ({ uri: null }), nwc: null, stateBad: () => {}, say: () => {}, store,
+    W: { ...W, keepWalletMark: () => true, forgetAccountServers: (o) => forgot.push(o.name), unlockPortableWallet: unlock },
+    servers: async () => [], signed: (s, how, wait) => calls.push({ how, wait }),
+  };
+  run(env, slice("  $('words-go').onclick = () => {", '  // LOGIN WITH NOSTR'));
+  return { click: () => env.$('words-go').onclick(), calls, forgot, store, seed };
+}
+
+test('#6131 a sign-in by words takes the unread notice away and, with a name typed, hands the unlock to signed() and forgets the kept servers once a server took it', async () => {
+  let unlocked = false;
+  const page = wordsButton({ unlock: async (o) => { await 0; unlocked = true; o.onOwner(); } });
+  page.store.set(unreadKeyOf(page.seed), '1');
+  page.click();
+  assert.equal(page.store.get(unreadKeyOf(page.seed)), null);
+  assert.equal(page.calls.length, 1);
+  await page.calls[0].wait;
+  assert.equal(unlocked, true, 'what signed() gets ends when the unlock ends');
+  assert.deepEqual(page.forgot, ['some.name']);
+  const bare = wordsButton({ name: '' });
+  bare.store.set(unreadKeyOf(bare.seed), '1');
+  bare.click();
+  assert.equal(bare.store.get(unreadKeyOf(bare.seed)), null);
+  assert.deepEqual(bare.forgot, []);
+  assert.equal(bare.calls[0].wait, null, 'without a name nothing is waited for');
+});
+
+function signedPage() {
+  const moves = [], timers = [];
+  const env = {
+    nostrIn: null, seedMade: null, newWalletMs: 0, hex: (b) => toHex(b), say: () => {}, rememberKv: null, $: inputs({}), pocket: null,
+    redirectMode: true, checked: { listText: 'x' }, goNodeSite: () => moves.push('node'), runApp: () => moves.push('app'), setTimeout: (f, ms) => timers.push({ f, ms }),
+  };
+  const page = run(env, `let seed = null;\n${slice('  const signed = async (', '  // EVERY STEP OF A SIGN-IN')}\nreturn { signed, out: () => { seed = null; } };`);
+  return { ...page, moves, timers };
+}
+const turn = () => new Promise((r) => setImmediate(r));
+
+test('#6131 signed() waits for the unlock before the page moves on, 4 seconds from the server list and at most 8, and only when there is one', async () => {
+  let end;
+  const quick = signedPage(), going = quick.signed(rnd(32), 'how', new Promise((r) => { end = r; }));
+  await turn();
+  assert.deepEqual(quick.moves, [], 'not before the unlock ended');
+  end(); await going;
+  assert.deepEqual(quick.moves, ['node']);
+
+  const slow = signedPage(), waiting = slow.signed(rnd(32), 'how', new Promise(() => {}));
+  await turn();
+  assert.deepEqual(slow.timers.map((t) => t.ms).sort(), [4000, 8000]);
+  slow.timers.find((t) => t.ms === 4000).f(); await waiting;
+  assert.deepEqual(slow.moves, ['node']);
+
+  const left = signedPage(), going2 = left.signed(rnd(32), 'how', new Promise((r) => { end = r; }));
+  await turn(); left.out(); end(); await going2;
+  assert.deepEqual(left.moves, [], 'logged out meanwhile: no move');
+
+  const plain = signedPage();
+  await plain.signed(rnd(32), 'how');
+  assert.deepEqual(plain.moves, ['node']);
+  assert.deepEqual(plain.timers, []);
+});

@@ -337,7 +337,7 @@ export async function keptLockHand({ handoff, entryHex, lockOf, nodes = keptMove
     if (now() > untilMs) return { ok: false };
     await sleep(KEPT_MOVE_AWAY_MS);
   }
-  const eid = fromHex(entryHex), held = new Set(), got = lockOf(entry.playerPubkey), kept = got && got.kept;
+  const eid = fromHex(entryHex), held = new Set(), stake = new Set(), got = lockOf(entry.playerPubkey), kept = got && got.kept;
   if (!kept || (kept.entry && kept.entry !== entryHex)) return { ok: false };
   if (kept.committedTo === entryHex) return { ok: true, held: needed };
   let refused = false, said = false;
@@ -348,10 +348,12 @@ export async function keptLockHand({ handoff, entryHex, lockOf, nodes = keptMove
     for (let pause = 1000; now() < untilMs && !refused; pause = Math.min(pause * 1.5, 5000)) {
       const again = lockOf(entry.playerPubkey); if (again && again.kept.state === 'refused') { refused = true; break; }
       await Promise.all(doors.filter(([d]) => !took.has(d)).map(async ([door, fields]) => { const r = await handLock({ entryId: eid, fields, nodes: [node], needed: 1, fetcher, door }); if (r.committed) took.add(door); }));
-      if (took.has('lock') && !held.has(node)) { held.add(node); if (onHeld) { try { onHeld(held.size); } catch { /* the page's own */ } } if (held.size >= needed && !said) { said = true; if (got.committed) { try { got.committed(eid); } catch { /* the page's bookkeeping */ } } } }
+      if (took.has('lock')) stake.add(node);
+      // a seat counts once it has the fee lock too: without it the stake is not in (kanban #7814)
+      if (took.size === doors.length && !held.has(node)) { held.add(node); if (onHeld) { try { onHeld(held.size); } catch { /* the page's own */ } } if (held.size >= needed && !said) { said = true; if (got.committed) { try { got.committed(eid); } catch { /* the page's bookkeeping */ } } } }
       if (took.size === doors.length) return;
       await sleep(pause);
     }
   }));
-  return refused && !held.size ? { ok: false, refused: true } : { ok: held.size >= needed, held: held.size };
+  return refused && !stake.size ? { ok: false, refused: true } : { ok: held.size >= needed, held: held.size };
 }

@@ -74,7 +74,7 @@ function lobby({ version = 15, gameName = 'nextblock', server = seat(), loads = 
     loadsFirst, loadWords, takesAstc: () => false,
     loadRound: round || ((o) => loadRound({ right: null, ...o, fetcher: server.fetcher, rounds, loads })),
     loadScreen: (o) => loadScreen({ ...o, doc: document, now: () => w.now, every: (f) => { w.screen.add(f); return f; }, stop: (f) => w.screen.delete(f) }) };
-  const window = { ARENA_HOSTED_QUIET: G, ARENA_GAME_FAMILY: [], ARENA_LOBBY_ROWS: [], ARENA_JOIN: null, ARENA_HOSTED_READY: () => ({ go: true, why: '' }), ARENA_PAID_PICK: (id) => ({ id, why: '' }),
+  const window = { ARENA_STAKE_WORDS: (_, said) => said, ARENA_HOSTED_QUIET: G, ARENA_GAME_FAMILY: [], ARENA_LOBBY_ROWS: [], ARENA_JOIN: null, ARENA_HOSTED_READY: () => ({ go: true, why: '' }), ARENA_PAID_PICK: (id) => ({ id, why: '' }),
     ARENA_GAMES_FULL: [{ id: G, manifest: { gameName, version } }], ARENA_HOSTED_COMMITTEE: async () => [], ARENA_HOSTERS_OF: async () => [{ origin: SEAT }],
     ARENA_LOBBY_ACT: { join: (id) => { w.joined.push(id); window.ARENA_JOIN = { round: id, state: 'joining', stage: '' }; } }, ArenaText: { say: (e, t) => { if (e) e.textContent = t; } }, addEventListener: (k, f) => { if (k === 'pageshow') w.shown = f; } };
   const box = { window, document, ARENACLIENT: C, rowHosted: () => true, console: { log() {}, warn() {} }, Date: { now: () => w.now }, setInterval: (f) => { w.ticks.push(f); return 1; }, clearInterval() {}, setTimeout: (f) => f(), URLSearchParams, Promise, Uint8Array, Set, Map, JSON, Math, Number, String, Object, Array, BigInt, Event: class {},

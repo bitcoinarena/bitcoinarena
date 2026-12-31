@@ -28,7 +28,7 @@ import { objectionWindowAllowed } from '../../arena-protocol/src/constants.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { isCompressedPoint } from '../../arena-protocol/src/point.js';
 import { advertInTransaction } from '../../arena-protocol/src/census.js';
-import { httpProvider, headerSources, HEADER_SOURCES_ASKED } from './headers.js';
+import { httpProvider, headerSources, HEADER_SOURCES_ASKED, headerSourceKey, builtInUnasked } from './headers.js';
 import { agreedChainFor, seatedCensusFor } from './committee.js';   // kanban #4174: the beacon from the agreed headers (a call-time import: committee.js imports this file)
 import { beaconFromChain } from '../../arena-protocol/src/beacon.js';
 export { headerSources, HEADER_SOURCES_ASKED };
@@ -323,7 +323,7 @@ const seriesAside = (one) => { if (seriesBeside.size >= SERIES_AT_ONCE) { series
 const seriesOver = (one) => { if (!seriesBeside.delete(one)) { seriesLate.delete(one); seriesDone(); } else if (seriesLate.size) seriesAside(seriesLate.values().next().value); };
 const seriesIsSilent = (node) => Date.now() - (seriesSilent.get(node) ?? -Infinity) < SERIES_SILENT_MS;
 // `calm` the lobby's many reads; without it somebody waits (a reveal has 10 s, a join): that read takes no place in the line, and after SEAT_AHEAD_MS all the seats are asked
-async function seriesFromSeats(id, nodes, fetcher, calm) {
+async function seriesFromSeats(id, nodes, fetcher, calm, onlySilent = () => {}) {
   const order = [...nodes].sort((a, b) => (seriesIsSilent(a) - seriesIsSilent(b)) || ((b === seriesSeat) - (a === seriesSeat)));
   const read = async (node, signal, lost = () => null) => {
     let r;
@@ -339,31 +339,35 @@ async function seriesFromSeats(id, nodes, fetcher, calm) {
   };
   if (!calm) return firstOfSeats(order, (node, stop) => read(node, endedBy(stop, SERIES_READ_MS), lostRead));
   return new Promise((done) => {
-    const left = [...order], mine = new Set(); let running = 0, tries = 0, over = false;
+    const left = [...order], mine = new Set(); let running = 0, lateSeats = 0, over = false;
     const end = (t) => { over = true; for (const x of mine) x.stop.abort(); done(t); };
+    const saidNo = () => { if (!over && !left.length && [...mine].every((x) => x.silent)) onlySilent(); };
     const next = async () => {
       if (over || !left.length) return;
       running += 1;
       await seriesTurn();                       // the time of silence counts from the ask, not from its place in the line
       if (over || !left.length || SERIES_KEPT.has(id)) { seriesDone(); running -= 1; if (!over && SERIES_KEPT.has(id)) end(SERIES_KEPT.get(id)); else if (!over && !running) end(null); return; }
       const node = left.splice(Math.max(0, left.findIndex((n) => !seriesIsSilent(n))), 1)[0], one = { stop: new AbortController(), passed: false };
-      mine.add(one); tries += 1;
-      const silent = setTimeout(() => { seriesSilent.set(node, Date.now()); seriesAside(one); }, SEAT_AHEAD_MS), late = setTimeout(() => one.stop.abort(), SERIES_READ_MS);
-      // the next seat, after a longer wait each time: on a slow line every seat is late. With no room beside the line the series gives up its own oldest read for it
+      mine.add(one);
+      const silent = setTimeout(() => { seriesSilent.set(node, Date.now()); one.silent = true; lateSeats += 1; seriesAside(one); saidNo(); }, SEAT_AHEAD_MS), late = setTimeout(() => one.stop.abort(), SERIES_READ_MS);
+      // the next seat, after a longer wait for each seat that was late: on a slow line every seat is. One that said no at once adds nothing (kanban #7859). With no room beside the line the series gives up its own oldest read for it
       const ahead = setTimeout(() => {
         if (over || !left.length) return;
         if (seriesBeside.size >= SERIES_AT_ONCE) { const old = [...mine].find((x) => seriesBeside.has(x) || seriesLate.has(x)); if (old) { old.passed = true; old.stop.abort(); } }
         next();
-      }, SERIES_NEXT_MS * 2 ** Math.min(2, tries - 1));
+      }, SERIES_NEXT_MS * 2 ** Math.min(2, lateSeats));
       const t = await read(node, one.stop.signal);
       clearTimeout(silent); clearTimeout(late); clearTimeout(ahead);
       running -= 1; mine.delete(one); seriesOver(one);
       if (over) return;
-      if (t) end(t); else if (left.length) { if (!one.passed) next(); } else if (!running) end(null);
+      if (t) end(t); else if (left.length) { if (!one.passed) next(); } else if (!running) end(null); else saidNo();
     };
     if (left.length) next(); else done(null);
   });
 }
+const SERIES_ONLY_SILENT = new Map();
+/** Resolves once every seat but silent ones said it does not hold the series; the calm read under way goes on. Never, when no calm read is under way. */
+export const seriesOnlySilent = (id) => { const x = SERIES_ONLY_SILENT.get(id); return x ? x.said : new Promise(() => {}); };
 export async function seriesTemplateOf(id, nodes, fetcher = fetch, calm = false) {
   // AN URGENT CALLER NEVER WAITS FOR A CALM READ (critic of #6024: a reveal after a reload joined the lobby's slow read of the same series, 9 s with four silent seats where
   // it had its round after 1 s): it reads for itself. A calm one takes whichever read is under way
@@ -375,13 +379,15 @@ export async function seriesTemplateOf(id, nodes, fetcher = fetch, calm = false)
     if (!going) break;
     await going;
   }
+  const alone = {}; alone.said = new Promise((go) => { alone.go = go; });
+  if (calm) SERIES_ONLY_SILENT.set(id, alone);
   const mine = (async () => {
     // a browser cache that does not answer holds nobody (critic of #6024)
-    const t = await Promise.race([seriesStored(id), new Promise((go) => setTimeout(go, calm ? SERIES_STORED_MS : SERIES_STORED_MS / 4))]) || await seriesFromSeats(id, nodes, fetcher, calm);
+    const t = await Promise.race([seriesStored(id), new Promise((go) => setTimeout(go, calm ? SERIES_STORED_MS : SERIES_STORED_MS / 4))]) || await seriesFromSeats(id, nodes, fetcher, calm, alone.go);
     if (t) return seriesKeep(id, t);
     SERIES_MISSED.set(missKey, Date.now()); if (SERIES_MISSED.size > 256) SERIES_MISSED.delete(SERIES_MISSED.keys().next().value);
     return null;
-  })().catch(() => null).finally(() => { if (SERIES_ASKING.get(mineKey) === mine) SERIES_ASKING.delete(mineKey); });
+  })().catch(() => null).finally(() => { if (SERIES_ASKING.get(mineKey) === mine) SERIES_ASKING.delete(mineKey); if (SERIES_ONLY_SILENT.get(id) === alone) SERIES_ONLY_SILENT.delete(id); });
   SERIES_ASKING.set(mineKey, mine);
   return mine;
 }
@@ -393,16 +399,18 @@ export async function seriesTemplateHashed(id, nodes, fetcher = fetch) {
   const { seriesCutFrom, ...hashed } = t; return hashed;
 }
 const ROUND_ANSWER_MAX = 64 * 1024;   // kanban #3848: as the seats' own GET /round read (game-market.js, #1829)
-export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = false } = {}) {
-  const kept = ROUNDS_KEPT.get(id);
+/** `keep` false: asked of the seats and neither taken from the kept contracts nor put there - for the lobby, which keeps one only once its nodes have signed for it (lobby.js, kanban #6991) */
+export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, calm = false, keep = true } = {}) {
+  const kept = keep ? ROUNDS_KEPT.get(id) : null;
   if (kept) return { contract: kept.contract, from: kept.from, refused: [], kept: true };
   const clock = () => (nowMs === null ? Date.now() : nowMs);
   const seenInFlight = new Set();
   let lastInFlightError = null;
   // the same for a round (critic of #6024): only a calm caller waits for the lobby's calm read
-  const mineKey = calm ? `calm ${id}` : id, under = () => ROUNDS_ASKING.get(id) || ROUNDS_ASKING.get(mineKey);
+  const mineKey = !keep ? `unkept ${id} ${nodes.length === 1 ? nodes[0] : ''}` : calm ? `calm ${id}` : id, under = () => (keep && ROUNDS_ASKING.get(id)) || ROUNDS_ASKING.get(mineKey);
   while (under()) {
     const inflight = under();
+    if (!keep) return inflight.promise;   // two reads of the lobby at once share the ask
     try { await inflight.promise; } catch (e) { lastInFlightError = e; }
     for (const sk of inflight.tried) seenInFlight.add(sk);
     const keptAfter = ROUNDS_KEPT.get(id);
@@ -418,7 +426,7 @@ export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, cal
     try {
       const refused = [], asked = new Set();
       const got1 = await firstOfSeats(nodes, async (node, stop) => {
-        const keptNow = ROUNDS_KEPT.get(id);
+        const keptNow = keep ? ROUNDS_KEPT.get(id) : null;
         if (keptNow) return { contract: keptNow.contract, from: keptNow.from, refused: [], kept: true };
         const sk = seatKey(node);
         if (asked.has(sk) || seenInFlight.has(sk)) return null;
@@ -463,7 +471,10 @@ export async function fetchRound(id, nodes, { fetcher = fetch, nowMs = null, cal
             if (!chk.ok) { refused.push(`${node}: ${chk.why}`); return null; }
           }
           clearRound404(id, node);
-          keepRoundContract(id, contract, node);
+          // one the lobby proved while this answer was on its way stands: this one is a single seat's word on the nodes (kanban #6991)
+          const proven = keep ? ROUNDS_KEPT.get(id) : null;
+          if (proven) return { contract: proven.contract, from: proven.from, refused: [], kept: true };
+          if (keep) keepRoundContract(id, contract, node);
           return { contract, from: node, refused };
         } catch (e) {
           refused.push(`${node}: ${e.message}`);
@@ -1467,6 +1478,7 @@ async function readJoin(named, fetcher) {
         return hex;
       })();
 
+  const headerProvider = (u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) });
   return {
     round: contract,
     roundIdHex: named.round,
@@ -1479,7 +1491,9 @@ async function readJoin(named, fetcher) {
     nodes: named.nodes,
     federation: named.federation,
     chain: {
-      headers: headerSources(named.chainFrom).map((u) => httpProvider(u.replace(/\/+$/, '') + '/headers', { tag: sourceKey(u) })),
+      headers: headerSources(named.chainFrom).map(headerProvider),
+      pageRead: true,   // kanban #7064: headerSources puts nodes this page was built with into the list; one of them has to confirm the chain (directory.js)
+      moreHeaders: (asked) => builtInUnasked(named.chainFrom, new Set(asked.map(headerSourceKey))).map(headerProvider),   // kanban #8019: the built-in ones not drawn, when the drawn ones settle nothing
       // what picks the bonds below: a list naming other seats than the committee has them read again before a lock (seated-list.js, kanban #6990)
       seatsRead: contract.nodes, bond: named.bond,
       // EVERY COMMITTEE SEAT FOUND, UP TO COMMITTEE_BONDS_ASKED, each with the /bond it answered; the named bond when none did
@@ -1646,7 +1660,7 @@ export function playerFor(round, { seed, curve, order = 0 } = {}) {
  * hands over and its amount the entry's own fee - or none. A fee lock that is not
  * that is refused here, so the page never names one a signer node would refuse.
  */
-function feeLockOf(stakeLock, round) {
+function feeLockOf(stakeLock, want) {
   const f = stakeLock && stakeLock.feeLock;
   if (!f) return null;
   if (!(f.preimage instanceof Uint8Array) || f.preimage.length !== 32 || f.preimage.every((b) => b === 0))
@@ -1654,7 +1668,6 @@ function feeLockOf(stakeLock, round) {
   if (!f.fields || !f.fields.paymentImage || f.fields.paymentImage.kind !== 'hash'
     || toHex(f.fields.paymentImage.bytes) !== toHex(sha256(f.preimage)))
     throw new Error('that fee lock is not locked to H(F) of the F it hands over');
-  const want = entryFeeMsat(stakeOf(round), feeBpsForRound(round));
   if (f.fields.amountMsat !== want) throw new Error(`that fee lock holds ${f.fields.amountMsat} msat and the entry's fee is ${want}`);
   return f;
 }
@@ -1822,7 +1835,7 @@ export function fillEntry({ round, entry, stakePoint }, { stakeLock = null, join
   if (stakeLock && stakePoint && !(stakeLock.fields && stakeLock.fields.paymentImage
     && toHex(stakeLock.fields.paymentImage.bytes) === toHex(stakePoint)))
     throw new Error('that lock is not to this stake\'s point, so it is not this entry\'s lock');
-  const feeLock = feeLockOf(stakeLock, round), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
+  const feeLock = feeLockOf(stakeLock, entry.feeMsat), at = (o) => ({ txid: o.txid, outIdx: BigInt(o.outIdx) });
   const donations = (stakeLock && Array.isArray(stakeLock.donations) && stakeLock.donations) || [], reserve = donations.find((d) => d.reserve), given = donations.filter((d) => !d.reserve);
   return {
     ...entry,

@@ -15,18 +15,22 @@ async function order(at, { skew = 0, seatsSay = true, handoutSays = true, period
   const w = { locked: 0, funded: 0, asked: 0 }; let now = OPEN + at; const Clock = class extends Date { static now() { return now + skew; } };
   const round = { entryCloseMs: BigInt(OPEN + PERIOD), federationId: new Uint8Array(32) }, named = { round, roundIdHex: 'ab'.repeat(32), nodes };
   const window = { ARENA_JOIN: { round: named.roundIdHex, state: 'joining' }, ARENA_HOSTERS_OF: () => [], ARENA_HOSTED_COMMITTEE: () => (hang ? new Promise(() => {}) : Promise.resolve([])), ARENA_CURVE: {}, ...(seen ? { ARENA_LOCK_MS_SEEN: seen } : {}) };
-  const C = { seatsClockOff: async () => signed, marketForRound: () => ({ periodMs: BigInt(period) }), toHex: () => 'aa', fromHex: () => new Uint8Array(32), isLateJoinRound: () => false, sharesNeededFor: () => 5, lockLine: () => '',
+  const C = { roundPays: () => true, roundKnown: async () => ({ ok: true }), censusConfirmed: () => true,   // kanban #8013: an honest round
+    seatsClockOff: async () => signed, marketForRound: () => ({ periodMs: BigInt(period) }), toHex: () => 'aa', fromHex: () => new Uint8Array(32), isLateJoinRound: () => false, sharesNeededFor: () => 5, lockLine: () => '',
     lockStake: async () => { w.locked += 1; w.lockedAt = now - OPEN; return { outpoint: { txid: 0, outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
   const fetch = async (u, o = {}) => { w.asked += 1; if (!seatsSay) throw new Error('down'); if (silent.some((n) => u.startsWith(n + '/'))) return new Promise((_, no) => { const end = setTimeout(() => no(new Error('no answer')), 1500); if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(end); no(new Error('aborted')); }); }); return Response.json({ nowMs: now, wants: {} }); };
-  const src = `${PAGE.includes('const MARKET_OPEN_ROOM_MS') ? cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT') : ''}
+  const src = `const pressed = window.PRESSED = {}, refuse = (why) => { pressed.refused = window.ARENA_JOIN_REFUSED = why; }; const whoseLock = {};
+    const location = { origin: 'https://page.example' };
+    ${cut('    const roundKnown = (roundIdHex, round)', '    function prepRound(')}
+${PAGE.includes('const MARKET_OPEN_ROOM_MS') ? cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT') : ''}
     return (async () => { const pays = true, thisJoin = window.ARENA_JOIN, reuse = null, stake = {}, claimKey = null, player = { pubkey: 'k' }, signerNodes = null, committedTo = null, namedIn = null, depositEl = null, stageEl = null;
-      const press = { chosen: { limitPrice: 60000, orderExpiryMs: ${expiry} } }, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
+      const press = { chosen: { limitPrice: 60000, orderExpiryMs: ${expiry} } }, keptPress = () => null, newStake = true, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
       ${cut('      const marketHere = (() => {', '      // AN ORDER\'S OWN AMOUNT')}
       const put = { ok: true, seatCloseAtMs: ${handoutSays} ? Number(named.round.entryCloseMs) + (Date.now() - seatsNow()) : null }, funding = fund();
       if (reuse) {
       ${cut('          } else try {\n            // THE DEPOSIT ASKED AT THE START OF THE JOIN', '          // AND WHAT THE COLLECT NEEDS AFTER THE WINDOW')} })();`;
   await new Function('window', 'ARENACLIENT', 'named', 'Date', 'fetch', 'console', 'fund', 'seatsNow', src)(window, C, named, Clock, fetch, { log() {}, warn() {}, error() {} }, async () => { w.funded += 1; now += fundingMs; return {}; }, () => now);
-  return { ...w, why: window.ARENA_JOIN_REFUSED || null, named, seatsNow: now };
+  return { ...w, why: window.PRESSED.refused || null, named, seatsNow: now };   // the reason as the press hears it, which the confirmation waits for
 }
 
 /** The entry's signed end, by the page's own two statements: counted again when the entry is made, then as the entry carries it. */

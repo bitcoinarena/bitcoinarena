@@ -105,7 +105,7 @@ test('#5129 the configuration survives a WebKit that dropped the Cache Storage e
     clients: { matchAll: async () => [] }, addEventListener: () => {} };
   const fetchFn = async (r) => { const u = new URL(typeof r === 'string' ? r : r.url); const b = files[u.pathname.slice(6) || 'index.html']; return b ? new Response(b, { status: 200, headers: { 'content-type': 'text/html' } }) : new Response('no', { status: 404 }); };
   const ctx = vm.createContext({ self, caches, indexedDB, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, TextDecoder, DataView, BigInt, Uint8Array, Array, Number, String, Math, Date, JSON,
-    module: { exports: null }, decodeURIComponent, atob, Set, Promise, setTimeout });
+    module: { exports: null }, decodeURIComponent, atob, Set, Promise, setTimeout, clearTimeout });
   vm.runInContext(SRC, ctx);
   const sw = ctx.module.exports;
   const ok = await sw.configure({ list, selfHash: sha(files['verify-sw.js']) });

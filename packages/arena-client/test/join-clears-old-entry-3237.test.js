@@ -17,8 +17,8 @@ const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 
 // the join's head as the page has it: up to the round read (a stand-in that names no round ends it there)
 const headSrc = (() => {
-  const a = PAGE.indexOf('    async function joinTheRoundIfOneWasNamed() {');
-  const cut = '      const named = await ARENACLIENT.joinFromQuery(location.search);\n      if (!named) return;\n';
+  const a = PAGE.indexOf('    async function joinTheRoundIfOneWasNamed(');
+  const cut = '      const named = await ARENACLIENT.joinFromQuery(beside ? beside.search : location.search);\n      if (!named) return;\n';
   const b = PAGE.indexOf(cut, a);
   assert.ok(a > 0 && b > a, 'the page has joinTheRoundIfOneWasNamed and its round read');
   return PAGE.slice(a, b + cut.length) + '    }\n';

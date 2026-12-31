@@ -25,12 +25,14 @@ import { restorePoints, usedMarks, pocketWord } from './wallet-point.js';
 import { readBorn } from './wallet-born.js';
 import { frameDues, frameSent } from './frame-dues.js';
 import { frameEarlier } from './frame-earlier.js';
+import { collectFacts } from './collect-facts.js';
 import { EARLIER_HELP, earlierLine } from './stake-back-words.js';
 import { locksTakenUntilMs } from './lock-return.js';
 import { claimPocketsAfterSlash, claimWords } from './pocket-claims.js';
 import { inviteFederationId, federationIsKnown, federationStatuses } from './federations.js';
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { bondMinDefaultSats } from '../../arena-protocol/src/census-median.js';
+import { frameRoutes } from './second-route.js';
 
 const SELF = location.origin;
 const NODES_KEY = 'arena.wallet.nodes', INVITE_KEY = 'arena.wallet.invite';
@@ -188,6 +190,7 @@ function settleFederation(player, seedHex, named, before) {
 const DEPOSIT_CLAIM_MS = 600000, DEPOSIT_WORD_MS = 20000;
 const payableUntil = (d) => { let until = Number(d.atMs || 0) + 3600000; try { const i = decodeBolt11(d.invoice); until = (i.timestamp + i.expirySecs) * 1000; } catch { /* no invoice kept: an hour, as they are made */ } return until; };
 const RECHECK_KEY = 'arena.wallet.recheck.', RECHECK_AGAIN_MS = 600000;
+const ROUTES = typeof location !== 'undefined' && typeof fetch === 'function' ? frameRoutes({ scope: globalThis, href: location.href, storage: (() => { try { return localStorage; } catch { return null; } })(), fetch: (...a) => fetch(...a), setTimeout }) : null;   // kanban #8110
 // WHAT CAME IN OVER THE WIRE (kanban #6019): the lock client reads the federation over WebSockets, which the browser's own timings do not count
 const WIRE = { bytes: 0 };
 if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = class extends globalThis.WebSocket {
@@ -196,7 +199,7 @@ if (typeof globalThis.WebSocket === 'function') globalThis.WebSocket = class ext
 // ONE LOCK CLIENT FOR THE FRAME'S LIFE (kanban #6823): its default() looks whether it runs only before it loads, so two callers at once started it twice, and the second start took the
 // first one's memory from under the open wallet ("memory access out of bounds", the balance gone). One promise for every caller; a load that failed is tried again by the next
 let lockLoading = null;
-const lockClient = () => { if (!lockLoading) lockLoading = (async () => { const lock = await import(new URL('blwp_lock_client.js', location.href).href); if (typeof lock.default === 'function') await lock.default(); return lock; })().catch((e) => { lockLoading = null; throw e; }); return lockLoading; };
+const lockClient = () => { if (!lockLoading) lockLoading = (async () => { if (ROUTES) await ROUTES.ready(); const lock = await import(new URL('blwp_lock_client.js', location.href).href); if (typeof lock.default === 'function') await lock.default(); return lock; })().catch((e) => { lockLoading = null; throw e; }); return lockLoading; };
 useRestorePoints(restorePoints({ curve: pageCurve }));   // kanban #6019
 const MARKS = usedMarks({ curve: pageCurve }), RUNS = pocketWord({ curve: pageCurve }), BORN_LATE_MS = 600000;
 const PLAIN_KEY = 'arena.wallet.plain.';   // + player: '1' this copy was opened as new, never read back; 'look' something of it was taken elsewhere: read back at the next quiet moment
@@ -448,14 +451,11 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
     if (look.payout.state === 'gone') main.takenElsewhere();
     const got = await collectIntoPlayerWallet({ look, round, roundId, invite, seed, curve: pageCurve, LockClient: lock.LockClient, storage: localStorage, nodes: endpoints, order });
     if (got.got && [got.got.payout, got.got.stake, got.got.refund].some((x) => x && x.ok)) main.used();   // the player's other copies hear of it now: nobody may ask for the balance before this tab is closed
-    // nothing known of it, on the word of more than two thirds of the round's own seats, listed here (kanban #5414: one listed seat was enough) and drawn - never because they could not be reached
-    const own = (nodes || []).filter((n) => contract.nodes.some((k) => toHex(k) === String(n.node).toLowerCase())), none = own.filter((n) => String(look.settledWhy).includes(`${n.endpoint}: NONE`)).length;
-    // did those seats answer where a lock of this key is (lookOwed's word a seat: its address and how many it named; an error or a status is no answer)
-    const said = (look.lockAnswers && look.lockAnswers.said) || [], heard = own.filter((n) => { const at = `${n.endpoint.replace(/^https?:\/\//, '').slice(0, 40)} `; return said.some((x) => x.startsWith(at) && /^\d{1,2}$/.test(x.slice(at.length))); }).length;
     // what this round paid this key, whoever asked first (kanban #6823: the frame's own minute pass had it, and a lobby asking after that read "nothing"). A payout that is gone went to this
     // very key; a stake that is gone may have gone to the pool, so only one this frame took itself is named. `open`: whether there is a payout is not decided yet
     const took = (x, how) => (['owed', 'collected'].includes(x.state) && (how === undefined || (x.how === 'refund') === how) ? BigInt(x.msat || 0n) : 0n);
-    const paid = { payoutMsat: String(look.payout.state === 'gone' ? BigInt(look.payout.msat || 0n) : took(look.payout)), stakeMsat: String(took(look.stake, false)), refundMsat: String(took(look.stake, true)) };
+    const paid = { payoutMsat: String(look.payout.state === 'gone' ? BigInt(look.payout.msat || 0n) : took(look.payout)), stakeMsat: String(took(look.stake, false)), refundMsat: String(took(look.stake, true)),
+      ...(look.stake.lostBeside ? { besideMsat: String(look.stake.msat) } : {}) };   // lost, and another stake beside it: the round is not over here until that one is back (kanban #7814)
     // the settlement names no payout of this key and took the stake of the lock kept here
     // GONE, AND NOT BY THIS BROWSER: his other device was first (kanban #6892). Said as that, never as won here and never as lost
     const pub = keys.roundKey(roundId, order).pubkey, ridHex = toHex(roundId), here = (what) => (what === 'payout' ? [got.got && got.got.payout] : [got.got && got.got.stake, got.got && got.got.refund]).some((x) => x && x.ok) || collectedHere(localStorage, contract.federationId, ridHex, what);
@@ -473,7 +473,10 @@ function start({ seedHex, nwc, nodes, federation, before = null, elsewhere = fal
     let back = null; if ((!look.settled || stakeOpen) && !got.collected) try { const c = await main.open(), kept = savedLock(localStorage, { roundId, playerPubkey: pub }); back = kept ? await lockBackOf(c, kept) : look.stake.msat ? await namedLockBackOf(c, { roundId, playerPubkey: pub, nodes: endpoints, LockClient: lock.LockClient }) : null; } catch { back = null; }
     if (back) back = { msat: String(back.msat), block: back.block, now: back.now, blockSecs: blockSecs(back.now) };
     if (elsewhere && elsewhere.what === 'payout') paid.payoutMsat = '0';   // nothing of it came here
-    return { ...got, back, paid, elsewhere, stakeOpen, settled: !!look.settled, lost, open: BigInt(paid.refundMsat) === 0n && !['none', 'gone', 'owed', 'collected'].includes(look.payout.state), final: look.final, lock: !!look.stake.msat, asked: heard * 3 > own.length * 2 && heard * 3 > Number(contract.settlementSlots) * 2, nothing: !look.settled && look.owedMsat === 0n && !(look.stake.state === 'waiting' && look.stake.msat) && none * 3 > own.length * 2 && none * 3 > Number(contract.settlementSlots) * 2 };
+    // THE PAYOUT IS IN THIS WALLET, not only owed to it (kanban #7436): `paid` counts both, and the lobby says a win before every lock is back only on this word. A history
+    // row is the round's, not the order's, and stands as soon as a payout was owed: it counts only for a payout that is gone
+    const payoutTaken = !elsewhere && (look.payout.state === 'collected' || !!(got.got && got.got.payout && got.got.payout.ok && !got.arrivingMsat) || (look.payout.state === 'gone' && here('payout')));
+    return { ...got, back, paid, payoutTaken, elsewhere, stakeOpen, settled: !!look.settled, lost, open: BigInt(paid.refundMsat) === 0n && !['none', 'gone', 'owed', 'collected'].includes(look.payout.state), final: look.final, ...collectFacts({ look, contract, nodes }) };
   };
   // one collect of a round at a time over every tab of this origin; bounded, so a step that never returns holds up no other
   const collect = (o) => LOCK(`arena-frame-collect-${toHex(o.roundId)}`, () => collectWithin(() => alive(() => collectNow(o))));

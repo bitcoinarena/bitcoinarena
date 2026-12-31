@@ -45,9 +45,10 @@ export async function pocketNodeElsewhere({ nodes, check, fits }) {
 
 /**
  * THE SWITCH (kanban #5414), one word for each network; a network without one has no pocket, whatever is asked - mainnet has none (kanban #7234, #5240). `asked`: only by ?pocket=1, for that
- * visit alone. `new-chrome`: for wallets made from then on in Chrome, which have no older copy at a node, and for those that run on one already. `on`: for every sign-in. `paused`: the way back - the wallet stays where it is, there are free games only; never the seed to a node.
+ * visit alone; under `new-chrome` and `paused` the link counts for nothing. `new-chrome`: for wallets made from then on in Chrome, which have no older copy at a node, and for those that run on one already. `on`: for every sign-in. `paused`: the way back - the wallet stays where it is, there are free games only; never the seed to a node.
+ * Under `new-chrome` another browser never gets a pocket for a wallet that runs on one, and never hands its seed over: it is told to open it in Chrome.
  */
-export const POCKET_SWITCH = Object.freeze({ testnet4: 'asked' });
+export const POCKET_SWITCH = Object.freeze({ testnet4: 'new-chrome' });
 export const POCKET_WORDS = Object.freeze(['asked', 'new-chrome', 'on', 'paused', 'all-paused']);
 /** The words under which a wallet that runs on a pocket has only free games. */
 // NOT TO BE USED YET (kanban #5414): under 'paused' a wallet this browser has no note of is asked for at one relay, and that relay's "nothing there" hands its seed to the node's page, in Chrome too
@@ -60,27 +61,28 @@ export const isChromium = (nav = globalThis.navigator) => !!(nav && nav.userAgen
  * Does THIS wallet run on a pocket? `made` it was made on this page just now, `runs` it was on one here before, `asked` ?pocket=1 on this visit, `relay` what the relay says of it (wallet-point.js
  * pocketWord). `on` and `all-paused`: every wallet does. `new-chrome` and `paused`, its way back: those that run on one and the ones made in Chrome from now on. The others still hand their
  * seed over until the word is `on`: only a wallet the relay SAYS has never been on a pocket ('none'), or one made just now in another browser. `relay` null: it did not answer, and that moves
- * nothing - neither to a pocket nor to a node; walletSays below decides. Not asked at all: a pocket. `all-paused` is for after `on` only: before it, it would move every wallet.
+ * no wallet to a pocket: it goes on as before the switch, which hands its seed to the node (walletSays below names the price). Not asked at all: a pocket. `all-paused` is for after `on` only: before it, it would move every wallet.
  */
 export function pocketForWallet({ word = POCKET_SWITCH.testnet4, asked = false, made = false, runs = false, chromium = false, relay = undefined }) {
-  if (asked || word === 'on' || word === 'all-paused') return true;
-  if (word !== 'new-chrome' && word !== 'paused') return false;
+  if (word === 'on' || word === 'all-paused') return true;
+  if (word !== 'new-chrome' && word !== 'paused') return !!asked;
   return runs || (made ? chromium : relay === 'runs' || relay === undefined);
 }
 /** What this browser notes of a wallet under POCKET_RUNS_KEY: '1' it runs on a pocket; 'new' it was made for one, and the relay does not know yet; 'old' the relay said once that it runs on none. */
 export const runsOf = (note) => note === '1' || note === 'new';
 /**
  * MAY THIS WALLET GO TO A NODE NOW, AND HOW (kanban #5414)? `note` this browser's (above), `says(ms)` and `tell(ms)` the relay (wallet-point.js pocketWord). A wallet not known here is asked for
- * at the relay; one it called old before stays that when it is silent for once. A wallet made for a pocket goes only when the relay keeps that word: else his next browser would hand its seed
- * over. -> { on, note: what to note, or null } or { stop: the player's words }: then no seed goes, no pocket is made and nothing is noted but `new`
+ * at the relay, with the short wait: silent, it goes on as before the switch and nothing new is noted. A wallet made for a pocket goes only when the relay keeps that word: else his next browser
+ * would hand its seed over. Under `new-chrome` and `paused` ?pocket=1 counts for nothing: a test link moves no wallet for good. -> { on, note: what to note, or null } or { stop: the player's words }: then no seed goes, no pocket is made and nothing is noted but `new`
  */
 export async function walletSays({ word = POCKET_SWITCH.testnet4, asked = false, made = false, note = null, chromium = false, says, tell }) {
-  const who = { word, asked, made, runs: runsOf(note), chromium }, staged = !asked && (word === 'new-chrome' || word === 'paused');
+  const who = { word, asked, made, runs: runsOf(note), chromium }, staged = word === 'new-chrome' || word === 'paused';
   
-  // NOT ON THE WORD OF ONE RELAY (kanban #5414): "nothing there" may be a relay that lost its data or keeps it back. A browser that can run a pocket takes one for a wallet it does not know,
-  // which loses nothing, and asks nobody; any other hands the seed over only when the relay really answered
-  const unknown = staged && word === 'new-chrome' && chromium && note !== 'old';
-  let relay; if (staged && !unknown && !who.made && !who.runs) { relay = await says(note === 'old' ? 3000 : undefined).catch(() => null); if (relay === null && note === 'old') relay = 'none'; if (relay === null) return { stop: 'Your wallet cannot be checked right now. Your sats are safe. Try again in a moment.' }; }
+  // A WALLET NOT MADE NOW AND WITHOUT A NOTE OF A POCKET IS ASKED FOR AT THE RELAY, IN EVERY BROWSER (kanban #5414): only 'runs' moves it.
+  // THE PRICE: a wallet that runs on a pocket, opened in a browser without its note (a second browser, the same one after its data was cleared, a framed lobby), hands its seed over as before
+  // the switch when the one relay says "nothing there" wrongly OR does not answer within 3 s. One relay is no gate for a sign-in: no answer moves nothing and notes nothing new.
+  let relay; if (staged && !who.made && !who.runs) { relay = await says(3000).catch(() => null); if (relay === null && note === 'old') relay = 'none'; }
+  if (word === 'new-chrome' && !chromium && relay === 'runs') return { stop: 'This wallet lives in the browser where you made it (Chrome, Edge or Brave on a computer or Android). Open it there to play for sats.' };
   const on = pocketForWallet({ ...who, relay });
   if (!on) return { on, note: relay === 'none' ? 'old' : null };
   const isNew = staged && (made || note === 'new');

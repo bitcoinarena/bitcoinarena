@@ -69,7 +69,7 @@ test('#5119 (1) the stake confirmation does not refuse a round when no round of 
     ARENA_BROWSER_STORE: () => ({ getItem: () => null, setItem() {} }),
     ARENACLIENT: { confirmOrderMost: () => 100, lobbyStakeSats: () => 100, inviteNamesFederation: () => false, rememberedInvite: () => null },
     ARENA_LOBBY_ROWS: rows, ARENA_WALLET_BALANCE: { parts: [{ federation: A, sats: 3000 }] },
-    ARENA_LOBBY_ACT: { join: (id) => { joined.push(id); w.ARENA_STAKE_DONE = { round: id, ok: true, entry: 'e1' }; return true; } } };
+    ARENA_LOBBY_ACT: { join: (id, { press }) => { joined.push(id); press.done = { ok: true, entry: 'e1' }; return true; } } };
   w.window = w;
   vm.createContext(w);
   vm.runInContext(PAGE.slice(a, b), w);
@@ -98,13 +98,15 @@ test('#5119 (4) the move made ahead hands the exchange the round\'s drawn commit
   const w = { console: { log() {}, warn() {}, error() {} }, Date, Math, Number, String, BigInt, Array, Object, JSON, Map, Set, Uint8Array, Promise,
     sessionStorage: { getItem: (k) => (k === 'arena.player.seed' ? 'ab'.repeat(32) : null) },
     crypto: { getRandomValues: (x) => x },
+    ARENA_FED_LOADS: new Map([[B, { status: 'OPEN', allows: { deposit: true, join: true } }]]),
     ARENA_LOBBY_ROWS: [r0], ARENA_WALLET_BALANCE: { parts: [{ federation: A, sats: 3000 }] },
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: function LockClient() {} }),
     ARENA_INVITE_OF: (f) => 'inv:' + f, ARENA_ROW_NODES: () => ['https://seat1.example', 'https://seat2.example'],
     ARENA_COMMITTEE_SEATS: async (id, round, nodes) => { drawn.push([id, round, nodes]); return ['https://seat5.example', 'https://seat6.example']; },
     ARENA_EXCHANGE_INTO: async (o) => { calls.push(o); return { ok: true, msat: 105000, from: A, ms: 1 }; },
-    ARENACLIENT: { toHex: (u) => Array.from(u, (x) => x.toString(16).padStart(2, '0')).join(''), tabSeed: () => new Uint8Array(32), federationIsKnown: () => true } };
+    ARENACLIENT: { toHex: (u) => Array.from(u, (x) => x.toString(16).padStart(2, '0')).join(''), tabSeed: () => new Uint8Array(32), federationIsKnown: () => true, roundKnown: async () => ({ ok: true }) } };
   w.window = w;
+  w.location = { origin: 'https://page.example' };
   vm.createContext(w);
   vm.runInContext(PAGE.slice(a, b), w);
   await w.ARENA_PREPARE_FUNDS();

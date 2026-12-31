@@ -79,7 +79,12 @@ test('#4895 with the pocket flag the hand-over carries no seed and no wallet con
   assert.doesNotMatch(src, /typeof (installPocket|pocket) !== /, 'no impossible guards (review F5)');
   // the framed app's boot hands no seed either with the flag on
   // (kanban #5412: and only at a node that offers rounds of 42+ - pocket-node-rounds-5412.test.js)
-  assert.match(src, /wallet: \(pocket\.on && \(await pocketForNode\([^\n]*\)\)\.on\) \? \{ pocket: 1 \} : \{ seed: hex\(seed\) \}/);
+  // (kanban #5414: a framed lobby cannot run a pocket, so its boot is reached only by a wallet that was asked about and runs on none - app-frame-4406.test.js)
+  const framed = src.indexOf('chromium: false, says:'), boot = src.indexOf("l.boot({ t: 'boot'");
+  assert.ok(framed > 0 && framed < boot && src.slice(framed, boot).includes('if (stop) { progress(null); stateBad(stop); return; }'), 'a wallet that runs on a pocket is stopped before the framed boot');
+  // (the boot names the wallet its frame was made for, never whatever is signed in by then: app-frame-4406.test.js)
+  assert.equal(src.split('seed: hex(who)').length - 1, 1, 'the seed is named once outside handoverWallet: in the framed boot');
+  assert.equal(src.split('seed: hex(seed)').length - 1, 0);
   // the node's hand-over page: a pocket hand-over keeps a session seed of its own, never a seed it was given, and lists no phrase
   const sw = readFileSync(`${here}../../../src/arena-ui/verify-sw.html`, 'utf8');
   assert.match(sw, /handover\.pocket === 1/);
@@ -216,6 +221,8 @@ const cutPage = (from, to) => { const a = PAGE.indexOf(from), b = PAGE.indexOf(t
 const AsyncFn = Object.getPrototypeOf(async () => {}).constructor;
 const FUNDING = cutPage('          ARENACLIENT.playerWallet(wallet).catch(() => {});', '          if (named.hostersAsked) askHosters(named);');
 const GUARD = cutPage('            if (window.ARENA_POCKET_ENTRIES) {', '            const h2hHere = !!press.hiding;');
+// kanban #8013: the page's own check of the round, which stands above the funding in the page
+const KNOWN = cutPage('    const roundKnown = (roundIdHex, round)', '    function prepRound(');
 const LockClient = { lockAllowanceMsat: (f) => String(BigInt(f) / 10n + 1000n) };
 const feeRule = async () => JSON.stringify({ fee_ppm: 3000, fee_base_msat: 0 });
 const needFor = async (s) => oneRoundNeedMsat(await locksForRound({ ...contract, orderStakeMsat: s }, { feeRule }, 0n, null), LockClient);
@@ -226,13 +233,14 @@ async function order({ stake, have = 0n, pocket = true }) {
   const w = { balanceMsat: async () => String(have), feeRule };
   const window = pocket ? { ARENA_POCKET: { fund: async (o) => { funded.push(o); return { ok: true, round: ridHex, amountMsat: o.needMsat }; } },
     ARENA_POCKET_ENTRIES: { refusal: async (...a) => { entries.push(a); return null; } } } : {};
-  const ARENACLIENT = { playerWallet: async () => w, locksForRound, oneRoundNeedMsat, pocketOrderTooHigh, toHex, encodeRoundContract, takeSeatedList: async () => {}, framedRoundOf: () => null,
+  const ARENACLIENT = { roundKnown: async () => ({ ok: true }),   // kanban #8013: an honest round
+    playerWallet: async () => w, locksForRound, oneRoundNeedMsat, pocketOrderTooHigh, toHex, encodeRoundContract, takeSeatedList: async () => {}, framedRoundOf: () => null,
     checkedCensusFor: () => null, ledgerFederations: () => [], joinFundingPlan: () => ({ coveredBy: 'deposit', mergeFirst: [] }) };
   const named = { round, roundIdHex: ridHex, nodes: NODES, federation: 'invite' }, quiet = { log() {}, warn() {} };
   const scope = { window, ARENACLIENT, named, wallet: {}, wasm: { LockClient }, seed: new Uint8Array(32), vault: () => null, donation: { donationMsat: 0n }, donationTarget: null, player: { order: 0 }, press: {},
     thisJoin: null, stageEl: null, onStep() {}, txStep() {}, entryBuilt: null, noHomeFor: () => null, clockWrong: () => null, hosterWord: async () => {}, prepRound: () => ({ signer: { signerNodes: [] } }),
-    location: { search: '', hostname: 'localhost' }, sessionStorage: null, console: quiet, performance, pocketFull: null };
-  const run = new AsyncFn(...Object.keys(scope), `${FUNDING}\n${GUARD}\nreturn 'lock';`);
+    location: { search: '', hostname: 'localhost', origin: 'https://page.example' }, sessionStorage: null, console: quiet, performance, pocketFull: null };
+  const run = new AsyncFn(...Object.keys(scope), `${KNOWN}\n${FUNDING}\n${GUARD}\nreturn 'lock';`);
   try { return { end: await run(...Object.values(scope)), why: null, funded, entries }; } catch (e) { return { end: 'refused', why: e.message, said: e.said, funded, entries }; }
 }
 
@@ -257,8 +265,8 @@ test('#7307 the page: an order within the amount, a fixed stake and a page witho
   assert.deepEqual([none.end, none.why], ['lock', null]);
 });
 test('#7307 the page: the refusal is shown in its own words, any other failed lock as before', async () => {
-  const code = cutPage('            const noHome = noHomeFor(named) || clockWrong(named);', "            console.error('[arena] join refused: ' + window.ARENA_JOIN_REFUSED);");
-  const shown = async (e) => { const window = {}; await new AsyncFn('window', 'e', 'named', 'unreached', 'noHomeFor', 'clockWrong', code)(window, e, {}, [], () => null, () => null); return window.ARENA_JOIN_REFUSED; };
+  const code = cutPage('            const noHome = noHomeFor(named) || clockWrong(named);', '            return;\n');
+  const shown = async (e) => { let said; await new AsyncFn('window', 'e', 'named', 'unreached', 'noHomeFor', 'clockWrong', 'refuse', code)({}, e, {}, [], () => null, () => null, (why) => { said = why; }); return said; };
   assert.equal(await shown(Object.assign(new Error('The highest stake for one order in this round is 5 sat. Nothing was paid.'), { said: true })), 'The highest stake for one order in this round is 5 sat. Nothing was paid.');
   assert.match(await shown(new Error('no')), /it was not made: no\. Tap PLAY again\.$/);
 });

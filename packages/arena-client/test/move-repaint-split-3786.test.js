@@ -10,6 +10,7 @@ import { readFileSync } from 'node:fs';
 import * as PL from '../src/page-lock.js';
 import * as ET from '../src/ecash-transfer.js';
 import { fromHex } from '../../arena-protocol/src/hash.js';
+import { moveTargets } from '../src/federations.js';
 import { pageFunction } from './page-script.js';
 
 const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
@@ -47,9 +48,9 @@ function page() {
   window.ArenaMove = { open: (_host, p) => { props = p; } };
   const box = { classList: { add() {}, remove() {} }, querySelector: () => ({}) };
   const document = { getElementById: (id) => (id === 'arena-move' ? box : null) };
-  const ARENACLIENT = { ...PL, ...ET, fromHex, ledgerFederations: () => [FROM, TO], seedRecovers: () => false, issuingMsat: (c) => c.issuing() };
+  const ARENACLIENT = { ...PL, ...ET, moveTargets, federationIsKnown: () => true, fromHex, ledgerFederations: () => [FROM, TO], seedRecovers: () => false, issuingMsat: (c) => c.issuing() };
   const run = pageFunction(PAGE, ['window', 'document', 'ARENACLIENT', 'sessionStorage', 'walletSeed', 'vault', 'lastBalance', 'paintHistory', 'paintMoney', 'console', 'setTimeout'],
-    [between('    function openMove() {', '    window.ARENA_OPEN_MOVE = openMove;'), between('      let summing = null;\n', '      window.ARENA_SUM_HELD = ')],
+    [between('    function openMove(asked) {', '    window.ARENA_OPEN_MOVE = openMove;'), between('      let summing = null;\n', '      window.ARENA_SUM_HELD = ')],
     'return openMove;');
   const openMove = run(window, document, ARENACLIENT, window.sessionStorage, () => fromHex(PHRASE), () => L, () => {}, () => {}, () => {}, { log() {}, warn() {} }, setTimeout);
   return { window, painted, openMove, props: () => props, bal, holdNext: () => { let open; hold = new Promise((r) => { open = r; }); return open; } };

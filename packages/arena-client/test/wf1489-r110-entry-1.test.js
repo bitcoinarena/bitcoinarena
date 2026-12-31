@@ -39,18 +39,20 @@ async function askedStakeJoin(stakeSats) {
   const start = slice('const said = (x) =>', '// IS IT PLAYED IN ITS WINDOW'), build = slice('if (!reuse) { try { buildTheEntry();', '\n'), locked = slice("if (joinAs.way === 'asked') {", "if (joinAs.way === 'move') {");
   assert.ok(locked.includes('ARENACLIENT.submitPick('), 'the asked-stake join is in index.html');
   const sent = [], made = [], dealt = {};
-  const asked = { round: R, session: S, stakeSats };
+  const asked = { round: R, session: S, stakeSats }, pressed = { round: R, asked };
   const env = {
-    press: joinPress({ asked }, R), thisJoin: null, givenUp: () => false, atEnd: [], reuse: null,
-    window: { ARENA_STAKE_ASKED: asked, ARENA_ASKED_STAKE_PROOF: async () => new Uint8Array(64) },
+    press: joinPress({ asked }, R), pressed, refuse: (why) => { pressed.refused = why; }, thisJoin: null, givenUp: () => false, atEnd: [], reuse: null, back: null, HIDDEN_KEEP_MS: 0,
+    kept0: null, seedTag: () => null,
+    window: { ARENA_STAKE_WORDS: (_, said) => said, ARENA_ENTRY_ENDS: () => 0, ARENA_ASKED_STAKE_PROOF: async () => new Uint8Array(64) },
     named: { roundIdHex: R, nodes: ['http://seat-a'], round: { stakeMsat: BigInt(ROUND_SATS) * 1000n, entryCloseMs: Date.now() + 60000 } },
     player: { pubkey: new Uint8Array(32), order: 0 }, seed: new Uint8Array(32), random: (n) => new Uint8Array(n), claimKey: null, stake: dealt,
     stakeLock: { needed: 1, fields: { amountMsat: BigInt(ROUND_SATS) * 1000n } }, donation: { donationMsat: 0n }, pageFrontendPk: () => null,
     pays: true, roundWithId: { id: new Uint8Array(32), stakeMsat: BigInt(ROUND_SATS) * 1000n }, vault: () => null,
     pocketKept: async () => null, pocketProof: async (round, order, entry, proof) => proof, console: { log() {}, error() {} },
     ARENACLIENT: {
+      signedOnce: (storage, who, ask, sign) => sign(),
       fromHex: (h) => Uint8Array.from(Buffer.from(h, 'hex')), toHex: (b) => Buffer.from(b).toString('hex'), askedEntryVerdict,
-      entryChoice, savedLock: () => null, buildChosenEntry: (choice, round, opts) => { made.push(opts); return {}; }, fillEntry: () => ({}), entryId: () => new Uint8Array(32).fill(7),
+      entryChoice, marketForRound: () => null, savedLock: () => null, buildChosenEntry: (choice, round, opts) => { made.push(opts); return {}; }, fillEntry: () => ({}), roundEndMs: () => 0, pressToKeep: () => ({}), entryToSend: async (storage, who, { entry }) => entry, entryId: () => new Uint8Array(32).fill(7),
       submitPick: async ({ stakeLock }) => {
         sent.push(Number(stakeLock.fields.amountMsat / 1000n));
         stakeLock.onHeld(1); stakeLock.onCommitted('07'.repeat(32));
@@ -59,7 +61,7 @@ async function askedStakeJoin(stakeSats) {
     },
   };
   await pageFunction(PAGE_URL, Object.keys(env), [start, build, locked], '})();', 'return (async () => {')(...Object.values(env));
-  return { sent, made, dealt, answer: env.window.ARENA_STAKE_DONE };
+  return { sent, made, dealt, answer: pressed.done };
 }
 
 test('wf1489 r110 entry-1: a stake that is not the round\'s own locks nothing', async () => {

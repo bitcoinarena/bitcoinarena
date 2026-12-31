@@ -54,6 +54,10 @@ function wallets() {
   const tabB = { paySubmit: pay, lockAccepted: async (s) => { if (JSON.parse(s).txid === T1) throw new Error(REFUSAL); return accepted(s); } };
   return { paid, tabA, tabB, aReached, open: () => gateOpen() };
 }
+// each press a tab of its own, its locks its own: one process would share them, and a tab that closed - here a promise that never ends - would
+// hold the item's lock for good, so the next press never reached what this case drives (kanban #7968)
+const OWN_LOCKS = { request: (name, options, run) => run({}) };
+
 const shared = () => { const kept = new Map(); return { kept, storage: { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k),
   key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } } }; };
 const paidKeys = (kept) => [...kept.keys()].filter((k) => k.startsWith('arena.purchase.') || k.startsWith('arena.gift.'));
@@ -62,7 +66,7 @@ for (const [name, AC] of Object.entries(BUNDLES)) {
   test(`#3081 two tabs (${name}): a late refusal of T1 in tab A does not drop T2's paid record kept by tab B`, async () => {
     const { kept, storage } = shared();
     const w = wallets();
-    const base = { manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player, seats: ['https://s1', 'https://s2'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), drawnOf: async () => ({ keys: new Set([...NODE_KEYS].map((k) => (typeof k === 'string' ? k : toHex(k)))) }), storage };
+    const base = { locks: OWN_LOCKS, manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player, seats: ['https://s1', 'https://s2'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), drawnOf: async () => ({ keys: new Set([...NODE_KEYS].map((k) => (typeof k === 'string' ? k : toHex(k)))) }), storage };
     const pA = AC.buyItem({ ...base, wallet: w.tabA });          // tab A: pays T1, awaits its acceptance
     await w.aReached;
     const b1 = await AC.buyItem({ ...base, wallet: w.tabB });    // tab B: the kept T1 resumed, refused -> dropped

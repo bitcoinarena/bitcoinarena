@@ -44,7 +44,7 @@ test('a stranger echoing an honest census key at its own address is not listed a
     // what the page does with the list (verify-page.js listNodes: verifiedAt.set(n.node, n.endpoint); servers(): atVerifiedAddress)
     const verifiedAt = new Map(all.map((n) => [n.node, n.endpoint]));
     const sync = W.atVerifiedAddress([{ node: HONEST_KEY, root: 'https://honest.example', host: 'honest.example' }], verifiedAt);
-    const kept = JSON.parse(store.get('arena.verify.nodes') || '[]');
+    const kept = JSON.parse(store.get('arena.verify.nodes.2') || '[]');
     console.log('listed:', JSON.stringify(all.map((n) => ({ node: n.node.slice(0, 8), endpoint: n.endpoint }))), 'kept:', JSON.stringify(kept), 'sync root:', sync[0].root);
     assert.deepEqual(atEvil.map((n) => n.node), [], 'the stranger\'s address is listed as the honest census node (key, verified at https://evil.example)');
     assert.equal(sync[0].root, 'https://honest.example', 'the honest node\'s sync server is asked at the stranger\'s address');

@@ -208,3 +208,32 @@ test('#3781 the faucet\'s "paid" never stands over an end the invoice\'s wait al
   console.log(`  MEASURED #3781: status after the faucet answered: ${m.state.status.words}`);
   assert.match(m.state.status.words, /did not go through/);
 });
+
+test('records under the name not read (kanban #6131): the notice comes first, in place of tabs, faucet, QR and invoice; "mine" shows the deposit, "words" goes back', async () => {
+  const said = [];
+  const notice = { text: 'Some records under this name could not be read. If this is not your balance, sign in with your words.', onMine: () => said.push('mine'), onWords: () => said.push('words') };
+  const asked = [], faucet = { sats: 300, invoiceMsat: 300000n, ask: async () => {} };
+  for (const faucetNow of [false, true]) {
+    const o = offerOf(), m = mount({ offer: o.o, faucet, faucetNow, notice });
+    await new Promise((r) => setTimeout(r, 20));
+    let h = html(m);
+    assert.ok(h.includes(notice.text) && h.includes('This is my balance') && h.includes('Sign in with my words'), h);
+    assert.ok(!/<svg|lntbs|dep-invoice|dep-tabs|dep-faucet|dep-copy|dep-nwc|arena-deposit-qr/.test(h), h);
+    assert.equal(o.asked.length, faucetNow ? 0 : 1, 'the faucet is not asked while the notice stands');
+    if (!faucetNow) assert.equal(o.watchers.length, 1, 'the deposit is watched behind the notice');
+    const buttons = () => { const found = []; const walk = (n) => { if (Array.isArray(n)) return n.forEach(walk); if (!n || !n.props) return; if (n.type === 'button') found.push(n); walk(n.props.children); }; walk(m.render()); return found; };
+    const press = (label) => buttons().find((b) => b.props.children === label).props.onClick();
+    said.length = 0;
+    press('Sign in with my words');
+    assert.deepEqual(said, ['words']);
+    press('This is my balance');
+    await new Promise((r) => setTimeout(r, 20));
+    assert.deepEqual(said, ['words', 'mine']);
+    h = html(m);
+    assert.ok(!h.includes(notice.text) && h.includes('dep-invoice') && h.includes('dep-faucet'), h);
+    assert.equal(o.asked.length, 1);
+    asked.push(String(o.asked[0]));
+    m.componentWillUnmount();
+  }
+  assert.equal(asked[1], '300000', 'the window opened on the faucet asks it after "mine"');
+});

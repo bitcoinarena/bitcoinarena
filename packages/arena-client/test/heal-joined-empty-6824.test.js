@@ -109,7 +109,7 @@ test('#6824 the lobby reads its own wallets back at a quiet moment and says so; 
     new Function('window', 'ARENACLIENT', 'walletSeed', 'document', code)(w, { fromHex: (x) => x, healNote: (st, sd, f, o) => `note ${f} ${o.idle}`, healWallet: async (c, o) => { asked.push([c, o.storage, o.seed, o.federationId]); return o.idle(); } }, () => 'seed', { addEventListener: (n, f) => on.push(f), getElementById: (id) => (id === game ? {} : null) });
     shift += afterMs; for (let i = 0; i < taps; i++) on[0](); await w.ARENA_HEAL_WALLETS(); return { asked, said, note: w.ARENA_HEAL_NOTE }; };
   assert.deepEqual(await run({}), { asked: [['client', 'store', 'seed', 'aa']], said: ['', 'sum'], note: 'note aa true' });
-  for (const [win, o] of [[{ ARENA_JOIN: { state: 'joining' } }], [{ ARENA_STAKE_ASKED: {} }], [{ ARENA_ORDER_BUSY_UNTIL: Date.now() + 9e6 }], [{ ARENA_OPR_IN_PLAY: () => true }], [{}, { game: 'arena-play-frame' }], [{}, { game: 'arena-client' }], [{}, { taps: 1 }], [{}, { afterMs: 60000 }]]) assert.deepEqual((await run(win, o)).said, [], JSON.stringify([win, o]));
+  for (const [win, o] of [[{ ARENA_JOIN: { state: 'joining' } }], [{ ARENA_PRESSES_OPEN: { size: 1 } }], [{ ARENA_ORDER_BUSY_UNTIL: Date.now() + 9e6 }], [{ ARENA_OPR_IN_PLAY: () => true }], [{}, { game: 'arena-play-frame' }], [{}, { game: 'arena-client' }], [{}, { taps: 1 }], [{}, { afterMs: 60000 }]]) assert.deepEqual((await run(win, o)).said, [], JSON.stringify([win, o]));
   assert.deepEqual((await run({ ARENA_POCKET: {} })).asked, []);
   assert.deepEqual((await run({ unityInstance: {} })).said, ['', 'sum'], 'Next Block runs in a page of its own: a leftover of it here is no open game');
 });

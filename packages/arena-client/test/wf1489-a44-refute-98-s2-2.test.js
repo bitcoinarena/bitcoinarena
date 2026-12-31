@@ -18,7 +18,7 @@ const make = (win) => new Function('window', 'Date', SRC + '\nreturn { joinWaitL
 test('the page: a reloaded round link is joined with next + link, and its own countdown says "round starts in"', () => {
   assert.match(HTML, /window\.ARENA_LOBBY_ACT\.join\(id, \{ holdUntilMs: holdMs, next: true, link: true \}\)/);
   assert.match(HTML, /join\.stage = \(next && !link \? 'next round starts in ' : 'round starts in '\)/);
-  assert.match(HTML, /const join = window\.ARENA_JOIN = \{[^}]*next: !!next \};\s*\n\s*sayJoining\(join,/);
+  assert.match(HTML, /const join = window\.ARENA_JOIN = press\.join = \{[^}]*next: !!next \};\s*\n\s*sayJoining\(join,/);
 });
 
 test('a reloaded round link being joined says "round starts in", as its countdown does once loaded', () => {

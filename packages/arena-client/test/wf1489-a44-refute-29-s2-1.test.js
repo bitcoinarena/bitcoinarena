@@ -93,7 +93,7 @@ async function setup({ feeLeftAt = 100, stakeLeft = 100, stakeForfeit = true, se
       if (spent.has(txid)) return JSON.stringify({ block_count: 464, stored: null });
       if (txid === toHex(STAKE_TX)) return JSON.stringify({ block_count: 364, stored: { contract_id: STAKE_ID, blocks_left: stakeLeft } });
       if (txid === toHex(FEE_TX)) return JSON.stringify({ block_count: 464 - feeLeft, stored: { contract_id: FEE_ID, blocks_left: feeLeft } });
-      return JSON.stringify({ stored: null });
+      return JSON.stringify({ block_count: 364, stored: null });
     },
     async redeem(txid, outIdx, f) { spent.add(txid); return JSON.stringify({ accepted: true, amount_msat: Number(JSON.parse(f).amountMsat) }); },
     async refund(txid, outIdx, f) { spent.add(txid); return JSON.stringify({ accepted: true, amount_msat: Number(JSON.parse(f).amountMsat) }); },

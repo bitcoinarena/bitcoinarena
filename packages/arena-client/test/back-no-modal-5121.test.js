@@ -24,7 +24,7 @@ const run = async ({ pending = true, record = { round: RID, sent: [{ node: HOSTE
     handoffRemember: (_s, r) => calls.remembered.push(r),
   };
   const window = { ARENA_HANDOFF: async (o) => { calls.handoff.push(o); return { ok: true }; } };
-  const ctx = { C, window, tab: () => ({}), store: () => ({}), rebuilt: async () => null, letGoOthers() {}, letGo: async (p, r) => { C.handoffPendingDone(null, p.handoff.round); C.handoffRemember(null, { ...r, returned: Date.now() }); } /* kanban #6083: once his move is open - its own test */, card: (...x) => calls.card.push(x), notice: async (x) => { calls.notice.push(x); return { go: true }; },
+  const ctx = { C, window, tab: () => ({}), store: () => ({}), rebuilt: async () => null, offered: null, offerOf: () => null /* kanban #7119: nothing here to offer */, letGoOthers() {}, letGo: async (p, r) => { C.handoffPendingDone(null, p.handoff.round); C.handoffRemember(null, { ...r, returned: Date.now() }); } /* kanban #6083: once his move is open - its own test */, card: (...x) => calls.card.push(x), notice: async (x) => { calls.notice.push(x); return { go: true }; },
     console: { log() {}, warn() {}, error() {} }, Date, Set, String, Promise };
   vm.runInNewContext('let movingOn = false;\n' + PAGE.slice(a, b) + '\nwindow.go = moveOn;', ctx);
   await window.go();

@@ -5,7 +5,11 @@
 // takes a node at a stable address first; a quick tunnel only when there are too few others.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { headerSources } from '../src/headers.js';
+import { headerSources, isBuiltIn, KNOWN_SOURCES_ASKED } from '../src/headers.js';
+
+// kanban #7064: a draw holds two built-in sources beside the listed ones; `listed` is the draw without them, in the same order
+const listed = (got) => got.filter((u) => !isBuiltIn(u));
+const builtIn = (got) => got.length - listed(got).length;
 
 const quick = Array.from({ length: 40 }, (_, i) => `https://dead-tunnel-${i}.trycloudflare.com`);
 const seats = Array.from({ length: 7 }, (_, i) => `https://seat${i + 1}.testnet.example.org`);
@@ -14,10 +18,13 @@ const lan = ['http://10.0.0.65:8001', 'http://127.0.0.1:8002', 'https://seat-hos
 test('#4708 header sources: public stable addresses first, then quick tunnels, private and tailnet addresses last', () => {
   for (let k = 0; k < 50; k++) {
     const got = headerSources([...quick, ...lan, ...seats].sort(() => Math.random() - 0.5));
-    assert.ok(got.every((u) => seats.includes(u)), `drew ${got.join(', ')}`);
+    assert.ok(listed(got).every((u) => seats.includes(u)), `drew ${got.join(', ')}`);
+    assert.equal(builtIn(got), KNOWN_SOURCES_ASKED);
+    assert.equal(got.length, 4);
   }
   const onlyLanAndOne = headerSources([...lan, seats[0]]);
-  assert.equal(onlyLanAndOne[0], seats[0]);
+  assert.equal(listed(onlyLanAndOne)[0], seats[0]);
+  assert.equal(builtIn(onlyLanAndOne), KNOWN_SOURCES_ASKED);
 });
 
 test('#4708 header sources: nodes at stable addresses before quick tunnels, whatever the draw', () => {
@@ -45,7 +52,8 @@ test('#4708 every quick tunnel service and tailnet names are left out when two o
   for (const u of deadPublic) assert.ok(QUICK_TUNNEL.test(new URL(u).hostname), u);
   for (let k = 0; k < 50; k++) {
     const got = headerSources([...deadPublic, ...quick, ...tailnet, ...seats.slice(0, 2)].sort(() => Math.random() - 0.5), { prefer: new Set() });
-    assert.deepEqual([...got].sort(), seats.slice(0, 2).sort(), `drew ${got.join(', ')}`);
+    assert.deepEqual(listed(got).sort(), seats.slice(0, 2).sort(), `drew ${got.join(', ')}`);
+    assert.equal(builtIn(got), KNOWN_SOURCES_ASKED);
   }
   // a devnet of local nodes: nothing else there, so they are kept
   assert.equal(headerSources(lan, { prefer: new Set() }).length >= 2, true);
@@ -57,7 +65,10 @@ test('#4708 the addresses this page verified a node key at are asked first', () 
   try {
     for (let k = 0; k < 50; k++) {
       const got = headerSources([...other, ...seats].sort(() => Math.random() - 0.5));
-      assert.deepEqual([...got].sort(), seats.slice(3, 7).sort());
+      // two of the four places go to the built-in ones; the other two are verified ones, never one of the twenty others
+      assert.equal(listed(got).length, 2, `drew ${got.join(', ')}`);
+      assert.ok(listed(got).every((u) => seats.slice(3, 7).includes(u)), `drew ${got.join(', ')}`);
+      assert.equal(builtIn(got), KNOWN_SOURCES_ASKED);
     }
   } finally { preferHeaderSources([]); }
 });

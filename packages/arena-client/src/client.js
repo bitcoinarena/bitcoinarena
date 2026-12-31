@@ -978,7 +978,7 @@ export class Client {
     this.entryProofHeaders = await entryProofHeadersFor(mine, this.sign, this.signPlayer || null, encodeEntryContract(entry));   // kanban #4601: and the round key's, given one
     // THE ENTRY THE STAKE LOCK IS NAMED IN, KEPT BEFORE THE ENTRY GOES OUT (kanban #1162): a lock already named in another entry throws here,
     // and this entry is not sent - the seats that took the first refuse the lock under any other
-    if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') this.stakeLock.onNamed(mine);
+    if (this.stakeLock && typeof this.stakeLock.onNamed === 'function') await this.stakeLock.onNamed(mine, encodeEntryContract(entry), this.entryProofHeaders ? this.entryProofHeaders[ENTRY_PROOF_HEADER].slice(128) : undefined);   // with the player's signature, '' without one
     this.entryOut = true;   // kanban #7630
     this.lockClaimed = [];
     this.claimedAt = new Set();
@@ -1136,13 +1136,13 @@ export class Client {
   /**
    * DO ENOUGH SEATS HOLD THIS ENTRY'S LOCKS TO GO TO THE GAME (kanban #7627)? The needed ones of every committee of the round (`lockSeats`, [[{ node, at: [address] }]]), counted by key, each
    * with the stake lock and the fee lock: a seat counts no stake before its fee lock is there (server.js waitsForFeeLock). An address that is no seat of the round, or a seat's second one,
-   * never counts. The round's seats not known here: once every address has answered, as many as needed with the stake lock, as before.
+   * never counts. The round's seats not known here: once every address has answered, as many as needed with both locks.
    */
   locksHeld() {
     const doors = this.lockTook ? [...this.lockTook.values()] : [], needed = Number(this.stakeLock && this.stakeLock.needed) || 1;
     if (!doors.length) return false;
     if (Array.isArray(this.lockSeats) && this.lockSeats.length && this.lockSeats.every((c) => c.filter((x) => doors.every((d) => x.at.some((u) => d.has(u)))).length >= needed)) return true;
-    return !this.lockUnheard.size && this.lockTook.get('lock').size >= needed;
+    return !this.lockUnheard.size && [...this.lockTook.get('lock')].filter((u) => doors.every((d) => d.has(u))).length >= needed;
   }
 
   /** The round's drawn committees, once the page knows them (ARENA_ENTRY_SEATS). */

@@ -107,7 +107,7 @@ test('#6083 the round over: nothing is asked for ever', async () => {
   assert.deepEqual([(await K.keptMoveOpen({ handoff: t.handoff, verify: t.verify, nodes: t.seats, fetcher: t.fetch })).ok, t.revealed.size], [false, 0]);
 });
 
-const lobby = async ({ open, stake = 100, how = 'moveOn', frame = false, entry = '34'.repeat(32), session = 'aa' }) => {
+const lobby = async ({ open, stake = 100, how = 'moveOn', frame = false, entry = '34'.repeat(32), session = 'aa', stakesOn = null }) => {
   const a = PAGE.indexOf('      const openingMoves = new Map();'), b = PAGE.indexOf('      window.ARENA_HOSTED_MOVE_ON = moveOn;', a), c = PAGE.indexOf('      const returnedSearch = ', b), d = PAGE.indexOf('      // THE CONFIRMATION PAGE', c);
   assert.ok(a > 0 && b > a && c > b && d > c, 'the lobby opens a kept move'); const did = [], shown = [];
   const el = () => ({ style: {}, setAttribute() {}, append(...x) { this.kids = x; }, remove() { did.push('line gone'); } });
@@ -116,9 +116,9 @@ const lobby = async ({ open, stake = 100, how = 'moveOn', frame = false, entry =
   const C = { handoffPendingOf: () => pending[0] || null, handoffPendingAll: () => pending, handoffRecordOf: (_, r) => (r === h.round ? rec : null), handoffPendingDone: () => { if (pending.length) did.push('dropped'); pending = []; }, handoffRemember: (_, r) => { rec = r; if (r.returned) did.push('returned'); },
     keptMoveSession: async () => 'aa', keptMoveOpen: async (o) => { did.push(['open', o.handoff.round.slice(0, 4), String(o.entryHex()).slice(0, 4), o.drawn]); return typeof open === 'function' ? open() : open; }, handoffSignedResult: async () => ({ ok: false, why: 'not yet' }), handoffReturned: () => null, handoffReturnedVia: () => [],
     handoffRanksOf: () => [], handoffWayBack: async () => ({ ok: true, hoster: { origin: 'https://seat2.example', node: '99'.repeat(32), rank: 2 } }), handoffPendingKeep: () => did.push('kept'), handoffPlayUrl: (o) => o + '/play' };
-  const window = { ARENA_PLAY_FRAME_AT: frame ? { round: h.round } : null }, ctx = { C, window, verify() {}, tab: () => ({}), store: () => ({}), rebuilt: async () => null, goHosted: (u) => did.push(['go', u]), fetch() {}, setInterval, clearInterval, setTimeout: (f, ms) => setTimeout(f, Math.min(ms, 30)), URLSearchParams,
-    location: { search: '', pathname: '/' }, history: { replaceState() {} }, document: { createElement: el, body: { appendChild: (x) => shown.push(x) } }, console: { log() {}, warn() {}, error(x) { throw new Error(x); } }, Date, Set, Map, String, Math, Number, Promise };
-  vm.runInNewContext(PAGE.slice(a, b) + PAGE.slice(c, d) + '\nwindow.moveOn = moveOn; window.returned = returned; window.openKeptMove = openKeptMove;', ctx);
+  const window = { ARENA_PLAY_FRAME_AT: frame ? { round: h.round } : null, ...(stakesOn ? { ARENA_STAKES_ON: () => stakesOn(did) } : {}) }, ctx = { C, window, verify() {}, tab: () => ({}), store: () => ({}), rebuilt: async () => null, goHosted: (u) => did.push(['go', u]), fetch() {}, setInterval, clearInterval, setTimeout: (f, ms) => setTimeout(f, Math.min(ms, 30)), URLSearchParams,
+    location: { search: '', pathname: '/' }, history: { replaceState() {} }, document: { addEventListener() {}, createElement: el, body: { appendChild: (x) => shown.push(x) } }, console: { log() {}, warn() {}, error(x) { throw new Error(x); } }, Date, Set, Map, String, Math, Number, Promise };
+  vm.runInNewContext('let offered = null;\n' + PAGE.slice(a, b) + PAGE.slice(c, d) + '\nwindow.moveOn = moveOn; window.returned = returned; window.openKeptMove = openKeptMove;', ctx);
   await (how === 'returned' ? window.returned(h.round) : window.moveOn()); await new Promise((ok) => setTimeout(ok, 20)); return { did: JSON.parse(JSON.stringify(did)), live: did, shown, window };
 };
 const OPEN = ['open', 'abab', '3434', ['0a']];
@@ -128,6 +128,12 @@ for (const how of ['moveOn', 'returned']) test(`#6083 back in the lobby (${how})
 });
 test('#6083 the round is let go only once the move is open: a second reload before the close finds it again', async () => {
   let ok; for (const how of ['moveOn', 'returned']) { const r = await lobby({ how, open: () => new Promise((x) => { ok = x; }) }); assert.deepEqual(r.did, [OPEN], how); ok({ ok: false, none: true }); await new Promise((x) => setTimeout(x, 10)); assert.ok(r.live.includes('dropped') && r.live.includes('returned')); }
+});
+test('#7814 a stake the reload left goes in before its move is looked for, and while it may still be found the round is not let go', async () => {
+  const open = { ok: true, seats: 7, entry: '34'.repeat(32), doorMs: Date.now() + 5000 }; let go;
+  const r = await lobby({ open, stakesOn: () => new Promise((ok) => { go = ok; }) }); assert.deepEqual(r.did, []); assert.equal(r.window.ARENA_AT_TABLE('ab'.repeat(32)), true, 'its tile takes another round meanwhile');
+  go(false); await new Promise((ok) => setTimeout(ok, 40)); assert.deepEqual(r.live.slice(0, 1), [OPEN]); assert.ok(r.live.includes('dropped'));
+  const still = await lobby({ open, stakesOn: async () => true }); assert.deepEqual(still.did, []); assert.equal(still.window.ARENA_AT_TABLE('ab'.repeat(32)), false);
 });
 test('#6083 the game is on the screen: the lobby opens the move beside it and shows nothing', async () => {
   const { shown } = await lobby({ frame: true, open: { ok: true, seats: 7, entry: '34'.repeat(32), doorMs: Date.now() } }); assert.equal(shown.length, 0);

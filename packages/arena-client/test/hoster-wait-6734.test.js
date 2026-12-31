@@ -39,12 +39,12 @@ function page({ answers, silent = true, mem = new Map(), games = true, local = n
     const body = u.pathname === '/identity' ? { node: s.node, sig: toHex(sign(new Uint8Array(32))), at: u.host, atSig: toHex(sign(identityBoundDigest(fromHex(nonce), u.host))) }
       : signHostingReady({ node: s.node, round: RID, game: GAME, client: CLIENT, nonce, time: Math.floor(Date.now() / 1000) }, sign);
     return new Promise((ok, no) => { const timer = setTimeout(() => ok(new Response(JSON.stringify(body))), typeof slowMs === 'function' ? slowMs(s.node) : slowMs); if (o.signal) o.signal.addEventListener('abort', () => { clearTimeout(timer); no(new Error('aborted')); }); }); };
-  const window = games ? { ARENA_GAMES_FULL: [{ id: GAME, name: 'nextblock', manifest: {} }] } : {}; w.locks = []; Object.assign(window, extra);
+  const window = games ? { ARENA_GAMES_FULL: [{ id: GAME, name: 'nextblock', manifest: {} }] } : {}; w.locks = []; Object.assign(window, { ARENA_STAKE_WORDS: (_, said) => said }, extra);
   window.ARENA_HOSTED_COMMITTEE = async (id, contract, nodes) => { drawn.push([id, contract, nodes]); return committee; };
   const card = (title, lines, buttons) => { const c = { title, lines, buttons, at: Date.now() }; w.cards.push(c); return { querySelector: () => lines[0] && { set textContent(t) { (c.said = c.said || []).push(t); } } }; };
   w.locksOf = locks; const env = { navigator: { locks, wakeLock }, gameOfHandoff: () => (window.ARENA_GAMES_FULL ? { name: 'nextblock', version: 15 } : null), window, C: { ...H, loadsFirst, sharesNeededFor: () => 5, ...client, fetchRound: async (id, nodes) => (roundRead(), { contract: `the round of ${nodes[0]}` }) }, handKept: async (h, entry, row, seats) => { w.locks.push([h.round, h.session, h.committee.length, entry]); for (let n = 1; n < 7; n++) { await sleep(50); w.held = n; seats(n); } return new Promise(() => {}); }, tab, store, card, fetch: fetcher, console: quiet, close: () => { w.closed += 1; }, roundCrumbs: () => [], frontendName: () => 'x', verify: (s, m, k) => schnorr.verify(s, m, k), location: { href: 'https://s.example/site/', origin: 'https://s.example', pathname: '/site/', search: '' },
     hostersOf: (o) => H.handoffHosters({ roundId: o.roundIdHex, committee: o.committee }), handoffCommitteeWithDoors: (r) => r.map((x) => ({ node: x.node, endpoint: x.endpoint })), handoffCommitteeHosted: (r) => r, goHosted: (url, origin, h) => w.went.push({ url, origin, h, atMs: Date.now() }), notice: null, moveOn: () => { w.moved = true; } };
-  const src = `${PAGE.includes('const HOSTER_WAIT = ') ? cut('      const HOSTER_WAIT = ', '      window.ARENA_HANDOFF = async (o) => {') : ''}\n${cut('      window.ARENA_HANDOFF = async (o) => {', '      // BACK WITHOUT ?returned')}
+  const src = `${PAGE.match(/^ {6}const files(Named|Into) = .*$/gm).join('\n')}\n${PAGE.includes('const HOSTER_WAIT = ') ? cut('      const HOSTER_WAIT = ', '      window.ARENA_HANDOFF = async (o) => {') : ''}\n${cut('      window.ARENA_HANDOFF = async (o) => {', '      // BACK WITHOUT ?returned')}
     ;const reload = () => { const rid = null, cid = null; ${cut(PAGE.includes('let wait = null; try { wait') ? '        let wait = null; try { wait' : '        if (!rid && !cid) moveOn();', '      };')} };
     return { hand: window.ARENA_HANDOFF, reload };`;
   return Object.assign(w, { window }, new Function(...Object.keys(env), src)(...Object.values(env)));
@@ -295,12 +295,27 @@ test('#7655 the node that gave the files hosts, whatever its rank; also after a 
 });
 
 // kanban #7690, live seats 2026-12-26 23:04Z: lobby at seat 2, files and host seat 6: the game asked seat 2 for 28 MB after the stake and did not start in time. The game's own reader of the address, as it is frozen in the
-// version the seats serve, says where it asks first; what is not there it asks its hoster for
-test('#7690 the game asks for its files where the lobby loaded them, also when that seat hosts it', async () => {
-  const shell = readFileSync(new URL('../../../tools/hosted-nextblock/shell.js', import.meta.url), 'utf8'), a = shell.indexOf('  function lobbyOriginOf(o) {'), lobbyOriginOf = new Function(shell.slice(a, shell.indexOf('\n  }\n', a) + 5) + 'return lobbyOriginOf;')(), LOBBY = 'https://s.example';
-  const foundAt = (went) => { const first = lobbyOriginOf({ here: went.url, ancestors: [LOBBY], referrer: LOBBY + '/' }); return first && new URL(first).port !== '1' ? first : went.origin; };   // port 1: refused by the browser itself (the Fetch standard's bad ports)
+// version the seats serve, says where it asks first; what is not there it asks its hoster for. kanban #7712: Next Block moves itself to the next node with this address's query, and the browser keeps the files under the
+// dead node's address
+test('#7690, #7712 the game asks for its files where the lobby loaded them, also when that seat hosts it, and after that seat died', async () => {
+  const shell = readFileSync(new URL('../../../tools/hosted-nextblock/shell.js', import.meta.url), 'utf8');
+  const fn = (name) => { const a = shell.indexOf('  function ' + name + '('); assert.ok(a > 0, name); return shell.slice(a, shell.indexOf('\n  }\n', a) + 5); };
+  const { lobbyOriginOf, filesFrom } = new Function(fn('lobbyOriginOf') + fn('doorOf') + fn('filesFrom') + 'return { lobbyOriginOf, filesFrom };')(), LOBBY = 'https://s.example';
+  const askedFirst = (url, own, referrer) => { const lobby = lobbyOriginOf({ here: url, ancestors: [], referrer }); return (lobby ? filesFrom(lobby, own, []) : filesFrom(own, null, []))[0]; };
+  // how the page leaves for the game, by its own goHosted: the referrer the next page reads
+  const left = (url, origin) => {
+    const got = {}, go = (u, referrer) => Object.assign(got, { url: u, referrer });
+    const doc = { createElement: () => { const a = { click: () => go(a.href, a.rel === 'noreferrer' ? '' : LOBBY + '/') }; return a; } };
+    new Function('window', 'C', 'location', 'document', 'gameOfHandoff', 'playFrame', cut('      const goHosted = ', '      // kanban #6029: the round') + 'return goHosted;')(
+      {}, { frameSpeaks: () => false }, { assign: (u) => go(u, LOBBY + '/') }, doc, () => null, null)(url, origin, {});
+    assert.equal(got.url, url);
+    return got;
+  };
   for (const [files, host] of [[3, 3], [0, 0], [2, 3]]) { fresh(); const p = page({ answers: () => true, extra: { ARENA_FILES_FROM: { round: RID, origin: RANKS[files].origin, host: RANKS[host].origin, againMs: 0 } } }); assert.equal((await p.hand(order(30000))).hoster.origin, RANKS[host].origin);
-    assert.equal(foundAt(p.went[0]), RANKS[files].origin, `files at ${files}, host ${host}: ${p.went[0].url.replace(/#.*/, '')}`); }
+    const { url, origin } = p.went[0], what = `files at ${files}, host ${host}: ${url.replace(/#.*/, '')}`, { referrer } = left(url, origin);
+    assert.equal(askedFirst(url, origin, referrer), RANKS[files].origin, what);
+    assert.equal(referrer, files === host ? '' : LOBBY + '/', what);   // only the hoster's own files are asked for without the lobby's referrer
+    assert.equal(askedFirst(url.replace(origin, RANKS[1].origin), RANKS[1].origin, origin + '/'), RANKS[files].origin, 'moved, ' + what); }
   fresh(); const home = page({ answers: () => true, extra: { ARENA_FILES_FROM: { round: 'cd'.repeat(32), origin: RANKS[3].origin, host: RANKS[3].origin, againMs: 0 } } }); await home.hand(order(30000)); assert.doesNotMatch(home.went[0].url, /files=/, 'another round\'s word counts nothing');
 });
 test('#7712 after a reload in the wait the game is still told where its files came from; a seat that is not of the round is not named', async () => {

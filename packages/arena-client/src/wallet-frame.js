@@ -524,7 +524,7 @@ export function walletFrameServer({ nodes, parentOrigin, wallet, identity, commi
       let got; try { got = await collect({ contract: c, roundId: rid, order: n, over: over === true }); } catch (e) { return refuse(`not collected: ${(e && e.message) || e}`); }
       const p = pocketAt(toHex(rid), n); if (p && got && got.collected) p.collected = true;
       return withBalance({ ok: true, collected: !!(got && got.collected), creditedMsat: String((got && got.creditedMsat) || 0n), why: (got && got.why) || null,
-        final: !!(got && got.final), ...(got && got.paid ? { paid: got.paid, open: !!got.open, lost: !!got.lost, back: got.back || null, elsewhere: got.elsewhere || null, stakeOpen: !!got.stakeOpen, settled: !!got.settled } : {}) });   // kanban #5845, #6823: the lobby judges no payout of this key, it says what is answered here
+        final: !!(got && got.final), ...(got && got.paid ? { paid: got.paid, open: !!got.open, lost: !!got.lost, back: got.back || null, elsewhere: got.elsewhere || null, stakeOpen: !!got.stakeOpen, settled: !!got.settled, payoutTaken: got.payoutTaken === true } : {}) });   // kanban #5845, #6823: the lobby judges no payout of this key, it says what is answered here
     },
     // THE ENTRY'S LOCK AS THE LOBBY MADE IT (its stored record): it comes back to this frame's round key, also when no seat ever named it. Kept for the collect; a
     // record that does not read, or whose lock comes back to another key, is not. An entry paid from notes the pocket still held gets its row here

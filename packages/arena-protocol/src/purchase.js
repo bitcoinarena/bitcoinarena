@@ -51,6 +51,10 @@ export const PURCHASE_RESERVES_LAYOUT = 12;
  * root, never an undrawn one. decodePurchase marks it `drawn: true`. The page writes it once the network speaks 37.
  */
 export const PURCHASE_DRAWN_LAYOUT = 37;
+/** LAYOUT 38: the fields of layout 37, its served root read by the series' own rules (`drawn: true, series: true`). Seats take it first; pages write it once every seat does (kanban #7598). */
+export const PURCHASE_SERIES_LAYOUT = 38;
+/** The block height at which the layouts before 38 end; null: not set. */
+export const PURCHASE_DRAWN_LAYOUT_ENDS = null;
 /**
  * THE PAYMENT NAMES THE ITEM (kanban #1180): the image of every output's payout contract is this commitment - the buyer, the game (its
  * developer and name), the item, its price and the served window - not the buyer's key alone. Each field is known before the payment
@@ -82,8 +86,9 @@ export function encodePurchase(p) {
     if (!pIs32(p.gameId) || !pIs33(p.reserveKey)) throw new Error('a purchase on the reserves\' terms names its game version by 32 bytes and the reserve key by 33');
   } else if (!itemDevShareOk(share)) throw new Error(`a purchase's developers' share is one of ${ITEM_DEV_SHARES.join(', ')} %`);
   if (p.drawn && !reserves) throw new Error('a purchase marked drawn (layout 37) is on the reserves\' terms');
+  if (p.series && !p.drawn) throw new Error('a purchase of layout 38 (series) is a drawn one');
   const w = new Writer();
-  w.u8(TYPE_ITEM_PURCHASE); w.u16(reserves ? (p.drawn ? PURCHASE_DRAWN_LAYOUT : PURCHASE_RESERVES_LAYOUT) : share === ITEM_DEV_SHARE_DEFAULT ? ITEMS_VERSION : PURCHASE_SHARE_VERSION);
+  w.u8(TYPE_ITEM_PURCHASE); w.u16(reserves ? (p.series ? PURCHASE_SERIES_LAYOUT : p.drawn ? PURCHASE_DRAWN_LAYOUT : PURCHASE_RESERVES_LAYOUT) : share === ITEM_DEV_SHARE_DEFAULT ? ITEMS_VERSION : PURCHASE_SHARE_VERSION);
   w.bytes32(p.gameDevPubkey); w.str(p.gameName); w.str(p.itemId); w.u64(BigInt(p.priceSat));
   if (reserves) { w.u8(share); w.bytes32(p.gameId); w.bytes(p.reserveKey, 33); }
   else if (share !== ITEM_DEV_SHARE_DEFAULT) w.u8(share);
@@ -98,8 +103,9 @@ export function decodePurchase(bytes) {
   const r = new Reader(bytes);
   if (r.u8() !== TYPE_ITEM_PURCHASE) throw new Error('not an item purchase');
   const version = r.u16();
-  if (version !== ITEMS_VERSION && version !== PURCHASE_SHARE_VERSION && version !== PURCHASE_RESERVES_LAYOUT && version !== PURCHASE_DRAWN_LAYOUT) throw new Error(`an item purchase of version ${version}`);
-  const drawn = version === PURCHASE_DRAWN_LAYOUT;
+  if (version !== ITEMS_VERSION && version !== PURCHASE_SHARE_VERSION && version !== PURCHASE_RESERVES_LAYOUT && version !== PURCHASE_DRAWN_LAYOUT && version !== PURCHASE_SERIES_LAYOUT) throw new Error(`an item purchase of version ${version}`);
+  const series = version === PURCHASE_SERIES_LAYOUT;
+  const drawn = series || version === PURCHASE_DRAWN_LAYOUT;
   const head = { gameDevPubkey: r.bytes32(), gameName: r.str(), itemId: r.str(), priceSat: r.u64() };
   const devsPct = version === ITEMS_VERSION ? ITEM_DEV_SHARE_DEFAULT : r.u8();
   if (version === PURCHASE_SHARE_VERSION && (devsPct === ITEM_DEV_SHARE_DEFAULT || !itemDevShareOk(devsPct)))
@@ -110,7 +116,7 @@ export function decodePurchase(bytes) {
     terms.gameId = r.bytes32(); terms.reserveKey = r.bytes(33);
     if (!pIs33(terms.reserveKey)) throw new Error('a reserve key is a 33-byte compressed key');
   }
-  const p = { ...head, devsPct, ...terms, ...(drawn ? { drawn: true } : {}), playerPubkey: r.bytes32(), federationId: r.bytes32(),
+  const p = { ...head, devsPct, ...terms, ...(drawn ? { drawn: true } : {}), ...(series ? { series: true } : {}), playerPubkey: r.bytes32(), federationId: r.bytes32(),
     txid: r.bytes32(), servedFromMs: r.u64(), servedToMs: r.u64(), servedRoot: r.bytes32(),
     outputs: r.vec((rr) => ({ outIdx: rr.u32(), pk: rr.bytes(33), msat: rr.u64() })), boughtAtMs: r.u64() };
   r.end();
@@ -119,6 +125,21 @@ export function decodePurchase(bytes) {
 
 /** What the buyer signs, and the purchase's id. */
 export const purchaseId = (p) => taggedHash(TAG_ITEM_PURCHASE, encodePurchase(p));
+
+/**
+ * A SEAT'S YES BEFORE A BUYER PAYS (kanban #7968): what the node key signs when POST /item-purchase/check answers yes - the item (and its
+ * version on the reserves' terms), the buyer, the price, the window, the served root and whether it was read by the series' rules. All of
+ * it is known before the payment; a purchase with these very values passes that seat's list check.
+ */
+export const TAG_ITEM_PURCHASE_CHECK = 'ARENA/v1/ItemPurchaseCheck';
+export function purchaseCheckDigest(q) {
+  if (!pIs32(q.gameDevPubkey) || !pIs32(q.playerPubkey) || !pIs32(q.servedRoot)) throw new Error('a checked purchase names the game\'s developer, the buyer and the served root by 32 bytes each');
+  const w = new Writer();
+  w.bytes32(q.gameDevPubkey); w.str(q.gameName); w.str(q.itemId); w.u64(BigInt(q.priceSat));
+  w.u8(q.gameId instanceof Uint8Array ? 1 : 0); if (q.gameId instanceof Uint8Array) w.bytes32(q.gameId);
+  w.bytes32(q.playerPubkey); w.u64(BigInt(q.servedFromMs)); w.u64(BigInt(q.servedToMs)); w.bytes32(q.servedRoot); w.u8(q.series ? 1 : 0);
+  return taggedHash(TAG_ITEM_PURCHASE_CHECK, w.finish());
+}
 
 // kanban #4697: a donation set may name up to 2048 keys, and a purchase record carries at most PURCHASE_OUTPUTS_MAX outputs - refuse
 // the split before the page pays it, instead of paying and then failing to encode the record (the price gone, the item never owned)

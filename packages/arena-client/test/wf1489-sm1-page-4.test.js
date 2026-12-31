@@ -201,3 +201,47 @@ test('wf1489-sm1-page-4 (kanban #2460): an intent a closed tab left with its tra
   const look3 = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: NODES, fetcher: seats, client, storage });
   assert.equal(look3.final, true);
 });
+
+test('#7814 the same with a lock an older page had already put aside: the collect is never done while the orphaned first lock (accepted late) still holds the stake', async () => {
+  const fed = new Map();
+  const storage = browser();
+  // PLAY: submitted, the guardians slow; an older page read it not stored three times, called it refused and kept it aside for the next lock
+  const a = lockClient(fed, { slow: true, first: 1 });
+  const first = await pageLocks(storage, a.LockClient, await dealt());
+  const tx1 = toHex(first.outpoint.txid);
+  const savedAt = [...storage.m.keys()].find((k) => k.startsWith('arena.lock.saved.')), aside = JSON.parse(storage.getItem(savedAt)); storage.removeItem(savedAt);
+  storage.setItem(savedAt.replace('.saved.', '.orphan.') + '.17', JSON.stringify({ ...aside, state: 'refused', readFrom: 'lockStatus' }));
+  // THE NEXT PLAY: a new lock, accepted; the page keeps its collect record (index.html saveCollect after the lock)
+  const b = lockClient(fed, { first: 2 });
+  const second = await pageLocks(storage, b.LockClient, await dealt());
+  await second.accepted;
+  const tx2 = toHex(second.outpoint.txid);
+  PL.saveCollect(storage, { roundIdHex: toHex(rid), round, invite: INVITE, nodes: NODES, seed, stakeLock: second });
+  // THE GUARDIANS' CONSENSUS REACHES THE FIRST TRANSACTION; both locks reach their expiry; the collect refunds the second (its record's)
+  fed.set(tx1, 'expired'); fed.set(tx2, 'expired');
+  for (const [t] of fed) if (t !== tx1 && t !== tx2) fed.set(t, 'gone');
+  const client = new b.LockClient();
+  const look1 = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: NODES, fetcher: seats, client, storage });
+  const co = await PL.collectOwed({ look: look1, client, round, roundId: rid, invite: INVITE, seed, curve: pageCurve, LockClient: b.LockClient, storage, nodes: NODES, fetcher: seats });
+  // THE NEXT LOOK (index.html lookThePayout): final with nothing owed -> markCollectDone
+  const look2 = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: NODES, fetcher: seats, client, storage });
+  const done = PL.markCollectDone(storage, toHex(rid), { payout: PL.owedToLine(look2), stake: null }, seed, 0, { look: look2 });
+  const st1 = JSON.parse(await client.lockStatus(tx1)).stored;
+  const orphanNamesTx1 = [...storage.m].some(([k, v]) => k.startsWith('arena.lock.orphan.') && v.includes(tx1));
+  const facts = { tx1: tx1.slice(0, 8), tx2: tx2.slice(0, 8), orphanNamesTx1, look1: { stake: look1.stake.state, how: look1.stake.how, refundMsat: String(look1.refundMsat) },
+    refunded: (co.refund && co.refund.locks || []).map((l) => l.state), look2: { final: look2.final, stake: look2.stake.state, owedMsat: String(look2.owedMsat) },
+    recordDone: done, tx1StillStoredExpired: !!st1, tx1Msat: String(first.fields.amountMsat) };
+  console.log('  FACTS sm1-page-4:', JSON.stringify(facts));
+  assert.ok(orphanNamesTx1, 'the #1584 fix keeps the first lock named in arena.lock.orphan.*');
+  assert.ok(st1, 'the first lock holds the stake in the federation, past its expiry');
+  assert.ok(!(look2.final && done), `the round's collect is FINAL and its record DONE while the first lock (${tx1.slice(0, 16)}…, ${first.fields.amountMsat} msat, named in arena.lock.orphan.*) is still held by the federation past its expiry under this player's refund key - nothing reads the orphan, the stake is never refunded (${JSON.stringify(facts)})`);
+  // kanban #2460: the orphan is owed by refund, the next collect takes it back, and only then is the round final and its record done
+  assert.equal(look2.stake.state, 'owed');
+  assert.equal(look2.stake.how, 'refund');
+  const co2 = await PL.collectOwed({ look: look2, client, round, roundId: rid, invite: INVITE, seed, curve: pageCurve, LockClient: b.LockClient, storage, nodes: NODES, fetcher: seats });
+  assert.ok(co2.refund && co2.refund.ok, `the orphaned lock is refunded (${JSON.stringify(co2.refund, (k, v) => (typeof v === 'bigint' ? String(v) : v))})`);
+  assert.equal(JSON.parse(await client.lockStatus(tx1)).stored, null, 'the first lock is no longer stored');
+  const look3 = await PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: NODES, fetcher: seats, client, storage });
+  assert.equal(look3.final, true, 'with every lock of this browser gone the round is final');
+  assert.equal(PL.markCollectDone(storage, toHex(rid), { payout: PL.owedToLine(look3), stake: null }, seed, 0, { look: look3 }), true);
+});

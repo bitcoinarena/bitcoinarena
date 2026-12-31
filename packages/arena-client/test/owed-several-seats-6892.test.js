@@ -39,7 +39,7 @@ function world({ series = true, bad = {}, differ = 1, silent = [], gone = [], te
     return new Response('no', { status: 404 });
   };
   const nodes = SEATS.map((s) => s.at), client = { lockStatus: async (tx) => JSON.stringify({ block_count: 2000, stored: tx === PAY ? { contract_id: 'd0'.repeat(32), blocks_left: 0 } : null }), withdrawableMsat: async () => '0', balanceMsat: async () => '0' };
-  return { contract, id, rid, fetcher, find: () => findOwedRounds({ seed: SEED, curve: pageCurve, nodes, fetcher }), look: (round) => lookOwed({ round: { ...round, id: rid }, roundId: rid, seed: SEED, curve: pageCurve, nodes, fetcher, client }) };
+  return { contract, id, rid, fetcher, find: () => findOwedRounds({ seed: SEED, curve: pageCurve, nodes, fetcher, bonded: SEATS.map((s) => s.hex) }), look: (round) => lookOwed({ round: { ...round, id: rid }, roundId: rid, seed: SEED, curve: pageCurve, nodes, fetcher, client }) };
 }
 const fields = (c) => toHex(encodeRoundContract(idBodyOf(c))), ONE = { settlementSlots: 1, nodes: [SEATS[0].pk] };
 const right = async (w) => { const got = await w.find(); assert.equal(got.length, 1, 'found'); assert.equal(fields(got[0].round), fields(w.contract)); const kept = keptRoundContract(w.id); if (kept) assert.equal(fields(kept), fields(w.contract)); const look = await w.look(got[0].round); assert.deepEqual([look.payout.state, look.payoutMsat], ['owed', 190000n], look.settledWhy); };

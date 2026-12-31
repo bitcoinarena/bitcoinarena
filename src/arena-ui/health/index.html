@@ -160,7 +160,7 @@
     const hints = async () => {
       const C = window.ARENACLIENT;
       if (!C || !C.gatherHints) return [];
-      const kept = []; for (const k of ['arena.nodes.lobby', 'arena.nodes.testnet']) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(l)) kept.push(...l); } catch { /* none */ } }
+      const kept = []; for (const k of ['arena.nodes.lobby.2', 'arena.nodes.testnet.2']) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(l)) kept.push(...l); } catch { /* none */ } }
       const got = await C.gatherHints({ kept, compiled: C.BOOTSTRAP_HINTS || [], fetcher: (u, o) => fetch(u, o), localOk: !!(C.localHostName && C.localHostName(location.hostname)) });
       return (seats = [...new Set(got.nodes.slice(0, 14).map((u) => String(u).replace(/^ws(s?):/, 'http$1:').replace(/\/+$/, '')))]);
     };
