@@ -105,8 +105,8 @@ function strangerAt(net, i, name, rev = 1000, threshold = 2, count = 3, blank = 
 // every member of the set in every state, every write of the re-share failing in every way. 2 of 3 with the same password also with a lost
 // answer and once more on what was left; the other two take the two plain failures once. 3 of 5 takes the bad state at the first and the
 // last member only, not at the second to fourth: the order of the writes goes by the kind of a record, so those are the same kind of case
-// The first set has the most cases, so each way of failing is a test of its own.
-for (const [threshold, count, newPin, modes, rounds] of [[2, 3, null, ['silent'], 2], [2, 3, null, ['refused'], 2], [2, 3, null, ['lost'], 2], [2, 3, '739154', ['silent', 'refused'], 1], [3, 5, null, ['silent', 'refused'], 1]]) {
+// The first and the last set take longest, so there each way of failing is a test of its own.
+for (const [threshold, count, newPin, modes, rounds] of [[2, 3, null, ['silent'], 2], [2, 3, null, ['refused'], 2], [2, 3, null, ['lost'], 2], [2, 3, '739154', ['silent', 'refused'], 1], [3, 5, null, ['silent'], 1], [3, 5, null, ['refused'], 1]]) {
     test(`#6131 ${threshold} of ${count}${newPin ? ', a new PIN' : ''}: any one server bad, any one write failing (${modes.join(', ')}): the old or the new password opens`, async () => {
       const lost = [];
       let cases = 0;
