@@ -27,9 +27,9 @@ function page(records) {
   };
   const keptRecords = () => ({ collectable: records, uncollectable: [] });
   const roundWallet = async (r) => { calls.push(['round wallet open', r.seed[0]]); return { client: 'ROUND-WALLET', LockClient: {} }; };
-  const fn = pageFunction(PAGE, ['window', 'ARENACLIENT', 'keptRecords', 'wallet', 'roundWallet', 'roundAsk', 'dropTabEmpty', 'paintWallet', 'vault', 'payoutAsking', 'console'],
+  const fn = pageFunction(PAGE, ['window', 'ARENACLIENT', 'keptRecords', 'wallet', 'roundWallet', 'roundAsk', 'dropTabEmpty', 'paintWallet', 'vault', 'payoutAsking', 'console', 'sessionStorage'],
     [NEWEST, WITHDRAW], 'return window.ARENA_WITHDRAW;')(window, ARENACLIENT, keptRecords, { connected: false }, roundWallet,
-    (r) => ({ round: r.round, roundId: new Uint8Array(32), seed: r.seed }), () => {}, () => {}, () => ({}), false, { log: () => {} });
+    (r) => ({ round: r.round, roundId: new Uint8Array(32), seed: r.seed }), () => {}, () => {}, () => ({}), false, { log: () => {} }, { getItem: () => null }); // no pocket mark: a plain wallet tab
   return { fn, calls };
 }
 const rec = (seedByte, own, n) => ({ roundIdHex: String(n).repeat(64).slice(0, 64), round: { federationId: new Uint8Array(32) }, invite: 'fed1x', seed: new Uint8Array(32).fill(seedByte), own });

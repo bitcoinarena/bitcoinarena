@@ -574,6 +574,22 @@ export function pocketEntries({ pocket, framed, session, own = null, now = () =>
   };
 }
 
+const OTHER_BACK_KEY = 'arena.pocket.other.back';
+
+/**
+ * WHAT: the tab's pocket is noted for another player (kanban #6938): a pocket of his own, and the page again. In the login page's frame
+ * (window.ARENA_TO_LOGIN) nothing is made here and the seed stays: the tab goes back to the login page, once. WHY (kanban #8306): the frame's
+ * storage goes when the browser is quit, so only the login page may make a play wallet there. Says other words for the refusal, else nothing
+ */
+export function otherPlayerPocket({ win, session }) {
+  if (!win || typeof win.ARENA_TO_LOGIN !== 'function') { session.removeItem(SEED_KEY); keepPocketSeed(session); if (win && win.location) win.location.reload(); return undefined; }
+  // it went back once and was handed the same pocket again: not a second time
+  if (session.getItem(OTHER_BACK_KEY)) return 'this play wallet is noted for another player in this browser, so nothing is paid from it here: sign in again in a new tab';
+  session.setItem(OTHER_BACK_KEY, '1');
+  win.ARENA_TO_LOGIN('again', win.ARENA_LOGIN_PAGE_URL ? win.ARENA_LOGIN_PAGE_URL() : undefined);
+  return undefined;
+}
+
 /**
  * THE LOBBY'S POCKET, STARTED (index.html, once at load, in pocket mode only - else null): the wallet frame mounted; its balance read once
  * paired and every `everyMs` into onBalance(b); the pocket itself (pocketLobby) made at first use, once the page's curve is loaded. Where the
@@ -583,8 +599,8 @@ export function pocketEntries({ pocket, framed, session, own = null, now = () =>
  */
 export function startPocketLobby({ win = globalThis.window, doc = globalThis.document, session = globalThis.sessionStorage, local = globalThis.localStorage,
   curveOf = () => (globalThis.window ? globalThis.window.ARENA_CURVE : null), onBalance = () => {}, onState = () => {}, onEarlier = () => {}, idle = () => false, everyMs = 15000, quietMs = 1000, mount = mountWalletFrame, quiet = null, holds = () => [], nameLeft = null,
-  // another player signed in on this tab (kanban #6938): a pocket of his own, and the page again
-  onOtherPlayer = () => { session.removeItem(SEED_KEY); keepPocketSeed(session); if (win.location) win.location.reload(); } } = {}) {
+  // another player signed in on this tab (kanban #6938, #8306)
+  onOtherPlayer = () => otherPlayerPocket({ win, session }) } = {}) {
   if (!pocketMode({ session, local })) return null;
   let m = null;
   // the federations this tab's own wallet still holds sats of a pocket in (kanban #7202): the main wallet does not leave one of them while they are on their way back to it
@@ -621,7 +637,7 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
   // first 16) that it is a pocket of the very player signed in here - only then its leftovers come over by themselves. One without a note waits for the tap
   const keptPhrases = () => { try { const l = JSON.parse(local.getItem('arena.seeds') || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
   const entryOf = (l, hex) => { const h = String(hex || '').toLowerCase().slice(0, 16); return /^[0-9a-f]{16}$/.test(h) ? l.find((x) => x && x.from === POCKET_SEED_FROM && String(x.hex).toLowerCase().startsWith(h)) : null; };
-  const note = () => { try { const l = keptPhrases(), me = entryOf(l, session.getItem(SEED_KEY)); if (owner && me && !me.player) { me.player = owner; local.setItem('arena.seeds', JSON.stringify(l)); } } catch { /* not noted: it waits for the tap */ } };
+  const note = () => { try { const l = keptPhrases(), me = entryOf(l, session.getItem(SEED_KEY)); if (owner && me && !me.player && !me.out) { me.player = owner; local.setItem('arena.seeds', JSON.stringify(l)); } } catch { /* not noted: it waits for the tap */ } };
   const owns = (hex) => { if (!owner) return false; const l = keptPhrases(), me = entryOf(l, session.getItem(SEED_KEY)), x = entryOf(l, hex); return !!(me && x && me.player === owner && x.player === owner); };
   let owner = null;   // the main wallet's player, as the frame said hello: his kept notes only are shown and handed over
   const kept = () => (owner ? pocketBackKeys(local, owner).map((k) => readEcashTransfer(local, k)).filter((r) => r && (r.state === 'kept' || r.state === 'intent')) : []);
@@ -631,12 +647,18 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
   const timer = setInterval(() => { read().catch(() => {}); hand().catch(() => {}); handBack().catch(() => {}); name(); }, everyMs);
   // THE POCKET OF THE PLAYER BEFORE STAYS HIS (kanban #6938): a tab keeps its pocket when another player signs in on it. Its phrase names whose it is (note), so before anything
   // is funded into it or goes back out of it the two are compared; not the same, and the tab takes a new pocket. The old one stays kept here and goes home to its player at his next sign-in
-  let other = false;
+  // A row a log out marked `out` names nobody and counts as another's (kanban #8261): no name is noted into it, it waits for its owner's tap
+  let other = false, otherWords = null;
   const sameRefusal = async () => {
     if (!owner) { const h = await m.client.hello(); if (!h || !h.ok || !HEX64P.test(String(h.player || ''))) return { ok: false, why: `the wallet is not ready: ${(h && h.why) || 'no answer'}` }; owner = h.player; }
     note();
     const me = entryOf(keptPhrases(), session.getItem(SEED_KEY));
-    if (other || (me && me.player && me.player !== owner)) { if (!other) { other = true; onOtherPlayer(); } return { ok: false, why: 'another player signed in on this tab: it opens again with a pocket of its own' }; }
+    if (other || (me && (me.out || (me.player && me.player !== owner)))) {
+      if (!other) { other = true; otherWords = onOtherPlayer(); }
+      return { ok: false, why: typeof otherWords === 'string' ? otherWords : 'another player signed in on this tab: it opens again with a pocket of its own' };
+    }
+    // this player's pocket: a later one of another may go back to the login page again (kanban #8306)
+    if (session.getItem(OTHER_BACK_KEY)) session.removeItem(OTHER_BACK_KEY);
     return null;
   };
   const handBack = async () => { if (!m.state.paired || await sameRefusal()) return; if (kept().length) { const r = await pocket().handBack(); if (r) read().catch(() => {}); } };

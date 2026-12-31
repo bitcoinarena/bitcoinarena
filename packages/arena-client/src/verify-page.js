@@ -29,8 +29,11 @@ import { setKnownSources, isKnownSource } from './headers.js';
 import { gatherHints } from './bootstrap.js';
 import { phraseFromSeed, seedFromPhrase, newShortWallet } from './bip39.js';
 import { rememberLogin, recallLogin, forgetLogin, idbKv } from './remember-login.js';   // kanban #4887
+import { logoutArrives } from './logout-arrives.js';   // kanban #8110
 import { parseConnection } from './nwc.js';   // kanban #4887
 import { nostrPanel } from './verify-nostr.js';   // kanban #7855
+import { createStage } from './verify-stage.js';   // kanban #5414
+import { stagePocketSeed, stagePocketPrint, stagePocketKeep, stagePocketBorn } from './stage-pocket-seed.js';   // kanban #8110
 import { handoffCheck, handoffPlayUrl, handoffBackOf } from './handoff.js';
 import { confirmOfSearch, confirmRelayIn, confirmRelayOut, returnedOfSearch } from './confirm-relay.js';   // kanban #4501, #4506
 // kanban #4405 (ruling 12713 Q4 (a)): the census checked in the page, by the page's own round check (headers of two chain sources agreeing)
@@ -38,9 +41,10 @@ import { clientCommittee, checkedCensusFor } from './committee.js';
 import { federationStatuses, pickFederation, depositFederation, federationIsKnown, inviteFederationId, createTrustedGuardianKeys, TRUSTED_KEYS_WAIT_MS } from './federations.js';   // kanban #4531, #7351
 import { takesDeposits } from '../../arena-protocol/src/known-federations.js';   // kanban #7202
 import { pageCurve } from './page-curve.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';   // kanban #8110
 import { pocketWord } from './wallet-point.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
-import { installPocket, pocketFlag, withoutPocket, handoverWallet, pocketForNode, pocketNodeElsewhere, POCKET_SWITCH, POCKET_PAUSED, POCKET_RUNS_KEY, pocketForWallet, runsOf, walletSays, isChromium, keptFederation, LAST_FEDERATION_KEY } from './verify-pocket.js';   // kanban #4895, #5086, #5412
+import { installPocket, pocketFlag, withoutPocket, handoverWallet, pocketForNode, pocketNodeElsewhere, POCKET_SWITCH, POCKET_PAUSED, POCKET_RUNS_KEY, pocketForWallet, runsOf, walletSays, isChromium, stageWay, stageNew, keptFederation, LAST_FEDERATION_KEY } from './verify-pocket.js';   // kanban #4895, #5086, #5412
 import { pairedMessage } from './wallet-frame.js';
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
@@ -841,7 +845,8 @@ function startLogin() {
   }
   evidence.resume(evidenceSeats()).catch(() => null);
   const loggingOut = new URLSearchParams(location.search).get('logout') === '1';
-  const rememberedP = !rememberKv ? Promise.resolve(null) : loggingOut ? forgetLogin(rememberKv).then(() => null) : recallLogin(rememberKv);
+  // kanban #8110: a log out forgets the remembered login AND the wallet page's kept one, then takes the word out of the address
+  const rememberedP = loggingOut ? logoutArrives({ search: location.search, kvs: [() => rememberKv, () => idbKv({ db: 'arena-wallet-frame' })], forget: forgetLogin, history, location }).then(() => null) : !rememberKv ? Promise.resolve(null) : recallLogin(rememberKv);
   // THE WAY HOME (kanban #4887, the owner 2026-12-13): a return visit with a kept node and a remembered login checks that node (its ping and
   // release check) and goes straight to its /site/ - no list, no form; a node that does not answer within HOME_WAIT_MS gets a red card
   let homeRun = false;
@@ -858,8 +863,10 @@ function startLogin() {
   // cookie, so the frame inside the node's page opens it in the same tab; ?pair=1 is the pairing popup where the browser refuses storage access
   let ownWallet = null;   // kanban #6019: the remembered login, for this origin's own wallet page alone (below)
   const pocketAsked = new URLSearchParams(location.search).get('pocket') === '1', pocketSaid = pocketWord({ curve: pageCurve });
+  const stage = createStage({ win: window });   // the lobby in a frame of this page (kanban #5414)
   const pocket = installPocket(   // kanban #5090: imported, always a function; `pocket` is startLogin's own const
     { win: window, on: pocketFlag({ search: location.search, store, testnet: auto }),
+    way: stageWay(window) ? 'stage' : 'move',   // kanban #5414: Safari and the like frame the lobby
     pairing: () => (seed || ownWallet ? { seedHex: hex(seed || ownWallet.seed), nwc, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), ...(ownWallet ? { federation: ownWallet.federation, before: ownWallet.before } : {}) } : null) });
   if (/[?&]pocket=/.test(location.search)) { try { history.replaceState(null, '', location.pathname + withoutPocket(location.search) + location.hash); } catch { /* the address keeps it for this visit */ } }   // kanban #6937
   // THE ROOT IS THE LOGIN PAGE (kanban #4531, the owner 2026-12-13: arena-verify.github.io/ showed a white "Open your login page"): with no
@@ -1112,7 +1119,8 @@ function startLogin() {
       .then((f) => { T(`files of ${hostName(n.endpoint)} ${f.ok ? 'verified' : 'refused: ' + f.why}`); say('bar-files', f.ok ? `${f.verified} files verified` : `files refused: ${f.why}`); return f; });
   };
   const fastStart = async () => {
-    let chosen = null; try { chosen = choosing ? null : JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
+    // the node whose lobby this tab showed comes first (kanban #5414): a round's records in this browser lie at that node's origin. Checked like a chosen one
+    let chosen = null; try { chosen = choosing ? null : (pocket && pocket.way === 'stage' && stage.nodeKept()) || JSON.parse(store.get(CHOSEN_KEY) || 'null'); } catch { chosen = null; }
     homeRun = !!(chosen && chosen.endpoint && !confirmRound && await rememberedP);
     if (homeRun) { show(null); crumb('check'); progress(15, `Opening your node ${nodeName(chosen.endpoint)}…`); }
     else { show('nodes-step'); crumb('find'); progress(10, 'Finding nodes…'); }
@@ -1506,6 +1514,7 @@ function startLogin() {
   // THE WAY TO A NODE (kanban #6937): this page names itself to nobody (no-referrer), but on this one move the browser tells the node's page the origin it comes
   // from - this login page's public one, no path, no search - so that page takes a hand-over or a log out only from here
   const toNode = (url) => { const a = document.createElement('a'); a.href = url; a.referrerPolicy = 'strict-origin'; document.body.appendChild(a); a.click(); a.remove(); };
+  const stagedPockets = new Map();   // kanban #8110: the pocket seeds this page holds
   const goNodeSite = async ({ skipped = false } = {}) => {
     const c = checked, n = picked, base = c.base;
     crumb('lobby'); stateOk(`Checking that ${nodeName(n.endpoint)} is safe…`); progress(15, `Checking that ${nodeName(n.endpoint)} is safe…`);
@@ -1536,7 +1545,7 @@ function startLogin() {
     if (seed !== who) return;
     // a wallet this browser does not know may run on a pocket elsewhere (kanban #5414): where it matters, the relay is asked before its seed goes anywhere; no answer, and he stays here
     const note = store.get(POCKET_RUNS_KEY + print);   // a wallet this browser notes as running elsewhere (old) is never "made now": it is asked for like any other
-    const runs = pocket && pocket.on ? await step(walletSays({ asked: pocketAsked, made: madeNow(who) && note !== 'old', note, chromium: isChromium(), says: (ms) => pocketSaid.says(who, ms), tell: () => pocketSaid.tell(who) })) : { on: false };
+    const runs = pocket && pocket.on ? await step(walletSays({ asked: pocketAsked, made: madeNow(who) && note !== 'old', note, chromium: isChromium(), stage: pocket.way === 'stage', stageNew: pocket.way === 'stage' && stageNew(window), says: (ms) => pocketSaid.says(who, ms), tell: () => pocketSaid.tell(who) })) : { on: false };
     if (seed !== who) return;
     if (runs.note) store.set(POCKET_RUNS_KEY + print, runs.note);
     if (runs.stop) { stopped = true; progress(null); stateBad(runs.stop); return; }
@@ -1561,7 +1570,11 @@ function startLogin() {
       if (seed !== who) return;
       T(`#5412 ${pf.on ? `the pocket: round ${pf.round.slice(0, 8)} runs protocol ${pf.protocol}` : `no pocket at this node: ${pf.why}`}`);
       if (!pf.on) {
-        const other = skipped ? null : await pocketNodeElsewhere({ nodes: [...verifiedAt].filter(([k]) => k !== n.node && (!censusKeys || censusKeys.has(k))).map(([node, endpoint]) => ({ node, endpoint })),
+        // kanban #8110: in the stage the node this tab showed last is not left, also when its list did not read - the pocket's seed, its locks and
+        // the running round's records lie at that node's address, and no other node's lobby opens them
+        const stays = pocket.way === 'stage' && (stage.nodeKept() || {}).node === n.node;
+        if (stays) T(`#8110 the kept node stays: ${hostName(n.endpoint)}`);
+        const other = skipped || stays ? null : await pocketNodeElsewhere({ nodes: [...verifiedAt].filter(([k]) => k !== n.node && (!censusKeys || censusKeys.has(k))).map(([node, endpoint]) => ({ node, endpoint })),
           check: async (x) => { const l = await checkPick(x, { localOk, network: listNetwork, light: true }); if (!l.ok) return l; const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => l.files.has(f)).map((f) => [f, l.files.get(f)])), location.href); return own.ok ? l : own; }, fits: (b) => pocketForNode({ base: b, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) }) });
         if (seed !== who) return;
         if (other) { stopped = true; T(`#6586 on to ${hostName(other.n.endpoint)}, whose rounds a pocket can pay`); picked = other.n; checked = other.c; return goNodeSite({ skipped: true }); }
@@ -1579,17 +1592,44 @@ function startLogin() {
       const pr = await pocket.prepare({ federation: at, before: mainFed.before, elsewhere: !!mainFed.elsewhere && !fresh.made, ...fresh }); if (!pr || !pr.ok) T(`#4895 the wallet was not sealed for the frame: ${(pr && pr.why) || 'no answer'}`);
       if (seed !== who) return;
     }
+    // only a pocket's hand-over goes into a frame; a wallet that still hands its seed over moves as before (kanban #5414)
+    const staged = pocketOn && pocket.way === 'stage', place = staged ? stage.placeAt(base) : '';
     const unreadId = W.walletMarkOf(who).slice(0, 16);
+    // kanban #8110: what a frame keeps at the node's address is gone when the browser is quit, so the staged pocket's seed is made and kept here
+    let staging = {}, pocketTaken = null, pocketBorn = null;
+    if (staged) {
+      const TAB_KEY = 'arena.login.stage.pocket.tab';
+      let prefer = null; try { prefer = sessionStorage.getItem(TAB_KEY); } catch { /* none noted */ }
+      const ps = await stagePocketSeed({ store, locks: navLocks(), player: W.walletMarkOf(who), origin: new URL(base).origin, random: (len) => crypto.getRandomValues(new Uint8Array(len)), held: () => new Promise(() => {}), prefer, page: stagedPockets });
+      if (seed !== who) return;
+      if (ps.stop) { T(`#8110 no pocket for the frame: ${ps.stop}`); progress(null); stateBad('Your wallet could not be opened here. Your sats are safe. Try again in a moment.'); return; }
+      const tabPrint = await stagePocketPrint(ps.seed);
+      // with others handed, the note waits for the frame's word that it kept them (pocketTaken): a reload before that is handed them again
+      // an older note is taken away then: it names a pocket this tab does not hold, and a reload that gets that one is handed no others
+      if (!ps.more) try { sessionStorage.setItem(TAB_KEY, tabPrint); } catch { /* a reload takes the first free one */ }
+      else try { sessionStorage.removeItem(TAB_KEY); } catch { /* the old note stays: a reload may be handed no others */ }
+      if (seed !== who) return;
+      // the other pockets of this wallet here, for the lobby to collect, with the player key the wallet frame says too (wallet-page.js start): public, and what the lobby compares
+      staging = { pocketSeed: ps.seed, ...(ps.again ? { pocketAgain: true, ...(ps.born ? { pocketBorn: ps.born } : {}) } : {}), pocketPlayer: hex(pageCurve.pointX(identitySecretFor(who))), ...(ps.more ? { pocketMore: ps.more } : {}) };
+      pocketBorn = (b) => stagePocketBorn({ ...b, store, locks: navLocks(), player: W.walletMarkOf(who), origin: new URL(base).origin, drew: !ps.again && b.print === tabPrint, page: stagedPockets });   // kanban #8375
+      // a pocket the lobby took back is this tab's from now on: its lock is kept for the page's life and the next load hands it. Only one kept here for this player at
+      // this node, and none another tab has
+      pocketTaken = async (print) => {
+        const kept = await stagePocketKeep({ store, locks: navLocks(), player: W.walletMarkOf(who), origin: new URL(base).origin, print, held: () => new Promise(() => {}), page: stagedPockets });
+        if (kept && seed === who) try { sessionStorage.setItem(TAB_KEY, print); } catch { /* a reload takes the first free one */ }
+      };
+    }
     const handover = { alt, ...(store.get(`arena.sync.unread.${unreadId}`) ? { unread: unreadId } : {}), ...(walletFed ? { federation: walletFed } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(who), nwc, free }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
-      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}) };
+      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}), ...(place ? { search: place } : {}), ...staging };
     stateOk(`All good - opening ${nodeName(n.endpoint)}…`); progress(100, `All good - opening ${nodeName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     // the sha256 of the fragment goes with it (?h=): the node's page takes the fragment this page made and no other. The node learns nothing by it: with a seed
     // in it nobody can guess it, without one it holds only what the node may know
     const made = encodeURIComponent(JSON.stringify(handover)), h = await sha256(new TextEncoder().encode(made));
     if (seed !== who) return;
+    if (staged) { if (!stage.show({ url: `${base}/site/verify-sw.html?h=${h}#arena-handover=${made}`, handover, node: n, pocketTaken, pocketBorn })) { progress(null); stateBad('Your wallet could not be opened here. Your sats are safe. Try again in a moment.'); } return; }
     toNode(`${base}/site/verify-sw.html?h=${h}#arena-handover=${made}`);
   };
   const signed = async (s, how, unlocking = null, listed = null) => {

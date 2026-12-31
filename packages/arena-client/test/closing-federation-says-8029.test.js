@@ -232,8 +232,8 @@ test('Withdraw of the line: the closing federation, not the one that holds most;
 test('the page hands the line\'s federation from openMoney to the withdraw\'s own pick', () => {
   let asked;
   const window = { ARENA_TRACK: () => {}, ARENA_WALLET_BALANCE: { parts: [] } };
-  const openMoney = new Function('window', 'document', 'moneyContext', cut('function openMoney(which,', '      // A WITHDRAW FROM THE GAMES SCREEN') + 'return ctx; }\nreturn openMoney;')(
-    window, {}, (which, seatRound, from) => { asked = from; return { ok: true }; });
+  const openMoney = new Function('window', 'document', 'moneyContext', 'sessionStorage', cut('function openMoney(which,', '      // A WITHDRAW FROM THE GAMES SCREEN') + 'return ctx; }\nreturn openMoney;')(
+    window, {}, (which, seatRound, from) => { asked = from; return { ok: true }; }, { getItem: () => null }); // no pocket mark: a plain wallet tab
   openMoney('withdraw', () => {}, { overlay: true, from: A });
   assert.equal(asked, A);
   const line = cut('const out = which === \'withdraw\'', 'const held = ');
@@ -253,9 +253,9 @@ function pressMove({ atPress, check, waitMs, ageMs = 0 } = {}) {
     ArenaMove: { open: (b, p) => { props = p; } }, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: null }), ARENA_MONEY_OUT: (f) => f() };
   const C = { ...F, federationConfirmed: () => false, movePlayerWallet: async (o) => { moved.push({ to: o.to, from: o.from }); return { ok: true, movedMsat: 1n }; } };
   const timer = (fn, ms) => { waits.push(ms); return setTimeout(fn, waitMs === undefined ? ms : waitMs); };
-  new Function('window', 'document', 'ARENACLIENT', 'walletSeed', 'vault', 'paintHistory', 'setTimeout',
+  new Function('window', 'document', 'ARENACLIENT', 'walletSeed', 'vault', 'paintHistory', 'setTimeout', 'sessionStorage',
     cut('function openMove(asked) {', 'window.ARENA_OPEN_MOVE = openMove;') + '\nreturn openMove;')(
-    window, { getElementById: () => box }, C, () => new Uint8Array(32), () => ({}), () => {}, timer)(UNKNOWN);
+    window, { getElementById: () => box }, C, () => new Uint8Array(32), () => ({}), () => {}, timer, { getItem: () => null })(UNKNOWN); // no pocket mark: a plain wallet tab
   assert.equal(props.feds.find((f) => f.to).id, TARGET, 'at the opening the target is good');
   if (atPress) window.ARENA_FED_LOADS = statusMap(...atPress);
   if (check) window.ARENA_CHECK_FEDERATIONS = () => check(window);
@@ -389,8 +389,8 @@ function openedWith({ loads, parts, asked = null, confirmed = [], more = {}, kep
   let props; const el = { classList: { add() {} }, querySelector: () => ({}) };
   const window = { ARENA_TRACK() {}, ArenaText: { say() {} }, ARENA_WALLET_BALANCE: { parts }, ARENA_FED_LOADS: loads, ARENA_FED_STATUS_AT: Date.now(), ARENA_BROWSER_STORE: () => null, ArenaMove: { open: (_, o) => { props = o; } } };
   const C = { ...F, rememberedInvite, federationConfirmed: (s, f) => confirmed.includes(f), ...more };
-  new Function('window', 'document', 'walletSeed', 'ARENACLIENT', 'vault', prefixHelp + page.match(/function stuckWhy\(.*\n/)[0] + cut('function openMove(', 'window.ARENA_OPEN_MOVE = openMove;') + '\nreturn openMove;')(
-    window, { getElementById: () => el }, () => bytes(1), C, () => kept)(asked);
+  new Function('window', 'document', 'walletSeed', 'ARENACLIENT', 'vault', 'sessionStorage', prefixHelp + page.match(/function stuckWhy\(.*\n/)[0] + cut('function openMove(', 'window.ARENA_OPEN_MOVE = openMove;') + '\nreturn openMove;')(
+    window, { getElementById: () => el }, () => bytes(1), C, () => kept, { getItem: () => null })(asked); // no pocket mark: a plain wallet tab
   return { props, state: new Panel(props).state, window };
 }
 
@@ -552,8 +552,8 @@ function pocketPress({ kept, which = 'withdraw', pocket = true }) {
   const window = { ARENA_TRACK: () => {}, ARENA_POCKET: pocket ? {} : null, ARENA_WALLET_BALANCE: { parts: [] }, ARENA_MONEY_ALERT: { room: () => true },
     ARENA_BROWSER_STORE: () => ({ getItem: (k) => { if (kept instanceof Error) throw kept; return k === 'arena.login.back' ? kept : null; } }) };
   new Function('window', 'location', cut('window.ARENA_OUR_LOGIN = function', '} catch (e) { return false; }') + '} catch (e) { return false; }\n    };')(window, { hostname: 'arena.example' });
-  const openMoney = new Function('window', 'document', 'moneyContext', cut('function openMoney(which,', '      // A WITHDRAW FROM THE GAMES SCREEN') + 'return ctx; }\nreturn openMoney;')(
-    window, {}, (w) => { asked.push(w); return { ok: true }; });
+  const openMoney = new Function('window', 'document', 'moneyContext', 'sessionStorage', cut('function openMoney(which,', '      // A WITHDRAW FROM THE GAMES SCREEN') + 'return ctx; }\nreturn openMoney;')(
+    window, {}, (w) => { asked.push(w); return { ok: true }; }, { getItem: () => null }); // no pocket mark: a plain wallet tab
   const stays = [];
   return { out: openMoney(which, (t, ms) => { said.push(t); stays.push(ms); }, { overlay: true }), said, asked, stays };
 }

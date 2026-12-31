@@ -98,7 +98,7 @@ test('#5121b the login page hands its keys to the guard; the lobby goes back thr
   assert.match(LOGIN, /const trust = \{ keys: \[\.\.\.p\.keys\], threshold: p\.threshold, \.\.\.\(testBuild \? \{ devMark: TESTNET_DEV\.mark \} : \{\}\) \};/);
   assert.match(LOGIN, /\.\.\.\(c\.trust \? \{ trust: c\.trust \} : \{\}\),/);
   assert.match(REG, /\.\.\.\(c\.trust && typeof c\.trust === 'object' \? \{ trust: c\.trust \} : \{\}\)/);
-  assert.match(PAGE, /window\.ARENA_RELOGIN = \(why\) => \{/);
+  assert.match(PAGE, /window\.ARENA_RELOGIN = \(why, ask = 'guard'\) => \{/);   // kanban #5414: the reason for the page around it goes with it; a guard stop is the default
   assert.match(PAGE, /m\.t === 'arena-sw-stop' && m\.path !== 'daily\.json' && \/does not list this file\|are not the signed ones\|no verified release\//);
   assert.match(PAGE, /if \(window\.ARENA_RELOGIN && window\.ARENA_RELOGIN\('arena-client\.js did not load'\)\)/);
 });

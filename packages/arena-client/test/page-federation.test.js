@@ -35,10 +35,10 @@ function page(status, extra = {}) {
   const window = { ArenaText, ArenaBits, ARENA_TRACK: () => {}, ARENA_MONEY_ALERT: { room: () => true, needRoom: () => {} }, ARENA_FED_STATUS: st, ARENA_FED_MOVE: move, ARENA_LEDGER_FEDERATION: mine, ARENA_FED_LOADS: new Map(st && !wallet ? [[mine, st]] : []) };
   const did = [];
   const ARENACLIENT = { federationSays, loadSays, alarmSays, moveSays, depositDonationMsat: () => 0n, marketForRound: () => null, settingsDepositOffer: async () => { did.push('offer'); return {}; } };
-  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'moneyContext', 'openWithdraw', 'showDepositOffer', 'depositWait', 'donationBps', 'vault'],
+  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'moneyContext', 'openWithdraw', 'showDepositOffer', 'depositWait', 'donationBps', 'vault', 'sessionStorage'],
     [PAINT, OPEN], 'return { paint: window.ARENA_PAINT_FEDERATION, openMoney };');
   const api = fn(document, window, ARENACLIENT, () => ({ ok: true, round: { stakeMsat: 1n }, invite: 'fed1', seed: 's', gateways: [] }),
-    () => did.push('withdraw'), () => did.push('modal'), () => null, () => 0, () => ({}));
+    () => did.push('withdraw'), () => did.push('modal'), () => null, () => 0, () => ({}), { getItem: () => null }); // no pocket mark: a plain wallet tab
   return { ...api, els, classes, did, window };
 }
 

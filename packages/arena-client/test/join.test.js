@@ -329,7 +329,9 @@ test('the page joins a named round and still invents none', () => {
     assert.ok(!new RegExp('\\b' + field + '\\s*:').test(page),
       'the page writes ' + field + ', so it is inventing a round rather than joining one');
   // (the named round's own contract encoded again for a kept record is not a new round: kanban #3543)
-  const pageNoReencode = page.split('ARENACLIENT.encodeRoundContract(named.round)').join('');
+  // (nor is a round the lobby lists, whose contract goes to the wallet frame for the key of an order in it: kanban #7822)
+  const pageNoReencode = page.split('ARENACLIENT.encodeRoundContract(named.round)').join('')
+    .replace('window.ARENA_POCKET.key(ARENACLIENT.toHex(ARENACLIENT.encodeRoundContract(c)), l.order)', '');
   for (const builder of ['encodeRoundContract', 'openGrid', 'standUpRound', 'roundContractFields'])
     assert.ok(!pageNoReencode.includes(builder), 'the page calls ' + builder + ', so it is inventing a round rather than joining one');
   assert.ok(!/committeeTimeMs\s*:/.test(page), 'the page sets a committee time, so it is inventing a round rather than joining one');
@@ -346,8 +348,7 @@ test('the page joins a named round and still invents none', () => {
   // (The one-time blwp.* to arena.* movenames it once more before all of these: storage-move.test.js.)
   // (and the frame script of #4406, 7c6659865, puts the login page's store in place of the browser's under the same name: it reads no key)
   const pageAfterMove = page.replace(/<script id="arena-storage-move">[\s\S]*?<\/script>/, '').replace(/<script id="arena-frame">[\s\S]*?<\/script>/, '');
-  // (and once where the pocket's row gets its player's name, kanban #8249: the same two stores as the seed keeper's)
-  assert.equal((pageAfterMove.match(/localStorage/g) || []).length, 4, 'the page names localStorage outside vault(), the seed keeper, the pocket\'s row and ARENA_BROWSER_STORE (every preference, cache and connection goes through that door)');
+  assert.equal((pageAfterMove.match(/localStorage/g) || []).length, 3, 'the page names localStorage outside vault(), the seed keeper and ARENA_BROWSER_STORE (every preference, cache and connection goes through that door)');
   // THE ONE DOOR, FROM THE FIRST PAINT ON: defined in the first-paint script, so even the splash's game-name lookup uses it
   assert.match(page, /window\.ARENA_BROWSER_STORE = function \(\) \{ try \{ return window\.localStorage; \}/, 'the browser\'s own store is not the one named helper');
   assert.match(page, /const browserStore = window\.ARENA_BROWSER_STORE;/, 'the console\'s store is not that helper');

@@ -23,6 +23,7 @@ function lobby({ name = 'btc-updown-15m', version = 35 } = {}) {
   document.body.appendChild = (c) => { for (const x of [c, ...c.children]) if (x.isFrame) x.fire('load'); };
   const manifest = { gameName: name, version, resultType: 2 };
   const window = { ARENA_STAKE_WORDS: (id, said) => `${said} (${id})`, ARENA_GAMES_FULL: [{ id: GID, manifest }], addEventListener: (t, g) => w.ls.push(g), removeEventListener: (t, g) => { w.ls = w.ls.filter((x) => x !== g); } };
+  w.window = window;
   const seat = (u, o) => { const i = new URL(u).host[1]; w.asked.push(u); const d = w.dead.get(i); return d ? d(u, o) : Promise.resolve({ ok: true, status: 200, text: async () => '{}' }); };
   // whether a node stands is the library's own check (handoff-3978.test.js); here a dead one does not
   const stands = async (origin) => !w.dead.has(new URL(origin).host[1]);
@@ -113,3 +114,8 @@ for (const [name, first, want] of [['another node gave the files', at(4), at(4)]
     assert.equal(w.where(), 'n2.example'); assert.equal(new URL(w.now().src).searchParams.get('files'), want);
   });
 }
+test('#7822 a game that says it is up is handed this round\'s orders; one that is only loading, or says nothing of itself, is not', async () => {
+  for (const [version, states, want] of [[35, ['here'], []], [35, ['here', 'up'], [RID]], [33, ['up'], []]]) {
+    const w = lobby({ version }), asked = []; w.window.ARENA_ORDER_ACTS = { listKept: async (round) => { asked.push(round); } }; w.open(); await w.pass(500); for (const s of states) w.say(s); assert.deepEqual(asked, want, `version ${version}: ${states}`);
+  }
+});

@@ -22,7 +22,7 @@ export const STAKE_FIND_MS = 600000;
 export function stakeOwner({ owner = null, order, frame = false, tab16 = null, kept16 = [] }) {
   const wallet = (owner && owner.wallet) || null, framed = !!(owner && owner.framed), found = order !== undefined, here = !!wallet && wallet === tab16;
   return { who: found || (here && !framed) ? 'tab' : !wallet ? 'away' : framed ? (frame ? 'tab' : 'frame') : kept16.includes(wallet) ? 'kept' : 'away',
-    order: Number(found ? order : owner && owner.order) || 0, ask: wallet ? here && framed === frame : !frame, unclear: !found && !wallet };
+    order: Number(found ? order : owner && owner.order) || 0, ask: wallet ? here && framed === frame : !frame, unclear: !found && !wallet, framed };
 }
 /**
  * Each kept stake of a round, the clearest first: { key, player16, order, stakeMsat, row, closed, may, blocks, who, collect, press, record }.
@@ -31,7 +31,7 @@ export function stakeOwner({ owner = null, order, frame = false, tab16 = null, k
  * `may`: 'find' ask for it, 'send' hand its entry in, 'ask' the seats whether it is in, 'choose' again on this lock, 'new' a press may lock another one, 'wait', 'none'.
  * `dead`: its order was said to be not placed (kept-press.js giveUpOrder), so nobody sends it again: 'open' its cancel is on its way, 'back' the round's books show it, 'let go' it ended without proof.
  * Until it is not 'open' any more it holds the next one back as before, STAKE_FIND_MS at most.
- * `ask`, `unclear`: stakeOwner's. `told`: the player has read that a stake beside it is a second one; what the page of another wallet showed of an unclear one does not count (`toldTo`).
+ * `ask`, `unclear`, `framed` (made through the wallet frame): stakeOwner's. `told`: the player has read that a stake beside it is a second one; what the page of another wallet showed of an unclear one does not count (`toldTo`).
  * `shut`: nobody can tell what became of it, or it cannot be gone on with: this browser pays no more with its key (kanban #7782).
  * `doubt`: whether it went out is not known, and asking may still tell (takeUpStake).
  * `blocks`: no other stake is locked for this round beside it. `press.sent`: its bytes are the entry named on the lock.
@@ -43,12 +43,12 @@ export function stakesOf(storage, roundIdHex, { tab16 = null, kept16 = [], frame
   const notes = collectNotes(storage, roundIdHex);
   const all = keptLocks(storage, roundIdHex).map(({ key, player16, state, record }) => {
     const press = record.press ? { ...record.press, sent: !!record.entry && idOf(record.press.entry) === record.entry } : null, at = record.outpoint ? `${record.outpoint.txid}:${record.outpoint.outIdx}` : null;
-    const { who, order, ask, unclear } = stakeOwner({ owner: record.owner || notes.find((n) => at && n.at === at), order: ownKeys[player16], frame, tab16, kept16 }), own = Number(press && press.own && press.own.orderExpiryMs) || 0;
+    const { who, order, ask, unclear, framed } = stakeOwner({ owner: record.owner || notes.find((n) => at && n.at === at), order: ownKeys[player16], frame, tab16, kept16 }), own = Number(press && press.own && press.own.orderExpiryMs) || 0;
     const end = Number(closeMs) || Number(record.closeMs) || 0, roundClosed = end > 0 && nowMs > end, closed = roundClosed || (own > 0 && nowMs >= own);
     const late = nowMs - (Number(record.pressedMs || record.atMs) || 0) > STAKE_FIND_MS;
     // a lock whose amount cannot be read is gone on with by nobody: no order goes out on it as if it had the right one
     const known = rowOf(state, record), stakeMsat = keptStakeMsat(record), row = (known <= 3 && state === 'intent' && late && !oneEntry) || (stakeMsat === null && state !== 'intent' && [3, 4, 5, 8].includes(known)) ? 9 : known, toldTo = unclear ? tab16 || 'none' : true, shut = state === 'intent' && !!record.closed, dead = (record.givenUp && String(record.givenUp.state || 'open')) || null;
-    return { key, player16, order, stakeMsat, row, ask, unclear, toldTo, told: record.told === true || record.told === toldTo || dead === 'back', closed, roundClosed, press, record, who, collect: who === 'tab' || who === 'kept', shut, doubt: state === 'intent' && !shut, dead, blocks: who === 'tab' && (!dead || dead === 'open') && (row <= 5 || row === 8) && !closed && (!late || oneEntry),
+    return { key, player16, order, framed, stakeMsat, row, ask, unclear, toldTo, told: record.told === true || record.told === toldTo || dead === 'back', closed, roundClosed, press, record, who, collect: who === 'tab' || who === 'kept', shut, doubt: state === 'intent' && !shut, dead, blocks: who === 'tab' && (!dead || dead === 'open') && (row <= 5 || row === 8) && !closed && (!late || oneEntry),
       may: row === 6 ? 'none' : who !== 'tab' || dead ? 'wait' : row === 9 ? (roundClosed || oneEntry ? 'wait' : 'new') : state === 'intent' ? (shut ? 'wait' : 'find') : row === 7 ? 'wait'
         : row === 8 ? (closed || record.entry ? 'wait' : 'choose') : !closed ? 'send' : row === 5 ? 'ask' : 'wait' };
   }).sort((a, b) => RANK.indexOf(a.row) - RANK.indexOf(b.row));

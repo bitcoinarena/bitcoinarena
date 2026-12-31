@@ -617,6 +617,12 @@ test('#7814 a run whose entry was named and not signed, in this tab or in anothe
   }
 });
 
+test('#8249 a tab marked as a pocket, with no wallet frame, is asked whose pocket it is before a stake is locked; a plain tab locks', async () => {
+  const tab = (from) => join('run', { session: { 'arena.player.seed': 'ab'.repeat(32), 'arena.player.seed.from': from } });
+  const pocket = await tab('pocket'), plain = await tab('imported');
+  assert.equal(pocket.moved.includes('LOCK'), false, `a logged-out pocket locked a stake: ${pocket.moved}`); assert.equal(plain.moved.includes('LOCK'), true, 'control');
+});
+
 test('#8249 a join without a press locks no new stake: where the kept one was refused by the guardians it ends, and whose pocket pays is not asked', async () => {
   const frameSeed = F.fill(6);
   const kept = async () => { const disk = store(); await join('run', { disk, frameSeed, closed: 'lock' }); const [{ key, record }] = keptLocks(disk, RID); disk.setItem(key, JSON.stringify({ ...record, state: 'refused' })); return disk; };

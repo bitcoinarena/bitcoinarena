@@ -10,6 +10,14 @@
   // bytes, once the seed and the stored keys are in. The seed lives in this frame's memory only - it comes with every boot - and leaves the
   // app's storage for good: arena.player.seed* and the kept phrases (arena.seeds) are never handed to the page's store.
   (function () {
+    // THE LOGIN PAGE'S OWN ADDRESSES (kanban #6937, named once for the whole page: the frame below and the kept wallet addresses, kanban #5414): the list
+    // is wallet-frame.js LOGIN_ORIGINS, the same one; a page on this device itself - a devnet - takes this device's
+    window.ARENA_OUR_LOGIN = function (u) {
+      try {
+        var x = new URL(String(u)), near = function (h) { return /^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(h); };
+        return ['https://arena-verify.github.io'].indexOf(x.origin) >= 0 || (/^https?:$/.test(x.protocol) && near(x.hostname) && near(location.hostname));
+      } catch (e) { return false; }
+    };
     if (window.ARENA_FRAME) return;   // the second parse, after the boot: set up already
     var P = 'arena-frame/1', d = document;
     var top = false, framed = false;
@@ -21,19 +29,96 @@
     // guard (verify-sw.js) took the signed list; the app runs as the page itself, with this origin's own storage (the seed handed over for this tab)
     var guarded = false;
     try { var c = navigator.serviceWorker && navigator.serviceWorker.controller; guarded = !!(c && /\/site\/verify-sw\.js$/.test(new URL(c.scriptURL).pathname) && /^\/site\//.test(location.pathname)); } catch (e) { guarded = false; }
+    // THE BROWSER TOOK THE GUARD AWAY UNDER THE OPEN PAGE (kanban #8372): Safari's cleaning deletes it with what a site without a tap has written, and every file after that comes from
+    // the node unchecked. The page does nothing by itself: one line with the way to sign in, in the lobby itself (#arena-games): there it shows, and every game and window lies above it. Where it was about to load itself anew (back out of a game, a reload, a lost phrase lock), or
+    // is not loaded yet, the load is stopped and the same words cover the page; what is under way beneath them goes on. ARENA_GUARD_ASK stands before each file that is loaded late, and throws the words
+    if (guarded) try {
+      var sw = navigator.serviceWorker, gone = function () { return !sw.controller; }, DROPPED = 'Your browser dropped the check of this page\u2019s files. If money was under way, wait a minute, then sign in once more.';
+      window.ARENA_GUARD_ASK = function () { if (gone()) throw new Error(DROPPED); };
+      window.ARENA_LOCK_TAKEN = function () { if (gone() && typeof ARENACLIENT !== 'undefined') ARENACLIENT.shutWalletStores(DROPPED); };   // its reload is stopped below: this tab's wallets must not write beside the taker's
+      var say = function (leaving) {
+        var box = d.getElementById('arena-guard-gone'), loading = d.readyState === 'loading', cover = leaving || loading;
+        if (loading) window.stop();   // the files still to come
+        if (!box) {
+          box = d.createElement('div'); box.id = 'arena-guard-gone'; box.setAttribute('role', 'status');
+          var words = d.createElement('span'), go = d.createElement('a'); words.textContent = DROPPED + ' '; go.textContent = 'Sign in'; go.target = '_top';
+          go.href = window.ARENA_LOGIN_BACK || 'https://arena-verify.github.io/login.html' + (/(^|\.)testnet\./.test(location.hostname) ? '?net=testnet' : '');
+          box.appendChild(words); box.appendChild(go); go.style.color = '#f7931a';
+        } else if (!cover) return;   // what covers the page stays
+        var games = !cover && d.getElementById('arena-games'); if (games) { games.style.alignItems = 'flex-start'; games.style.paddingBottom = '170px'; }   // room to scroll its last tile above the line: the room counts only when .box is as high as its tiles
+        (games || d.documentElement).appendChild(box);
+        box.style.cssText = 'position:fixed;margin:0;background:#0d1117;color:#e6edf3;text-align:center;' + (cover ? 'inset:0;padding:15vh 24px;z-index:2147483647;font:18px/1.6 sans-serif'
+          : 'left:12px;right:12px;bottom:44px;padding:12px;z-index:35;font:14px/1.5 sans-serif;border:1px solid #f7931a;border-radius:8px');
+      };
+      sw.addEventListener('controllerchange', function () { if (gone()) say(false); });   // else a new guard took the old one's place
+      if (window.navigation) window.navigation.addEventListener('navigate', function (e) {
+        if (!gone() || !e.cancelable || e.destination.sameDocument || e.destination.url.indexOf(location.origin + '/site/') !== 0) return;
+        e.preventDefault(); say(true);
+      });
+    } catch (e) { /* no word of it to hear */ }
     if (top && guarded) return;
     // AN OLD CLIENT IN THE LOBBY'S PLAY FRAME (kanban #5121) goes back by navigating its frame to this page's ?returned=: this page, framed by
-    // the lobby of its own origin, hands the address to that lobby, which shows the result as a way back always did
+    // the lobby of its own origin, hands the address to that lobby, which shows the result as a way back always did. The lobby is the top when the
+    // top is of this origin (kanban #8110), else its parent (#5414: the lobby may itself be framed); asked before the login page's frame below
     var handed = false;
-    try { if (!top && /[?&]returned=[0-9a-f]{64}/.test(location.search) && window.top.location.origin === location.origin) { window.top.location.replace(location.href); handed = true; } } catch (e) { handed = false; /* a top of another origin: as before */ }
+    try { if (!top && /[?&]returned=[0-9a-f]{64}/.test(location.search)) { var onTop = false; try { onTop = window.top.location.origin === location.origin; } catch (e) { onTop = false; } if (onTop) { window.top.location.replace(location.href); handed = true; } else if (window.parent.location.origin === location.origin) { window.parent.location.replace(location.href); handed = true; } } } catch (e) { handed = false; /* a parent of another origin: as before */ }
     if (handed) { d.write('<plaintext hidden>'); return; }
+    // THE LOBBY IN THE LOGIN PAGE'S FRAME (kanban #5414, a browser whose login page stays the page): under the guard, framed by the login page and by
+    // nothing between it and the top, it runs as the page does. A parent of this page's own origin is never the login page (a devnet's lobby and the play
+    // frame in it are both this device's). Every other frame: as before
+    var staged = false, from = '';
+    try {
+      if (framed && guarded && window.parent === window.top) {
+        var up = location.ancestorOrigins; from = up && up.length ? up[0] : new URL(d.referrer).origin;
+        staged = from !== location.origin && window.ARENA_OUR_LOGIN(from);
+      }
+    } catch (e) { staged = false; }
+    if (staged) {
+      // THE SIGN-IN IS THE LOGIN PAGE'S, NEVER LOADED IN ITS OWN FRAME (kanban #5414): the lobby asks the page around it (verify-stage.js has the messages).
+      // Set only when staged: without it every place navigates as ever. Answered: that page takes this frame away. Refused, or silent for 2 s: a plain link
+      // for a tap, `href` where the place would have gone. In this script and not in a file of its own: a guard that holds an older list stops new files,
+      // and that is when it is needed. `why`: logout, again, release, sats, guard
+      var page = window.parent, asked = {};
+      window.ARENA_TO_LOGIN = function (why, href) {
+        if (asked[why]) return;   // asked a moment ago, the answer is on its way
+        var timer = null;
+        var heard = function (e) {
+          var m = e.data;
+          if (e.source !== page || e.origin !== from || !m || m.t !== 'arena-stage-answer/1' || m.ask !== 'login') return;
+          over(m.ok === true);
+        };
+        var over = function (ok) { clearTimeout(timer); window.removeEventListener('message', heard); delete asked[why]; if (!ok) link(); };
+        var link = function () {
+          var u = new URL(window.ARENA_OUR_LOGIN(href) ? href : from + '/login.html' + (/(^|\.)testnet\./.test(location.hostname) ? '?net=testnet' : ''));
+          if (why === 'logout') { u.searchParams.set('logout', '1'); u.searchParams.delete('returned'); }
+          var old = d.getElementById('arena-to-login'); if (old) old.remove();
+          var box = d.createElement('div'), words = d.createElement('p'), a = d.createElement('a');
+          box.id = 'arena-to-login'; box.setAttribute('role', 'alert');
+          // logged out, or asked again with no seed in the tab (kanban #8337), nothing of the page behind it is to be used: it covers the page
+          box.style.cssText = 'position:fixed;left:0;right:0;top:0;z-index:2147483647;padding:20px;text-align:center;background:#111;color:#fff;font:16px/1.4 system-ui,sans-serif' + (why === 'logout' || (why === 'again' && (function () { try { return !/^[0-9a-f]{64}$/i.test(window.sessionStorage.getItem('arena.player.seed') || ''); } catch (e) { return false; } })()) ? ';bottom:0' : '');
+          words.textContent = why === 'logout' ? 'You are logged out here. Open the login page to finish.' : 'The login page did not answer. Open it to sign in.';
+          a.href = u.href; a.target = '_top'; a.textContent = 'Open the login page'; a.style.cssText = 'color:#f7931a;font-weight:700';
+          box.appendChild(words); box.appendChild(a); (d.body || d.documentElement).appendChild(box);
+        };
+        asked[why] = true;
+        window.addEventListener('message', heard);
+        timer = setTimeout(function () { over(false); }, 2000);
+        try { page.postMessage({ t: 'arena-stage/1', ask: 'login', why: why }, from); } catch (e) { over(false); }
+      };
+      // kanban #8110: a game runs or not; while it does, the page around this one takes the back key (verify-stage.js). A load of the lobby: none runs
+      window.ARENA_STAGE_PLAY = function (on, framed) { try { page.postMessage({ t: 'arena-stage/1', ask: 'play', on: on, framed: !!framed }, from); } catch (e) { /* that page is gone */ } };
+      window.ARENA_STAGE_PLAY(false);
+      // kanban #8110: this tab takes a pocket back; the page around it, which keeps the pockets' seeds, is told which by a print (stagePocketPrint), so that its next load hands the same. `born`: that pocket's first point instead (kanban #8375)
+      window.ARENA_STAGE_POCKET = function (hex) { return crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(hex).toLowerCase())).then(function (d) { var print = Array.from(new Uint8Array(d), function (b) { return b.toString(16).padStart(2, '0'); }).join('').slice(0, 16); return function (born) { try { page.postMessage(Object.assign({ t: 'arena-stage/1', ask: 'pocket', print: print }, born), from); } catch (e) { /* that page is gone */ } }; }); };
+      return;
+    }
     if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }
     d.write('<plaintext hidden>');
     // kanban #4859 (prepub K-02): "ready" says port: 1; a login page that hands a MessageChannel port with the boot is spoken to over it only
     // (a document this frame navigates to has no port, so the page answers it nothing); an older page's boot has none: the window, as before
     var port = null;
     var tell = function (o) { o.proto = P; try { if (port) port.postMessage(o); else window.parent.postMessage(o, '*'); } catch (e) { /* the page is gone */ } };
-    var NEVER = /^arena\.(player\.seed|seeds$|seed\.held\.)/, INDEX = 'arena-frame.index';
+    var NEVER = /^arena\.(player\.seed|seeds(\.broken\..*)?$|seed\.held\.)/, INDEX = 'arena-frame.index';
     var slots = {}, next = 1, dirty = new Set(), timer = null, L = null;
     var shelf = function (changed) {
       var m = new Map();
@@ -231,7 +316,7 @@
       window.ARENA_LINE_HELD = true;
       var KNOWN = 'arena.wallet.code', B = null, had = false, start, asked = false;
       try { B = window.ARENA_BROWSER_STORE(); had = !!B.getItem(KNOWN); } catch (e) { had = true; }   // no store to know it by: as before
-      window.ARENA_LOCK_EARLY = new Promise(function (r) { start = r; }).then(function () { return WebAssembly.compileStreaming(fetch('blwp_lock_client_bg.wasm', { priority: 'high' })); });
+      window.ARENA_LOCK_EARLY = new Promise(function (r) { start = r; }).then(function () { if (window.ARENA_GUARD_ASK) window.ARENA_GUARD_ASK(); return WebAssembly.compileStreaming(fetch('blwp_lock_client_bg.wasm', { priority: 'high' })); });
       window.ARENA_LOCK_EARLY.then(function () { try { B.setItem(KNOWN, '1'); } catch (e) { /* asked late again */ } done(true); }, function () { done(false); });
       var now = function () { if (asked) return; asked = true; start(); setTimeout(function () { done(false); }, 20000); };   // a slow or silent seat holds the other reads no longer than this
       window.ARENA_WALLET_WAITS = function () { return !asked; };
@@ -249,20 +334,15 @@
     // no money - preferences, caches, connections - goes through this one door; a tab's player and money are vault()'s and the seed
     // keeper's (join.test.js names the three)
     // THE LOGIN PAGE'S OWN ADDRESSES ONLY (kanban #6937): the wallet frame, its login page and the way back, kept in this browser by a hand-over, are used
-    // only when they are of the login page's origin (the list is wallet-frame.js LOGIN_ORIGINS, the same one; a page on this device itself - a devnet -
-    // takes this device's). Any other kept from before is dropped here, before anything reads it
-    window.ARENA_OUR_LOGIN = function (u) {
-      try {
-        var x = new URL(String(u)), near = function (h) { return /^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(h); };
-        return ['https://arena-verify.github.io'].indexOf(x.origin) >= 0 || (/^https?:$/.test(x.protocol) && near(x.hostname) && near(location.hostname));
-      } catch (e) { return false; }
-    };
+    // only when they are of the login page's origin (ARENA_OUR_LOGIN, in the first script). Any other kept from before is dropped here, before anything
+    // reads it
     (function () {
       var S = window.ARENA_BROWSER_STORE(); if (!S) return;
       try {
         var f = S.getItem('arena.wallet.frame'), l = S.getItem('arena.wallet.login'), b = S.getItem('arena.login.back');
         if ((f || l) && !(window.ARENA_OUR_LOGIN(f) && window.ARENA_OUR_LOGIN(l))) ['arena.wallet.frame', 'arena.wallet.login', 'arena.wallet.sealed'].forEach(function (k) { S.removeItem(k); });
-        if (b && !window.ARENA_OUR_LOGIN(b)) S.removeItem('arena.login.back');
+        if (window.ARENA_OUR_LOGIN(b)) window.ARENA_LOGIN_BACK = b;   // kanban #8372: known from here on, the browser's cleaning may take the kept one
+        else if (b) S.removeItem('arena.login.back');
       } catch (e) { /* storage blocked: nothing kept */ }
     })();
     // NO PRIVATE DESTINATION FROM A PUBLIC PAGE (kanban #5121, owner 2026-12-16, desktop Chrome on a node's lobby: "<node> möchte: Zugriff auf
@@ -2238,19 +2318,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   // through the page's one store door (ARENA_BROWSER_STORE): in a hosted game's frame it is the login page's store (kanban #5121, join.test.js)
   window.ARENA_LOG_OUT = () => {
     const logoutStore = () => { const x = window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE(); if (!x) throw new Error('no store'); return x; };
-    let back = ''; try { back = logoutStore().getItem('arena.login.back') || ''; } catch { back = ''; }
+    let back = ''; try { back = logoutStore().getItem('arena.login.back') || ''; } catch { back = ''; } back = back || window.ARENA_LOGIN_BACK || '';   // kanban #8372: the browser's cleaning took it
     try {
       const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
       // kanban #8232: a pocket's seed is the only key of its sats - never forgotten, and put into the list if it is not there
       const pocket = sessionStorage.getItem('arena.player.seed.from') === 'pocket' && /^[0-9a-f]{64}$/.test(cur);
-      let kept = [], unread = false; try { kept = JSON.parse(logoutStore().getItem('arena.seeds') || '[]'); } catch { kept = []; unread = true; }
-      if (!Array.isArray(kept)) kept = [];
+      let kept = [], text = null, unread = false; try { text = logoutStore().getItem('arena.seeds'); kept = JSON.parse(text || '[]'); } catch { kept = []; unread = true; }
+      if (!Array.isArray(kept)) { kept = []; unread = true; } const damaged = unread; if (unread && text !== null) try { const aside = 'arena.seeds.broken.' + Date.now(); logoutStore().setItem(aside, text); unread = logoutStore().getItem(aside) !== text; } catch { /* no copy */ }   // kanban #8262: parses but is no list - unread too; unread text is copied aside and read back
       const gone = kept.filter((x) => x && x.from !== 'pocket' && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
       const stay = kept.filter((x) => !gone.includes(x));
       if (pocket && !stay.some((x) => x && String(x.hex || '').toLowerCase() === cur)) stay.push({ hex: cur, from: 'pocket', at: Date.now() });
-      if (pocket) for (const x of stay) if (x && String(x.hex || '').toLowerCase() === cur && !x.player) x.out = 1;   // nobody's until its owner's tap: no tab takes it (the seed keeper)
-      let keep = pocket && unread;   // the tab keeps the pocket's seed: the list could not be read (not written over) or written
-      if (!keep) try { logoutStore().setItem('arena.seeds', JSON.stringify(stay)); } catch (e) { if (!pocket) throw e; keep = true; }
+      for (const x of stay) if (x && !x.player && (x.from === 'pocket' || (pocket && String(x.hex || '').toLowerCase() === cur))) x.out = 1;   // any pocket naming no player: nobody's on this page until its player's mark is known: no tab takes it (the seed keeper), no tap moves it (kanban #8238)
+      let keep = pocket && unread;   // the tab keeps the pocket's seed: the list could not be read or written. An unread list is written over only once its copy stands
+      if (!unread) try { logoutStore().setItem('arena.seeds', JSON.stringify(stay)); } catch (e) { if (!pocket && !damaged) throw e; keep = pocket; }
       for (const x of gone) logoutStore().removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
       if (pocket) logoutStore().removeItem('arena.seed.held.' + cur.slice(0, 16));
       // the mark "a pocket was used here" outlives the frame's address, which was that mark on a page from before it (page-lock.js, kanban #7593)
@@ -2260,7 +2340,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       for (const k of ['arena.player.seed', 'arena.player.seed.from', 'arena.nostr.showWords', 'arena.hoster.wait.v1']) if (!keep || !k.startsWith('arena.player.seed')) sessionStorage.removeItem(k);
       sessionStorage.setItem('arena.wallet.fresh', '1');
     } catch { /* storage blocked: nothing kept */ }
-    if (/^https:\/\/[^/]+\//.test(back)) { const u = new URL(back); u.searchParams.set('logout', '1'); u.searchParams.delete('returned'); location.assign(u.href); }
+    if (window.ARENA_TO_LOGIN) {   // kanban #5414: this page stands until the login page takes the frame away - no timer of it mints an account meanwhile
+      window.ARENA_NO_SEED_AT_START = true; if (window.ARENA_WALLET_SCREEN) window.ARENA_WALLET_SCREEN.done = false;
+      window.ARENA_TO_LOGIN('logout', back);
+    } else if (/^https:\/\/[^/]+\//.test(back)) { const u = new URL(back); u.searchParams.set('logout', '1'); u.searchParams.delete('returned'); location.assign(u.href); }
     else location.reload();
   };
   { let back = ''; try { back = window.ARENA_BROWSER_STORE().getItem('arena.login.back') || ''; } catch { back = ''; }
@@ -2971,11 +3054,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       || document.body.classList.contains('arena-picking');
     (function look() { if (ready()) ok(); else setTimeout(look, 250); })();
   });
-  const lockWasm = () => (window.__blwpLockWasm = window.__blwpLockWasm || unityStartSettled().then(() => import('./blwp_lock_client.js'))
+  const lockWasm = () => (window.__blwpLockWasm = window.__blwpLockWasm || unityStartSettled().then(() => { if (window.ARENA_GUARD_ASK) window.ARENA_GUARD_ASK(); return import('./blwp_lock_client.js'); })
     .then(async (m) => {
       // kanban #5990: the module compiled while the page loaded (#arena-wallet-code) - the same file, asked once; refused or failed, asked here
       const early = window.ARENA_LOCK_EARLY; window.ARENA_LOCK_EARLY = null;
       const compiled = early ? await early.catch(() => null) : null;
+      if (!compiled && window.ARENA_GUARD_ASK) window.ARENA_GUARD_ASK();
       await m.default(compiled ? { module_or_path: compiled } : undefined); return m;
     })
     .catch((e) => { window.__blwpLockWasm = null; throw e; }));
@@ -3430,6 +3514,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       var pending = null, tries = 0;
       window.ARENA_CURVE_AGAIN = function () {
         if (window.ARENA_CURVE) return Promise.resolve(true);
+        try { if (window.ARENA_GUARD_ASK) window.ARENA_GUARD_ASK(); } catch (e) { return Promise.resolve(false); }   // kanban #8372
         return pending || (pending = new Promise(function (done) {
           var s = document.createElement('script'); s.src = 'arena-curve.js';
           var lost = function () { clearTimeout(limit); s.remove(); pending = null; done(false); };
@@ -3606,14 +3691,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           return () => { if (document.getElementById('arena-frame-cover') !== box) return; box.remove(); document.documentElement.classList.remove('arena-frame-cover'); };
         };
         let unbar = () => {}, uncover = () => {};
-        const done = () => { uncover(); unbar(); watch.end(); window.removeEventListener('message', onMsg); window.ARENA_PLAY_FRAME_END = null; window.ARENA_PLAY_FRAME_ORDER = null; (wrap || f).remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; if (window.ARENA_TABLE_CHANGED) window.ARENA_TABLE_CHANGED(); close(); };
+        const done = () => { uncover(); unbar(); watch.end(); window.removeEventListener('message', onMsg); window.ARENA_PLAY_FRAME_END = null; window.ARENA_PLAY_FRAME_ORDER = null; (wrap || f).remove(); document.documentElement.classList.remove('arena-playing'); window.ARENA_PLAY_FRAME_AT = null; if (window.ARENA_STAGE_PLAY) window.ARENA_STAGE_PLAY(false); if (window.ARENA_TABLE_CHANGED) window.ARENA_TABLE_CHANGED(); close(); };
         const onMsg = (event) => {
           if (event.source === f.contentWindow) uncover();   // the game speaks: it is there
           // kanban #5126: a framed market that says its content height (FRAME_SIZE) gets it, at least the screen
           const sized = wrap && C.frameSizeOf(event, { win: f.contentWindow, origin: hoster, round: h.round });
           if (sized) { f.style.height = 'max(100%, ' + sized + 'px)'; return; }
           const up = C.frameUpOf(event, { win: f.contentWindow, origin: hoster, round: h.round });
-          if (up) { word = up; if (up === 'up') { inGame = true; if (window.ARENA_PLAY_FRAME_AT) window.ARENA_PLAY_FRAME_AT.loaded = true; } watch.said(up); return; }
+          if (up) { word = up; if (up === 'up') { inGame = true; if (window.ARENA_PLAY_FRAME_AT) window.ARENA_PLAY_FRAME_AT.loaded = true; if (says && window.ARENA_ORDER_ACTS) window.ARENA_ORDER_ACTS.listKept(h.round).catch((e) => console.warn('[arena] #7822 the orders of this round were not listed again: ' + (e && e.message ? e.message : e))); } watch.said(up); return; }
           if (event.source === f.contentWindow && event.origin === hoster && event.data && event.data.type === C.CONFIRM_REQUEST) { inGame = true; if (window.ARENA_PLAY_FRAME_AT) window.ARENA_PLAY_FRAME_AT.loaded = true; watch.end(); }   // the player is in his game
           // a day game moves its own frame to the next node when its node dies (its first script): its way back is taken from any node of this round
           const from = dayGame(h.game) && (h.committee || []).some((c) => { try { return new URL(String(c.endpoint).replace(/^ws/, 'http')).origin === event.origin; } catch { return false; } }) ? event.origin : hoster;
@@ -3643,6 +3728,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const stay = () => { if (inGame) return; if (!loaded || word === 'here') watched(); else playFrame(url, hoster, h, { left: at.left, tries: at.tries + 1 }); };
         watched();
         window.ARENA_PLAY_FRAME_END = done;
+        if (window.ARENA_STAGE_PLAY) window.ARENA_STAGE_PLAY(true, true);
         // kanban #6086: an order of the player the game does not know of (it traded after the page had said it was not placed): handed to a client that takes it, which
         // lists it with its Cancel and Sell. false: this frame cannot
         window.ARENA_PLAY_FRAME_ORDER = (o) => { if (!says || o.round !== h.round) return false; try { f.contentWindow.postMessage({ type: 'arena-order-in', v: 1, ...o }, hoster); return true; } catch { return false; } };
@@ -3740,7 +3826,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const goHosted = (url, hoster, h) => { const leave = window.ARENA_LEAVE || ((go) => go());   // kanban #6953: this page goes away, no step in its history meanwhile
         // kanban #7712: THE HOSTER'S OWN FILES ARE ASKED FOR WITHOUT A REFERRER: the game passes over a `files` that is its own address and would ask the lobby's seat next, where nothing is kept; with no referrer it
         // asks its hoster. A link says so for this one navigation: a `referrer` meta would stay in force on this page after it is taken out again
-        const go = () => { if (new URL(url).searchParams.get('files') !== hoster) return location.assign(url); const a = document.createElement('a'); a.rel = 'noreferrer'; a.href = url; a.click(); };
+        const go = () => { if (window.ARENA_STAGE_PLAY) window.ARENA_STAGE_PLAY(true); if (new URL(url).searchParams.get('files') !== hoster) return location.assign(url); const a = document.createElement('a'); a.rel = 'noreferrer'; a.href = url; a.click(); };
         if (window.ARENA_FRAME) leave(() => window.ARENA_FRAME.openRound(hoster, h));
         else if (C.frameSpeaks({ off: window.ARENA_PLAY_FRAME === false, game: gameOfHandoff(h) })) playFrame(url, hoster, h); else leave(go); };
       // kanban #6029: the round's hosters in the order the handoff asks them - the lobby loads the first one's scripts before the stake
@@ -4938,9 +5024,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // holds is also kept in the browser's storage (arena.seeds); a tab marks the one it holds with a heartbeat every 4 s. A tab
     // with no phrase of its own - a new tab, a browser opened again - takes a kept phrase no open tab holds (no
     // heartbeat for 12 s); only when every kept one is held does it get a new one. Two open tabs stay two players.
-    function arenaSeedKeeper({ L, T, now, every, on, random, locks = null, reload = () => {}, returning = false, confirming = false, channel = null, giveUp = () => {} }) {
+    function arenaSeedKeeper({ L, T, now, every, on, random, locks = null, reload = () => {}, returning = false, confirming = false, channel = null, giveUp = () => {}, tell = null }) {
       const KEY = 'arena.player.seed', FROM = 'arena.player.seed.from', LIST = 'arena.seeds', HELD = 'arena.seed.held.';
-      const read = () => { try { const l = JSON.parse(L.getItem(LIST) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
+      // kanban #8262: a list that does not read still holds keys - set aside unchanged, written anew only once the copy reads back equal; a read that threw writes nothing
+      const read = () => { let s = null; try { s = L.getItem(LIST); const l = JSON.parse(s || '[]'); if (Array.isArray(l)) return l; } catch { /* does not read */ } return Object.assign([], { bad: s }); };
+      const aside = (s) => { try { if (s === null) return false; const k = LIST + '.broken.' + now(); L.setItem(k, s); if (L.getItem(k) !== s) return false; console.warn('[arena] #8262 the kept list does not read: set aside unchanged under ' + k); return true; } catch { return false; } };
       let tab = T.getItem('arena.tab.id');
       if (!tab) { tab = random(); T.setItem('arena.tab.id', tab); }
       const heldBy = (hex) => { try { return JSON.parse(L.getItem(HELD + hex.slice(0, 16)) || 'null'); } catch { return null; } };
@@ -4953,7 +5041,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // free ones, the one whose player wallet keeps the most in this browser; then the order they were kept in.
         const entriesOf = (hex) => { try { return (typeof ARENACLIENT !== 'undefined' && ARENACLIENT.phraseWalletEntries) ? ARENACLIENT.phraseWalletEntries(L, hex) : 0; } catch { return 0; } };
         // kanban #8232: a kept pocket becomes a tab's seed only where a wallet frame is kept (a player is signed in: without one the tab would be a plain wallet on the
-        // pocket's sats), and never one a log out left without its player's mark: that one waits for its owner's tap
+        // pocket's sats), and never one a log out left without its player's mark: that one is nobody's on this page until the mark is known
         const framed = (() => { try { return !!(L.getItem('arena.wallet.frame') && L.getItem('arena.wallet.login')); } catch { return false; } })();
         const theirs = (x) => !/^[0-9a-f]{64}$/i.test(x.player || '') || String(L.getItem('arena.pocket.player') || '').toLowerCase() === String(x.player).toLowerCase();   // kanban #8249
         const f = read().filter((x) => /^[0-9a-f]{64}$/i.test(x.hex) && free(x.hex) && (x.from !== 'pocket' || (framed && !x.out && theirs(x))))
@@ -4980,7 +5068,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (T.getItem(KEY) !== cur || state === 'lost') return;
         try { step('lost'); } catch { return; }
         console.error('[arena] #1164 this tab\'s lock on its phrase was taken (' + (e && e.name ? e.name : e) + '): every wallet of it here closes - the tab reloads');
-        reload();
+        reload(true);
       };
       const held = (cur) => { if (T.getItem(KEY) !== cur) return new Promise(() => {}); try { step('held'); } catch { /* lost meanwhile */ return new Promise(() => {}); } whenHeld(cur); readyDone(true); return new Promise(() => {}); };
       const watch = (p, cur) => { if (p && typeof p.catch === 'function') p.catch(lost(cur)); };
@@ -5029,7 +5117,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         lockPhrase(cur);
         look();
         const l = read();
-        if (!l.some((x) => x.hex === cur)) { l.push({ hex: cur, from: ['imported', 'pocket'].includes(T.getItem(FROM)) ? T.getItem(FROM) : 'minted', at: now() }); L.setItem(LIST, JSON.stringify(l)); }
+        if (!l.some((x) => x.hex === cur) && (l.bad === undefined || aside(l.bad))) { l.push({ hex: cur, from: ['imported', 'pocket'].includes(T.getItem(FROM)) ? T.getItem(FROM) : 'minted', at: now() }); L.setItem(LIST, JSON.stringify(l)); }
         L.setItem(HELD + cur.slice(0, 16), JSON.stringify({ tab, at: now() }));
       };
       beat(); every(beat, 4000);
@@ -5061,9 +5149,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         return (idle) => new Promise((ok) => locks.request('arena.phrase.' + h16, { ifAvailable: true }, (lock) => {
           if (!lock) { ok('held'); return undefined; }
           return new Promise((letGo) => {
-            let left = 10; const timer = every(() => { if (--left) return; clearInterval(timer); letGo(); ok('stays'); }, 1000);   // counted, as the browser's question holds the page's timers
-            on('pagehide', (e) => { if (left <= 0 || (e && e.persisted) || !idle()) return; T.setItem('arena.seed.tookback', h16 + ':' + round); T.setItem(KEY, kept.hex); });
-            reload();
+            let left = 10, say = null; const timer = every(() => { if (--left) return; clearInterval(timer); letGo(); ok('stays'); }, 1000);   // counted, as the browser's question holds the page's timers
+            on('pagehide', (e) => { if (left <= 0 || (e && e.persisted) || !idle()) return; T.setItem('arena.seed.tookback', h16 + ':' + round); T.setItem(KEY, kept.hex); if (say) say(); });
+            // in the login page's frame its word is made first (a digest does not end while the page goes); without it the reload goes on
+            if (tell) Promise.resolve().then(() => tell(kept.hex)).then((f) => { say = f; }, () => {}).then(() => { if (left > 0) reload(); }); else reload();
           });
         }).catch(() => ok('held')));
       };
@@ -5072,12 +5161,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     try {
       window.ARENA_SEED_KEEPER = arenaSeedKeeper({ L: window.localStorage, T: window.sessionStorage, now: () => Date.now(),
         every: (fn, ms) => setInterval(fn, ms), on: (n, fn) => window.addEventListener(n, fn),
-        locks: (navigator.locks && typeof navigator.locks.request === 'function') ? navigator.locks : null, reload: () => location.reload(),
+        locks: (navigator.locks && typeof navigator.locks.request === 'function') ? navigator.locks : null, reload: (taken) => { if (taken && window.ARENA_LOCK_TAKEN) window.ARENA_LOCK_TAKEN(); location.reload(); },
         // kanban #4708: back from a round (?returned=) / this window is a round's confirmation window (?confirm=), and how it gives the phrase back
         returning: /[?&]returned=[0-9a-f]{64}/.test(location.search), confirming: /[?&]confirm=[0-9a-f]{64}/.test(location.search),
         channel: typeof BroadcastChannel === 'function' ? new BroadcastChannel('arena.phrase.release') : null,
         giveUp: () => { try { window.close(); } catch (e) { /* not ours to close */ } setTimeout(() => { try { sessionStorage.removeItem('arena.player.seed'); sessionStorage.removeItem('arena.player.seed.from'); sessionStorage.setItem('arena.wallet.fresh', '1'); } catch (e) { /* none */ } location.replace(location.pathname); }, 300); },
-        random: () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join('') });
+        random: () => Array.from(crypto.getRandomValues(new Uint8Array(8)), (b) => b.toString(16).padStart(2, '0')).join(''), ...(window.ARENA_STAGE_POCKET ? { tell: window.ARENA_STAGE_POCKET } : {}) });
       // NO WALLET OF THIS TAB'S PHRASE OPENS BEFORE THE TAB HOLDS ITS LOCK (kanban #1164)
       if (typeof ARENACLIENT !== 'undefined' && ARENACLIENT.useWalletGate) ARENACLIENT.useWalletGate(async (hex) => { await window.ARENA_SEED_KEEPER.ready(hex); await window.ARENA_OLD_NOTES_BACK; });
       if (typeof ARENACLIENT !== 'undefined' && ARENACLIENT.useOwnPhrase) ARENACLIENT.useOwnPhrase(() => sessionStorage.getItem('arena.player.seed') || '');   // kanban #7593
@@ -5138,7 +5227,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             && !(window.ARENA_ROUND && window.ARENA_STARTED) && !(window.ARENA_OPR_IN_PLAY && window.ARENA_OPR_IN_PLAY()) && !document.body.classList.contains('arena-own-client') && !document.querySelector('.arena-tile-busy'),
           onEarlier: (found) => { if (window.ARENA_EARLIER_FOUND) window.ARENA_EARLIER_FOUND(found); } });
         if (window.ARENA_POCKET) {
-          const whoMem = {}, noteWho = () => window.ARENA_NOTE_POCKET_PLAYER({ L: window.localStorage, T: window.sessionStorage, pocket: window.ARENA_POCKET, mem: whoMem });   // kanban #8249
+          const whoMem = {}, noteWho = () => window.ARENA_NOTE_POCKET_PLAYER({ L: window.ARENA_BROWSER_STORE(), T: window.sessionStorage, pocket: window.ARENA_POCKET, mem: whoMem });   // kanban #8249
           setTimeout(noteWho, 1000); setInterval(noteWho, 2000); window.addEventListener('storage', (e) => window.ARENA_NOTE_POCKET_PLAYER({ mem: whoMem, event: e || { key: null } }));
           console.log('[arena] #4895 pocket mode: the wallet stays at ' + window.ARENA_POCKET.mount.client.origin);
           // DEPOSITS GO INTO THE MAIN WALLET: the deposit box shows the frame's invoices (the same box, the same choices)
@@ -5192,6 +5281,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     })();
     // THE PHRASE'S WALLET IN THIS PAGE (kanban #7016, #7595): a full read it makes anyway leaves the point where the wallet's next place may start. Not with a pocket: this tab's wallet is another one then
     if (!window.ARENA_POCKET && typeof ARENACLIENT !== 'undefined' && ARENACLIENT.useRestorePoints) ARENACLIENT.useRestorePoints({ ...ARENACLIENT.restorePoints({ curve: () => window.ARENA_CURVE }), learnOnly: true });
+    // THE PLAY WALLET'S FIRST POINT (kanban #8375), only in the login page's frame: what verify-sw.html noted for this tab's seed. The way out is the button under the balance (ARENA_PAINT_READ_WHOLE)
+    try {
+      const b = window.ARENA_STAGE_POCKET && JSON.parse(sessionStorage.getItem('arena.player.seed.born')), seed = sessionStorage.getItem('arena.player.seed');
+      if (b && seed && b.of === seed.slice(0, 16)) { window.ARENA_BORN = { ...b, seed }; ARENACLIENT.useRestorePoints(ARENACLIENT.handedPoint(window.ARENA_BORN)); }
+    } catch { /* none: read in full */ }
     // WHAT THE POCKET STILL HOLDS GOES BACK (ruling 14792 point 1): the rest after a lock, a payout or a refund collected into this tab's wallet -
     // its wallet in the main wallet's federation, sent as notes to the frame; never while an order has the wallet to itself
     window.ARENA_POCKET_SWEEP = async (why) => {
@@ -5446,6 +5540,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // batch. fetchLobby falls back to checking on the page if the worker is not there or does not answer.
     window.ARENA_VERIFY_MANY = (() => {
       try {
+        if (window.ARENA_GUARD_ASK) window.ARENA_GUARD_ASK();   // kanban #8372
         const src = 'importScripts(' + JSON.stringify(new URL('arena-curve.js', location.href).href) + ');'
           // (kanban #1133) a worker without the curve says so instead of answering false for every signature: the page then checks them itself
           + 'onmessage = (e) => { const C = globalThis.ARENA_CURVE; if (!C || typeof C.verify !== "function") { postMessage({ id: e.data.id, error: "no curve in the worker" }); return; }'
@@ -5569,7 +5664,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       try {
         if (sessionStorage.getItem('arena.player.seed.recover') !== '1' || typeof ARENACLIENT === 'undefined' || !ARENACLIENT.markSeedRecover) return false;
         const hex = sessionStorage.getItem('arena.player.seed') || '';
-        if (!/^[0-9a-f]{64}$/i.test(hex) || sessionStorage.getItem('arena.player.seed.from') !== 'imported') return false;
+        if (!/^[0-9a-f]{64}$/i.test(hex) || !['imported', 'pocket'].includes(sessionStorage.getItem('arena.player.seed.from'))) return false;   // 'pocket': kanban #8110
         const ok = ARENACLIENT.markSeedRecover(vault(), hex);
         if (ok) sessionStorage.removeItem('arena.player.seed.recover');
         return ok;
@@ -5841,16 +5936,17 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (/^https:\/\/[^/\s]+\//.test(back)) return back;
       return 'https://arena-verify.github.io/login.html' + (/(^|\.)testnet\./.test(String(location.hostname || '')) ? '?net=testnet' : '');
     };
-    window.ARENA_RELOGIN = (why) => {
+    // `ask` (kanban #5414): the word for the login page around the lobby, when it stands in that page's frame
+    window.ARENA_RELOGIN = (why, ask = 'guard') => {
       try {
         if (!/^\/site\//.test(location.pathname)) return false;
         const back = String((window.ARENA_BROWSER_STORE && window.ARENA_BROWSER_STORE() && window.ARENA_BROWSER_STORE().getItem('arena.login.back')) || '');
-        if (!/^https:\/\/[^/\s]+\//.test(back)) return false;
+        if (!window.ARENA_TO_LOGIN && !/^https:\/\/[^/\s]+\//.test(back)) return false;
         const last = Number(sessionStorage.getItem('arena.relogin.at') || 0);
         if (Date.now() - last < 120000) return false;
         sessionStorage.setItem('arena.relogin.at', String(Date.now()));
         console.warn('[arena] #5121b back through the login page: ' + why);
-        location.replace(back);
+        if (window.ARENA_TO_LOGIN) window.ARENA_TO_LOGIN(ask, back); else location.replace(back);
         return true;
       } catch (e) { return false; }
     };
@@ -5868,7 +5964,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       go.onclick = () => {
         if (busyNow()) { words.textContent = 'A new version of Bitcoin Arena is here. Sign in once more after your game.'; return; }
         // the player's own tap: without a kept way back (or right after one leave) it is the plain link to the login page
-        if (!window.ARENA_RELOGIN('the player signs in for the new version')) location.assign(window.ARENA_LOGIN_PAGE_URL());
+        if (window.ARENA_RELOGIN('the player signs in for the new version', 'release')) return;
+        if (window.ARENA_TO_LOGIN) window.ARENA_TO_LOGIN('release', window.ARENA_LOGIN_PAGE_URL()); else location.assign(window.ARENA_LOGIN_PAGE_URL());
       };
       box.append(words, document.createTextNode(' '), go);
       const lobbyBox = document.getElementById('arena-lobby'); if (lobbyBox) lobbyBox.before(box); else document.body.appendChild(box);
@@ -5891,7 +5988,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // kanban #7964: a stake locked in the last hour with no entry standing may be due back - not by itself until that is over; the line with Sign in stays
         if ((window.ARENA_LOCKS || []).some((x) => !x.gone && x.entry !== 'in' && Date.now() - x.at < 3600000)) return;
         clearInterval(guardWatch);
-        window.ARENA_RELOGIN('a changed guard was refused');
+        window.ARENA_RELOGIN('a changed guard was refused', 'release');
       }, 2000);
     };
     try {
@@ -5920,6 +6017,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         fail('This page\'s code did not load on this device. Reload the page; if it stays, open your login page again.');
         // kanban #5126: and the way there, one tap - a guard that kept an older file list gets the current one at the login page
         const open = document.createElement('a'); open.id = 'arena-open-login'; open.className = 'arena-open-login'; open.href = window.ARENA_LOGIN_PAGE_URL(); open.textContent = 'Open the login page'; err.appendChild(open);
+        if (window.ARENA_TO_LOGIN) { open.target = '_top'; open.onclick = (e) => { e.preventDefault(); window.ARENA_TO_LOGIN('again', open.href); }; }   // kanban #5414
         return;
       }
       if (Date.now() - loadChangedAt < (nodesStep ? 20 : LOAD_STALL_S) * 1000) return;
@@ -6725,9 +6823,19 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_POCKET_MINE = async (waitMs = 90000, sayMs = 45000, say) => {   // `say`: told once when the answer takes longer than 1 s
       let slow = null;
       try { const tab = () => String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase(), s = tab(), pocket = window.ARENA_POCKET;
-        if (!pocket || !/^[0-9a-f]{16}/.test(s) || !JSON.parse(vault().getItem('arena.seeds') || '[]').some((x) => x && x.from === 'pocket' && String(x.hex).toLowerCase().startsWith(s.slice(0, 16)) && /^[0-9a-f]{64}$/i.test(String(x.player)))) return { ok: true };
+        if (sessionStorage.getItem('arena.player.seed.from') !== 'pocket' || !/^[0-9a-f]{64}$/.test(s)) return { ok: true };   // kanban #8261: a plain wallet is not this check's business
+        let named = false; const why = () => {   // kanban #8261: the stores, read fresh each time - also after the wait below
+          const L = vault(); if (!L.getItem('arena.wallet.frame') || !L.getItem('arena.wallet.login') || (sessionStorage.getItem('arena.pocket.signin') && !L.getItem('arena.pocket.signin'))) return 'you are logged out in this browser: sign in again';
+          if (!pocket) return 'the wallet is not connected here: sign in again';
+          const rows = JSON.parse(L.getItem('arena.seeds') || '[]').filter((x) => x && x.from === 'pocket' && String(x.hex).toLowerCase().startsWith(s.slice(0, 16))); if (!rows.length || rows.some((x) => x.out)) return rows.length ? 'this pocket was logged out: sign in again to have its sats' : 'this pocket is not kept here: sign in again';
+          named = rows.some((x) => /^[0-9a-f]{64}$/i.test(String(x.player))); if (!named) return '';
+          const now = String(L.getItem('arena.pocket.player') || '').toLowerCase();
+          return (/^[0-9a-f]{64}$/.test(now) ? !rows.some((x) => String(x.player).toLowerCase() === now) && 'another player is signed in in this browser: sign in again to use this pocket' : !now && String(sessionStorage.getItem('arena.pocket.signin') || '') !== String(L.getItem('arena.pocket.signin') || '') && 'this browser was signed in again after this tab: sign in here again') || '';   // kanban #8261: somebody signed in since this tab
+        };
+        const before = why(); if (before) return { ok: false, why: before };
+        if (!named) return { ok: true };
         if (say) slow = setTimeout(() => say('Waiting for your wallet to answer ...'), 1000);
-        const r = await pocket.ready(waitMs); if (!r.ok) return { ok: false, why: r.why || 'the wallet is not connected' };  for (const end = Date.now() + sayMs; tab() === s; await new Promise((go) => setTimeout(go, 250))) { if (pocket.owns(s)) return { ok: true }; if (Date.now() >= end) break; }
+        const r = await pocket.ready(waitMs); if (!r.ok) return { ok: false, why: r.why || 'the wallet is not connected' };  for (const end = Date.now() + sayMs; tab() === s; await new Promise((go) => setTimeout(go, 250))) { if (pocket.owns(s)) { const late = why(); return late ? { ok: false, why: late } : { ok: true }; } if (Date.now() >= end) break; }
         return { ok: false, why: 'the wallet has not said that this pocket is yours' };
       } catch (e) { return { ok: false, why: String((e && e.message) || e) }; } finally { clearTimeout(slow); }
     };
@@ -6797,10 +6905,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       let press = named.press = ARENACLIENT.joinPress(pressed, named.roundIdHex);
       // ONLY A PRESS LOCKS (kanban #7814): the round's own address goes on with what is kept, and so does a reload. The player's yes to somebody's link is a press
       const noPress = !!(thisJoin && thisJoin.onlyKept) || ((!thisJoin || !!thisJoin.link) && window.ARENA_LINK_PRESSED !== named.roundIdHex && !press.asked && !press.hiding && !press.chosen);
-      const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) });
+      const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); } });
       const roundWithId = Object.assign({}, named.round, { id: ARENACLIENT.fromHex(named.roundIdHex) });
       const tagOf = (p) => ARENACLIENT.toHex(p.pubkey).slice(0, 16), pays = ARENACLIENT.roundPays(named.round);
-      if (pays && !noPress && window.ARENA_POCKET) {   // kanban #8249: asked before any round key and before any stake. A join without a press locks no new stake: it goes on only with a kept one, and one the guardians refused ends it (`no` below)
+      if (pays && !noPress && (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket')) {   // kanban #8249: asked before any round key and before any stake. A join without a press locks no new stake: it goes on only with a kept one, and one the guardians refused ends it (`no` below)
         const jW = window.ARENA_JOIN, own = jW && jW === thisJoin && jW.state === 'joining' ? jW : {};
         let waitW = ''; const mine = await window.ARENA_POCKET_MINE(undefined, undefined, (t) => { own.lockWait = waitW = t; });
         if (waitW && own.lockWait === waitW) own.lockWait = '';
@@ -8698,7 +8806,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           try { if (ARENACLIENT.forgetPhraseWallets) ARENACLIENT.forgetPhraseWallets(hex); } catch { /* opened afresh or not: the next open reads the store */ } }
       }).catch((e) => {
         // TAKEN FROM THIS TAB (an older page's steal): its wallet client of that phrase must not run on beside the taker's - the tab reloads
-        if (e && e.name === 'AbortError') { console.error('[arena] #1164 the lock on phrase ' + hex.slice(0, 8) + ' was taken from this tab\'s collect: the tab reloads'); location.reload(); return null; }
+        if (e && e.name === 'AbortError') { console.error('[arena] #1164 the lock on phrase ' + hex.slice(0, 8) + ' was taken from this tab\'s collect: the tab reloads'); if (window.ARENA_LOCK_TAKEN) window.ARENA_LOCK_TAKEN(); location.reload(); return null; }
         throw e;
       });
     }
@@ -9398,7 +9506,13 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!r) return { ok: false, why: newestKept() ? 'this round is another kept phrase\'s: what it owes goes into that phrase\'s own wallet - withdraw it in a tab that plays that phrase'
         : 'this tab holds no round to withdraw from' };
       // ONE WITHDRAW AT A TIME: a second press while the first collects would collect twice.
-      if (window.ARENA_WITHDRAWING) return { ok: false, why: 'a withdraw is already running in this tab' };
+      if (window.ARENA_WITHDRAWING || window.ARENA_WITHDRAW_STARTS) return { ok: false, why: 'a withdraw is already running in this tab' };
+      window.ARENA_WITHDRAW_STARTS = true;   // kanban #8261: from the press on, not only from the collect on
+      let own;
+      try {
+        if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const own = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!own.ok) return { ok: false, why: 'nothing was paid now: ' + own.why }; if (window.ARENA_WITHDRAWING) return { ok: false, why: 'a withdraw is already running in this tab' }; }   // kanban #8261: the pocket only
+        own = await roundWallet(r);
+      } finally { window.ARENA_WITHDRAW_STARTS = false; }
       const maker = typeof invoice === 'function' ? invoice : null;
       const pasted = !maker && invoice && String(invoice).trim() ? String(invoice).trim() : null;
       const conn = wallet && wallet.connected ? wallet.current() : null;
@@ -9409,7 +9523,6 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           random: (n) => crypto.getRandomValues(new Uint8Array(n)) });
         return { ok: false, why: `paste an invoice from your own wallet for ${msat} msat` };
       };
-      const own = await roundWallet(r);
       if (!own) return { ok: false, why: 'this round\'s withdrawal is open in another tab of this browser - withdraw it there, or close that tab' };
       if (window.ARENA_ELSEWHERE === r.roundIdHex) window.ARENA_ELSEWHERE = null;
       const ask = roundAsk(r, own.LockClient);
@@ -10029,16 +10142,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // made here on that request (ARENA_CONFIRM_ACTS.stake). Which games enter so is their signed info's to say (#3980/#3981).
     window.ARENA_HOSTED_LOOK = async (roundIdHex, round) => {
       round = round || window.ARENA_ROUND;
-      if (!round) throw new Error('this page holds no round of that id');
+      if (!round) throw new Error('this page holds no round of that id'); const jW = window.ARENA_JOIN;   // kanban #8259: the join this look began with, asked after its waits
       // THE BOT IS ASKED AS THE PLAYER HEADS TO THE ROUND (kanban #5122, the owner 2026-12-15: "es fehlt auch der Bot"): the page's tap went only from
       // the in-page client (ARENA_GAME.hide / here), which a hosted round never runs - so no opponent came since hosting went live
       if (window.ARENA_OPPONENT_URL && window.ARENA_BOTS_ON && window.ARENA_BOTS_ON()) { let tap = null;
-        try { tap = ARENACLIENT.presenceProofFor({ roundIdHex, storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)), curve: window.ARENA_CURVE }); } catch (e) { tap = null; }
+        try { tap = ARENACLIENT.presenceProofFor({ roundIdHex, storage: window.sessionStorage, random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); }, curve: window.ARENA_CURVE }); } catch (e) { tap = null; }
         fetch(window.ARENA_OPPONENT_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tap ? { round: roundIdHex, tap } : { round: roundIdHex }), keepalive: true }).catch(() => {}); }
       const nodes = (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(roundIdHex) : null) || window.ARENA_NODES || [];
       // kanban #6120: a paid round's key comes from the connected wallet frame, so that a closed tab does not lose it (without it nothing could be staked either)
       if (window.ARENA_POCKET && ARENACLIENT.roundPays(round)) { const no = window.ARENA_POCKET.free && window.ARENA_POCKET.free(round); if (no) throw new Error(no);   // kanban #6586
-        const r = await window.ARENA_POCKET.ready(10000); if (!r.ok) throw new Error(r.why);
+        const own = jW && jW.round === roundIdHex && jW.state === 'joining' ? jW : {}, waitW = 'Waiting for your wallet to answer …'; let waited = false; setTimeout(() => { if (!waited) own.lockWait = waitW; }, 1000);   // kanban #8259
+        const r = await window.ARENA_POCKET.ready(90000).finally(() => { waited = true; if (own.lockWait === waitW) own.lockWait = ''; });   // a slow line's frame: as long as the join's check waits
+        if (jW && jW.round === roundIdHex && (window.ARENA_JOIN !== jW || jW.cancelled)) throw new Error('you went on to another round'); if (!r.ok) throw new Error(r.why);   // kanban #8259
         // kanban #6019: a wallet still being restored is said on the tile, before the game opens and refuses the stake inside
         await Promise.race([Promise.resolve(window.ARENA_POCKET.read()).catch(() => null), new Promise((go) => setTimeout(go, 1500))]);
         const back = window.ARENA_WALLET_RESTORING ? window.ARENA_WALLET_RESTORING('') : null; if (back) throw new Error(back.words + ' Nothing was placed.'); }
@@ -10058,6 +10173,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // entry is signed without a second question (confirmStakeStarted)
       const row = (window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === roundIdHex);
       const stakeSats = row ? (row.free ? 0 : ARENACLIENT.lobbyStakeSats(row)) : null;
+      if (jW && jW.round === roundIdHex && (window.ARENA_JOIN !== jW || jW.cancelled)) throw new Error('you went on to another round');
       return window.ARENA_HANDOFF({ roundIdHex, entryIdHex: null, gameId: ARENACLIENT.toHex(round.gameId), clientHash: clients[0], clients, sessionKeyPkcs8, committee, stakeSats,
         sessionPubHex: ARENACLIENT.toHex(sessionPubkey), running: Date.now() >= Number(round.startTimeMs || Infinity),
         threshold: committee.length === 7 ? 5 : committee.length === 2 ? 2 : Math.floor((2 * committee.length) / 3) + 1,
@@ -10183,7 +10299,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const known = await ARENACLIENT.roundKnown({ roundId: first.id, round: first.contract || first.raw.contract, own: location.origin });
         if (!known.ok) { console.log('[arena] money moved ahead: ' + known.why); return; }
         const wasm = await window.ARENA_LOCK_WASM(); await wasm.default();
-        const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) });
+        const seed = ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); } });
         // kanban #5118 (c): the round federation's invite from the records this page verified - a new wallet never joined it, so none was remembered
         // and the move made ahead never ran (walletTo opened with no invite); the next lobby answer tries again once a record names it
         const toInvite = window.ARENA_INVITE_OF ? window.ARENA_INVITE_OF(to) : (ARENACLIENT.rememberedInvite ? ARENACLIENT.rememberedInvite(window.ARENA_BROWSER_STORE(), to) : null);
@@ -10241,14 +10357,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     let readingWhole = false;
     window.ARENA_PAINT_READ_WHOLE = (known) => {
       const line = document.getElementById('arena-balance-line'); let b = document.getElementById('arena-read-whole'); if (!line || readingWhole) return;
-      const seed = !window.ARENA_POCKET && known && window.ARENA_WALLETS && ARENACLIENT.pocketReadState && typeof walletSeed === 'function' ? walletSeed() : null, store = window.ARENA_BROWSER_STORE();
-      const feds = seed ? [...window.ARENA_WALLETS.keys()].map((f) => [f, ARENACLIENT.pocketReadState(store, seed, ARENACLIENT.fromHex(f))]).filter(([, x]) => x) : [];
+      const seed = known && window.ARENA_WALLETS && ARENACLIENT.pocketReadState && typeof walletSeed === 'function' ? walletSeed() : null, store = window.ARENA_BROWSER_STORE();
+      const feds = seed ? [...window.ARENA_WALLETS.keys()].map((f) => [f, (window.ARENA_POCKET ? ARENACLIENT.readFromPoint : ARENACLIENT.pocketReadState)(store, seed, ARENACLIENT.fromHex(f))]).filter(([, x]) => x) : [];
       if (!feds.length) { if (b) b.remove(); return; }
       if (!b) { b = document.createElement('button'); b.type = 'button'; b.id = 'arena-read-whole'; b.className = 'linkish'; line.after(b); }
       const words = feds.some(([, x]) => x === 'due') ? 'This balance may be out of date: you played with another copy of this wallet. Read it again (about 200 MB, some minutes)' : 'Balance wrong? Read everything again (about 200 MB, some minutes)';
       if (!(b.dataset.said > Date.now()) && b.textContent !== words) b.textContent = words;
       b.onclick = async () => {
         if (readingWhole) return; readingWhole = true; b.disabled = true; b.textContent = 'Reading your wallet again \u2026 keep this page open'; let why = null;
+        if (window.ARENA_STAGE_POCKET) window.ARENA_STAGE_POCKET(ARENACLIENT.toHex(seed)).then((tell) => tell({ ask: 'born', federation: feds[0][0], n: 0 }));   // kanban #8375: void at the login page before the read, also if it is quit
         try { for (const [f] of feds) { await ARENACLIENT.readWholeWallet(window.ARENA_WALLETS.get(f), { storage: store, seed, federationId: ARENACLIENT.fromHex(f) }); } }
         catch (e) { why = (e && e.waits) || 'it was not read to the end: it goes on when you open this page again'; console.log('[arena] #7593 the whole read: ' + ((e && e.message) || e)); }
         finally { readingWhole = false; b.disabled = false; }
@@ -10872,8 +10989,28 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           })().catch((x) => { taken.delete(e); back.delete(made); going.delete(made); console.error('[arena] #6086 ' + (x && x.message ? x.message : x)); });
         }
       };
+      // THE PLAYER'S ORDERS IN A GAME OPENED AGAIN (kanban #7822): the game's own list went with the closed tab, so what this wallet has in the round is handed to it, read from the seats by the
+      // entry on each lock. It only reads. A lock made under the wallet frame is this wallet's when the frame makes its key: `who` calls every such lock this tab's. With no frame, or one that gives no key, nobody can say whose it is
+      const listKept = async (round) => {
+        const c = ((window.ARENA_LOBBY_ROWS || []).find((x) => x && x.id === round) || {}).contract; if (!c) return;
+        const locksIn = () => window.ARENA_STAKES(round).filter((l) => l.row === 6 && (l.who === 'tab' || l.who === 'frame') && !l.dead);
+        const mine = async (l) => !l.framed
+          || ARENACLIENT.toHex(ARENACLIENT.framedPlayer(await window.ARENA_POCKET.key(ARENACLIENT.toHex(ARENACLIENT.encodeRoundContract(c)), l.order), ARENACLIENT.fromHex(round)).pubkey).slice(0, 16) === l.player16;
+        const seats = roundSeats(round), read = await Promise.all(locksIn().map(async (l) => { const own = await mine(l).catch(() => null), { entry } = l.record; return own === false ? null : { entry, own, order: own && await ARENACLIENT.orderAtSeats({ entry, seats }) }; }));
+        // what was given up meanwhile, or the frame left, is not shown
+        const now = new Map(locksIn().map((l) => [l.record.entry, l])), here = read.filter((x) => x && now.has(x.entry)), at = window.ARENA_PLAY_FRAME_AT;
+        for (const { entry, order } of here) {
+          const own = pickOf(entry); if (!order || !window.ARENA_PLAY_FRAME_ORDER || !window.ARENA_PLAY_FRAME_ORDER({ round, ...order, cancelled: order.cancelled || !!(own && own.order.cancelled) }) || own) continue;
+          // and to this tab's own records, as market-page.js writes an order read from the seats, or its Cancel and Sell are refused. Its key stays on the lock; `named`: the player's name is not sent again
+          rememberPick(Object.assign(ARENACLIENT.pickRecord({ roundIdHex: round, entryIdHex: entry, pick: order.pick, round: c, nodes: seats }), { named: true, stakeMsat: String(order.stakeMsat),
+            order: { limitPrice: order.limitPrice, orderExpiryMs: String(order.expiry), sessionKeyPkcs8: null, placedMs: Date.now(), index: now.get(entry).order, state: 'placed', restored: true, ...(order.cancelled ? { cancelled: true } : {}) } }));
+        }
+        const unseen = here.filter((x) => !x.order && !now.get(x.entry).roundClosed); if (!unseen.length || !at || at.round !== round || !window.ARENA_HOSTED_SAY) return;
+        if (unseen.some((x) => x.own)) window.ARENA_HOSTED_SAY('You already placed an order in this round', ['The round\'s seats did not answer, so the game may not list it. Another order now is a second bet.']);
+        else window.ARENA_HOSTED_SAY('An order was already placed in this round', ['It was placed from this browser. Your wallet did not answer, so the game does not list it. If it is yours, another order now is a second bet.']);
+      };
       return {
-          seatsOf, takeBack, mark, markFor, resume,
+          seatsOf, takeBack, mark, markFor, resume, listKept,
           // an entry made after its order was said to be not placed: taken back as well
           late: (made) => { const kept = keepMade(made); if (made.takenBack && !back.has(made)) takeBack(made, made.takenBack).catch((e) => console.error('[arena] #6086 ' + (e && e.message ? e.message : e))); return kept; },
           takingBack: (round) => [...back].some((x) => x.round === round), tradedAfterAll: (round) => traded.delete(round),
@@ -11047,7 +11184,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const orClosed = (box, tell, work) => { const done = work(); return box && box.closed ? Promise.race([done, box.closed.then((r) => { tell(''); return r; })]) : done; };
       window.ARENA_TRACK(which + '-open');
       // ON A PLAY POCKET A WITHDRAW NEVER ASKS THE TAB'S OWN WALLET, it holds nothing: the words say where the sats are (kanban #8231)
-      if (which === 'withdraw' && window.ARENA_POCKET) { let a = ''; try { const b = window.ARENA_BROWSER_STORE().getItem('arena.login.back'); if (window.ARENA_OUR_LOGIN(b)) { const u = new URL(b); u.searchParams.set('choose', '1'); u.searchParams.delete('returned'); u.searchParams.delete('logout'); u.hash = ''; a = u.href; } } catch { a = ''; }
+      if (which === 'withdraw' && (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket')) { let a = ''; try { const b = window.ARENA_BROWSER_STORE().getItem('arena.login.back'); if (window.ARENA_OUR_LOGIN(b)) { const u = new URL(b); u.searchParams.set('choose', '1'); u.searchParams.delete('returned'); u.searchParams.delete('logout'); u.hash = ''; a = u.href; } } catch { a = ''; }
         say('Your sats are in your wallet at your login page, not in this tab. To withdraw them, stay signed in, open ' + (a || 'your login page with ?choose=1 at the end of its address') + ' and press “My wallet”.', 60000);   // long enough to read and to copy the address: the bar's and the header's line else clears after 8 s
         return Promise.resolve({ ok: false, why: 'pocket' }); }
       if (which === 'deposit' && !window.ARENA_MONEY_ALERT.room()) { window.ARENA_MONEY_ALERT.needRoom(); say('Compress this browser\u2019s storage first: the button is at the top of the page.'); return Promise.resolve({ ok: false, why: 'storage nearly full' }); }
@@ -11214,7 +11351,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // forward), a wallet that does not open in time
         const notice = (text, link) => { if (window.ARENA_SHOW_NOTICE) window.ARENA_SHOW_NOTICE('Test sats', text, link); };
         b.addEventListener('click', async () => {
-          if (!hasWallet()) { notice('Sign in first: the test sats go into your wallet, and this tab holds none yet.', { href: 'https://arena-verify.github.io/login.html?net=testnet', label: 'Sign in' }); return; }
+          if (!hasWallet()) { notice('Sign in first: the test sats go into your wallet, and this tab holds none yet.', { href: 'https://arena-verify.github.io/login.html?net=testnet', label: 'Sign in', ask: 'sats' }); return; }
           if (asking && dep && dep._deposit) { if (window.ARENA_FRONT_DEPOSIT) window.ARENA_FRONT_DEPOSIT(); return; }
           if (asking) { notice('Your test sats are already being asked for. The deposit window opens as soon as your wallet is ready - this can take up to 20 s.'); return; }
           if (opened && dep && dep._deposit) { if (window.ARENA_FRONT_DEPOSIT) window.ARENA_FRONT_DEPOSIT(); return; }
@@ -11286,6 +11423,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ArenaMove.open(box.querySelector('.mv-body'), { feds, from: asked ? String(asked).toLowerCase() : '',
         canOf: async (id) => ARENACLIENT.moveCanMsat({ from: { federation: id, invite: inviteOf(id) }, seed, LockClient: await lockClient(), storage: vault() }),
         move: async ({ from, to, amountMsat, onStep }) => window.ARENA_MONEY_OUT(async () => {
+          if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const own = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!own.ok) return { ok: false, why: 'nothing was paid now: ' + own.why }; }   // kanban #8261: the pocket only
           const why = await refusedNow(from, to);
           if (why) return { ok: false, why };
           return ARENACLIENT.movePlayerWallet({ from: { federation: from, invite: inviteOf(from) }, to: { federation: to, invite: inviteOf(to) },
@@ -11566,7 +11704,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const b = document.createElement('button'); b.type = 'button'; b.className = 'primary'; b.textContent = 'Close';
       b.onclick = () => { el.textContent = ''; el.className = ''; };
       box.append(h, p);
-      if (link && /^https:\/\//.test(String(link.href || ''))) { const a = document.createElement('a'); a.className = 'dep-notice-go'; a.href = String(link.href); a.textContent = String(link.label || link.href); box.append(a); }
+      if (link && /^https:\/\//.test(String(link.href || ''))) { const a = document.createElement('a'); a.className = 'dep-notice-go'; a.href = String(link.href); a.textContent = String(link.label || link.href); box.append(a);
+        if (link.ask && window.ARENA_TO_LOGIN) { a.target = '_top'; a.onclick = (e) => { e.preventDefault(); window.ARENA_TO_LOGIN(link.ask, a.href); }; } }   // kanban #5414
       if (act) { const go = document.createElement('button'); go.type = 'button'; go.className = 'primary'; go.textContent = act.label; go.onclick = () => { go.disabled = true; act.run(); }; b.className = ''; box.append(go); }
       box.append(b); el.appendChild(box); return box;
     };
@@ -11814,8 +11953,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           return can;
         },
         invoiceAmount: (text) => ARENACLIENT.invoiceAmountMsat(text),
-        send: async ({ amountMsat, invoice, onStep }) => window.ARENA_MONEY_OUT(async () => ARENACLIENT.withdrawPlayerWallet({ round: ctx.round, invite: ctx.invite, seed: ctx.seed,
-          LockClient: await lockClient(), storage: vault(), amountMsat, gateways: ctx.gateways, onStep, invoiceFor: async () => ({ ok: true, invoice }) })),
+        send: async ({ amountMsat, invoice, onStep }) => window.ARENA_MONEY_OUT(async () => {
+          if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const own = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!own.ok) return { ok: false, why: 'nothing was paid now: ' + own.why }; }  return ARENACLIENT.withdrawPlayerWallet({ round: ctx.round, invite: ctx.invite, seed: ctx.seed,   // kanban #8261: the pocket only
+          LockClient: await lockClient(), storage: vault(), amountMsat, gateways: ctx.gateways, onStep, invoiceFor: async () => ({ ok: true, invoice }) }); }),
         say: (text) => { window.ArenaText.say(why, text); },
         onSent: () => { paintHistory(); if (window.ARENA_READ_BALANCE) window.ARENA_READ_BALANCE(); } });
     }
@@ -12009,12 +12149,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const known = new Set([...(window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.keys ? window.ARENA_FED_LOADS.keys() : [])].filter((f) => { const st = window.ARENA_FED_LOADS.get(f); return st && st.invite; }));
       const tab = sessionStorage.getItem('arena.tab.id');
       const heldElsewhere = (hex) => { try { const h = JSON.parse(L.getItem('arena.seed.held.' + hex.slice(0, 16)) || 'null'); return !!h && Date.now() - h.at <= 12000 && h.tab !== tab; } catch { return false; } };
-      const wallets = kept.filter((x) => /^[0-9a-f]{64}$/i.test(x.hex) && x.hex !== cur)
+      const wallets = kept.filter((x) => /^[0-9a-f]{64}$/i.test(x.hex) && x.hex !== cur && !(window.ARENA_OTHERS_POCKET && window.ARENA_OTHERS_POCKET(x.hex)))
         .map((x) => ({ hex: x.hex, busy: heldElsewhere(x.hex), feds: [...known].filter((f) => ARENACLIENT.phraseWalletEntries(L, x.hex, f) > 0) }))
         .filter((x) => x.feds.length);
       const onWay = [];
       for (const k of Object.keys(L).filter((x) => x.startsWith('arena.ecash.pending.'))) {
-        const rec = ARENACLIENT.readEcashTransfer ? ARENACLIENT.readEcashTransfer(L, k) : null;
+        const rec = ARENACLIENT.readEcashTransfer ? ARENACLIENT.readEcashTransfer(L, k) : null; if (rec && window.ARENA_OTHERS_STRING && window.ARENA_OTHERS_STRING(rec, cur)) continue;
         if (!rec || !rec.fed || !ARENACLIENT.ecashTransferMsatInFlight(rec)) continue;
         const f = String(rec.fed).toLowerCase(), row = onWay.find((x) => x.federation === f), sats = Math.floor(Number(ARENACLIENT.ecashTransferMsatInFlight(rec)) / 1000);
         if (row) row.sats += sats; else onWay.push({ federation: f, sats });
@@ -12071,7 +12211,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (window.ARENA_IDENTITY && window.ARENA_IDENTITY.name) return window.ARENA_IDENTITY.name;
       try {
         if (!window.ARENA_CURVE || typeof ARENACLIENT === 'undefined') return '';
-        return ARENACLIENT.tabIdentity({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)), curve: window.ARENA_CURVE }).name || '';
+        return ARENACLIENT.tabIdentity({ storage: window.sessionStorage, random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); }, curve: window.ARENA_CURVE }).name || '';
       } catch { return ''; }
     };
     // drawn by React (kanban #564, window.ArenaSettings): the field keeps what is typed, and shows the current name otherwise
@@ -12163,7 +12303,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // its wallet is recovered on its first open here (markSeedRecover), the phrase is kept, and the page reloads.
     window.ARENA_RESTORE_SEED = (text) => {
       // the 24 words are typed on the login page only (spec §24C.3 (B) 5): in its frame this tab's wallet is the page's (kanban #4406)
-      if (window.ARENA_FRAME) return { ok: false, why: 'In this app your 24 words are typed on your login page only: sign out there and open them.' };
+      if (window.ARENA_FRAME) return { ok: false, why: 'In this app your 24 words are typed on your login page only: sign out there and open them.' };   if (window.ARENA_TO_LOGIN) return { ok: false, why: 'Your 24 words are typed on your login page only: log out here and open them there.' };   // kanban #8337: the lobby in the login page's frame takes no other seed
       let kept = null; try { kept = vault(); } catch { kept = null; }   // the browser's store, as the keeper's (vault)
       const liveRun = !!(window.ARENA_UNITY_LOBBY && window.ARENA_UNITY_LOBBY.showing === false);
       const heldElsewhere = (hex) => !!(window.ARENA_SEED_KEEPER && window.ARENA_SEED_KEEPER.lockSeen && window.ARENA_SEED_KEEPER.lockSeen(hex))
@@ -12181,15 +12321,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // forgotten, and the tab reloads to the start screen (arena.wallet.fresh: no other kept phrase is taken for it).
     // The wallets still open here write nothing more (kanban #7958): one late row would make the next sign-in join an empty wallet instead of reading it back.
     window.ARENA_DELETE_ACCOUNT = () => {
-      if (window.ARENA_UNITY_LOBBY && window.ARENA_UNITY_LOBBY.showing === false) return { ok: false, why: 'A round is running in this tab - finish it first.' };
+      if (window.ARENA_UNITY_LOBBY && window.ARENA_UNITY_LOBBY.showing === false) return { ok: false, why: 'A round is running in this tab - finish it first.' }; if (!window.ARENA_TO_LOGIN && sessionStorage.getItem('arena.player.seed.from') === 'pocket' && /^[0-9a-f]{64}$/i.test(sessionStorage.getItem('arena.player.seed') || '')) return { ok: false, why: 'This browser plays from a play wallet that can still hold sats, and deleting it here would lose them. Log out instead: your sats stay.' };   // kanban #8355: a pocket's seed is the only key of its sats, never removed where no login page keeps it
       let L; try { L = vault(); } catch { L = null; }
       const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
       let forgot = 0; const said = {};
       try { if (L && /^[0-9a-f]{64}$/.test(cur)) forgot = ARENACLIENT.forgetPhrase(L, cur, said, [...(window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.keys ? window.ARENA_FED_LOADS.keys() : []), ...(window.ARENA_WALLETS ? window.ARENA_WALLETS.keys() : [])]); ARENACLIENT.shutWalletStores('this account was deleted from this browser'); } catch (e) { return { ok: false, why: 'This wallet\'s data could not be removed: ' + e.message }; }
       try {
         if (L) {
-          let kept = []; try { kept = JSON.parse(L.getItem('arena.seeds') || '[]'); } catch { kept = []; }
-          L.setItem('arena.seeds', JSON.stringify(kept.filter((x) => String(x.hex || '').toLowerCase() !== cur)));
+          let kept = null; try { kept = JSON.parse(L.getItem('arena.seeds') || '[]'); } catch { /* kanban #8262: a list that does not read is not written - the keeper sets it aside */ }
+          if (Array.isArray(kept)) L.setItem('arena.seeds', JSON.stringify(kept.filter((x) => String(x.hex || '').toLowerCase() !== cur)));
           if (cur) L.removeItem('arena.seed.held.' + cur.slice(0, 16));
           L.removeItem('arena.nostr');
         }
@@ -12214,7 +12354,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const has = b && Number.isFinite(b.sats) ? 'This wallet holds ' + b.sats.toLocaleString('en-US') + ' sat' + (b.pending ? ' and ' + b.pending.toLocaleString('en-US') + ' sat pending' : '') + '. Withdraw it first.' : '';
           let out = 0; try { out = ARENACLIENT.phraseStoresHeld(vault(), sessionStorage.getItem('arena.player.seed'), [...(window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.keys ? window.ARENA_FED_LOADS.keys() : []), ...(window.ARENA_WALLETS ? window.ARENA_WALLETS.keys() : [])]); } catch { /* not readable: nothing to say */ }
           return out ? (has ? has + ' ' : '') + 'A payment from this wallet is still on its way. If it fails, the money comes back only in this browser, and only when you sign in again the same way.' : has; },
-        onDelete: () => window.ARENA_DELETE_ACCOUNT(), onDeleted: () => (window.ARENA_FRAME ? window.ARENA_FRAME.signOut() : location.reload()) });
+        onDelete: () => window.ARENA_DELETE_ACCOUNT(), onDeleted: () => (window.ARENA_FRAME ? window.ARENA_FRAME.signOut() : location.reload()), ...(window.ARENA_TO_LOGIN && { onDeleted: () => { /* kanban #8337: in the login page's frame, as the log out: the login page is asked, nothing reloads */ let back = ''; try { back = window.ARENA_BROWSER_STORE().getItem('arena.login.back') || ''; } catch { back = ''; } window.ARENA_NO_SEED_AT_START = true; if (window.ARENA_WALLET_SCREEN) window.ARENA_WALLET_SCREEN.done = false; window.ARENA_TO_LOGIN('logout', back); } }) });
     })();
     const showPhrase = () => {
       // kanban #4895 part 5: no seed card in pocket mode - this tab's seed is a session seed worth nothing alone; the words are the login page's
@@ -13142,6 +13282,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           try { const r = await window.ARENA_MONEY_OUT(() => N.nwcPay(u, invoice, { timeoutMs: 60000 })); return { ok: true, preimage: r.preimage, by: 'your connected wallet' }; }
           catch (e) { return { ok: false, unknown: !!(e && (e.unknown || e.sent)), why: e.message }; }   // kanban #4289: may have paid
         }
+        if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const own = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!own.ok) return { ok: false, why: 'nothing was paid now: ' + own.why }; }   // kanban #8261: the pocket only
         const ctx = typeof moneyContext === 'function' ? moneyContext('withdraw') : { ok: false, why: 'the wallet is still loading' };
         if (!ctx.ok) return { ok: false, why: ctx.why };
         const a = ARENACLIENT.invoiceAmountMsat(invoice);
@@ -13178,6 +13319,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       async function zapInFederation(mine) {
         const key = typeof itemsKey === 'function' ? itemsKey() : null;
         if (!key) return { ok: false, why: 'open your wallet first' };
+        if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const own = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!own.ok) return { ok: false, why: 'nothing was paid now: ' + own.why }; }   // kanban #8261
         const sat = Number(choice / 1000n);
         const wallets = typeof donateWallets === 'function' ? await donateWallets() : [];
         const w = wallets.find((x) => x.msat >= choice);
@@ -14758,7 +14900,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // THE TAP, TOLD AT ONCE (kanban #926, measured 2026-11-01): an entry lands about 4 s after it, so an opponent that waited to see it had no time left in an 8 s round
           // SIGNED (kanban #2087): the tab's presence proof for this round - an unsigned tap is no tap to the opponent
           if (window.ARENA_OPPONENT_URL && window.ARENA_BOTS_ON()) { let tap = null;
-            try { tap = ARENACLIENT.presenceProofFor({ roundIdHex: id, storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)), curve: window.ARENA_CURVE }); } catch (e) { tap = null; }
+            try { tap = ARENACLIENT.presenceProofFor({ roundIdHex: id, storage: window.sessionStorage, random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); }, curve: window.ARENA_CURVE }); } catch (e) { tap = null; }
             fetch(window.ARENA_OPPONENT_URL, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(tap ? { round: id, tap } : { round: id }), keepalive: true }).catch(() => {}); }
           return window.ARENA_LOBBY_ACT ? window.ARENA_LOBBY_ACT.join(id, { press: { round: id, hiding: { round: id, move } } }) : false; },
         hidden: (id) => readHidden().find((x) => x.roundIdHex === id) || null,
@@ -14771,7 +14913,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           // THIS TAB'S IDENTITY ON THE ENTRY: the rounds it plays against the same opponent count one score
           let identity = null;
           try { identity = ARENACLIENT.identityProofFor({ roundIdHex: id, entryIdHex: h.entryIdHex, storage: window.sessionStorage,
-            random: (n) => crypto.getRandomValues(new Uint8Array(n)), curve: window.ARENA_CURVE }); } catch (e) { console.warn('[arena] no identity on the reveal: ' + e.message); }
+            random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); }, curve: window.ARENA_CURVE }); } catch (e) { console.warn('[arena] no identity on the reveal: ' + e.message); }
           // NOT BEFORE THE ROUND'S LOCK SET IS CERTIFIED (protocol 28, kanban #2561): the seats' threshold-signed set of locked entries, checked here
           // against the seats this tab dealt its stake to; a round below 28 is revealed at once, as before. Shown as part of the wait.
           // A ROUND BELOW 28 IS REVEALED AT ONCE, ON ITS OWN CONTRACT'S WORD (kanban #2561, measured on the arena-2561 preview 2026-11-12: seats
@@ -14801,7 +14943,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           const nodes = h ? h.nodes : (window.ARENA_ROW_NODES ? window.ARENA_ROW_NODES(id) : []);
           let proof;
           try { proof = hereProofs.get(id) || ARENACLIENT.presenceProofFor({ roundIdHex: id, storage: window.sessionStorage,
-            random: (n) => crypto.getRandomValues(new Uint8Array(n)), curve: window.ARENA_CURVE }); } catch (e) { return null; }
+            random: (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); }, curve: window.ARENA_CURVE }); } catch (e) { return null; }
           hereProofs.set(id, proof);
           if (hereProofs.size > 32) hereProofs.delete(hereProofs.keys().next().value);
           const said = await Promise.all(nodes.map(async (n) => {
@@ -16100,8 +16242,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const ownPocket = (hex) => !!(window.ARENA_POCKET && window.ARENA_POCKET.owns && window.ARENA_POCKET.owns(hex));
       // without the pocket module a kept pocket that names the player of this tab's phrase is his own, not another's: it still waits for the tap (kanban #8238)
       let tabKey = ['', '']; const playerOfTab = () => { try { const s = String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase(); if (s !== tabKey[0]) tabKey = [s, ARENACLIENT.tabIdentity({ storage: sessionStorage, random: () => { throw new Error('no seed'); }, curve: window.ARENA_CURVE }).pubkeyHex]; return tabKey[1]; } catch { return null; } };
-      // kanban #8238: a kept pocket that names ANOTHER player is not opened, counted or moved, tap or not; one that names nobody waits for the tap; this tab's own phrase is never another's
-      const othersPocket = window.ARENA_OTHERS_POCKET = (hex) => { const h = String(hex || '').toLowerCase().slice(0, 16); try { return h !== String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase().slice(0, 16) && JSON.parse(vault().getItem('arena.seeds') || '[]').some((x) => !!x && x.from === 'pocket' && /^[0-9a-f]{64}$/i.test(x.player) && String(x.hex).toLowerCase().slice(0, 16) === h && (!!window.ARENA_POCKET || x.player.toLowerCase() !== playerOfTab())) && !ownPocket(h); } catch { return false; } };
+      // kanban #8238: a kept pocket that names ANOTHER player, or that a log out left without its player's mark (`out`), is not opened, counted or moved, tap or not (a kept string made for or sent by it neither); one with no mark and no `out` waits for the tap; this tab's own phrase is never another's. othersString: a kept string that names an end is this tab's only when it was made for this tab, or every end it names is this player's, or its sender is SHOWN to be this player's (this tab, its own pocket, its mark) and it is two minutes old
+      const othersPocket = window.ARENA_OTHERS_POCKET = (hex) => { const h = String(hex || '').toLowerCase().slice(0, 16); try { return h !== String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase().slice(0, 16) && JSON.parse(vault().getItem('arena.seeds') || '[]').some((x) => !!x && x.from === 'pocket' && String(x.hex).toLowerCase().slice(0, 16) === h && (/^[0-9a-f]{64}$/i.test(x.player) ? (!!window.ARENA_POCKET || x.player.toLowerCase() !== playerOfTab()) : !!x.out)) && !ownPocket(h); } catch { return false; } }; const othersString = window.ARENA_OTHERS_STRING = (rec, cur) => { const k16 = (h) => String(h || '').toLowerCase().slice(0, 16), me = k16(cur), to = k16(rec.to), from = k16(rec.fromKey); if ((!to && !from) || ARENACLIENT.ecashIsFor(rec, cur)) return false; let list = [], marked = []; try { const l = JSON.parse(vault().getItem('arena.seeds') || '[]'); if (Array.isArray(l)) { list = l.map((x) => k16(typeof x === 'string' ? x : x && x.hex)); marked = l.filter((x) => !!x && x.from === 'pocket' && /^[0-9a-f]{64}$/i.test(x.player) && !window.ARENA_POCKET && x.player.toLowerCase() === playerOfTab()).map((x) => k16(x.hex)); } } catch { list = []; marked = []; } const his = (k) => !!k && (k === me || (list.includes(k) && !othersPocket(k))); const mine = (k) => !!k && (k === me || ownPocket(k) || marked.includes(k)); const aged = Date.now() - Number(rec.at || 0) >= 120000; return !(((!to || his(to)) && (!from || his(from))) || (mine(from) && !!to && aged)); };
       function combineIn(main, fedHex, invite, { legacy, force = false, tapped = false }) {
         fedHex = String(fedHex).toLowerCase();
         const going = combiningBy.get(fedHex);
@@ -16109,6 +16251,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (going) return tapped && !going.tapped ? going.catch(() => {}).then(() => combineIn(main, fedHex, invite, { legacy, force, tapped })) : going;
         mergeSaid(fedHex, 'merging');
         let waits = false;   // something here waits for the tap
+        let younger = 0;   // ms until a string made for another pocket of this player may be taken here: looked at once more then
+        // A MERGE BEGUN BEFORE THE WALLET FRAME HAS SAID WHO IS SIGNED IN passes the player's own older pocket over (othersPocket), and it begins only once in a page: so it runs once more as soon as the frame has
+        const mine = String(sessionStorage.getItem('arena.player.seed') || ''), unsaid = !!window.ARENA_POCKET && !ownPocket(mine);
         const run = (async () => {
           const L = vault(); const cur = sessionStorage.getItem('arena.player.seed') || '';
           // one pass at a time: several wallets of this merge finish together, and each kept copy is received once
@@ -16128,10 +16273,10 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               }
               if (rec.state !== 'kept') continue;
               // handed over to another tab's phrase (#615): that tab's to receive - for two minutes; then any tab's merge (the asking tab closed)
-              if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) continue;
-              if (othersPocket(rec.fromKey) && !ARENACLIENT.ecashIsFor(rec, cur)) continue;   // kanban #8238
-              // kanban #6937: made for this wallet, or gone back to the one that sent it; any other waits for the tap
-              if (!tapped && !ARENACLIENT.ecashIsFor(rec, cur) && !ownPocket(rec.fromKey)) { waits = true; continue; }
+              if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) { if (ownPocket(rec.to)) younger = Math.max(younger, 120000 - (Date.now() - Number(rec.at || 0))); continue; }
+              if (othersString(rec, cur)) continue;   // kanban #8238: made for or sent by a pocket that is not this tab's to take
+              // kanban #6937: made for this wallet or for another pocket of this player, or gone back to the one that sent it; any other waits for the tap
+              if (!tapped && !ARENACLIENT.ecashIsFor(rec, cur) && !ownPocket(rec.fromKey) && !ownPocket(rec.to)) { waits = true; continue; }
               let before = null; try { before = BigInt(await main.balanceMsat()); } catch { before = null; }
               // EACH KEPT COPY ON ITS OWN: one the federation does not take (or a receive that throws) no longer stops the others, and is named
               if (window.ARENA_NOTE_MERGE_ARRIVING) window.ARENA_NOTE_MERGE_ARRIVING(fedHex, rec);   // kanban #3779: not for a copy another receive holds
@@ -16336,6 +16481,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const guard = setTimeout(() => { if (combiningBy.get(fedHex) === run) { combiningBy.delete(fedHex); mergeSaid(fedHex, 'stuck', 'the merge did not finish in a minute'); } }, 60000);
         run.finally(() => { clearTimeout(guard); if (combiningBy.get(fedHex) === run) combiningBy.delete(fedHex); }).catch(() => {});
         run.tapped = tapped;
+        if (unsaid) { const again = () => { if (ownPocket(mine)) combineIn(main, fedHex, invite, { legacy }).catch(() => { /* its state says it */ }); else { const t = setTimeout(again, 1000); if (t && t.unref) t.unref(); } }; run.catch(() => {}).then(again); }
+        run.catch(() => {}).then(() => { if (younger) { const t = setTimeout(() => combineIn(main, fedHex, invite, { legacy }).catch(() => { /* its state says it */ }), younger + 100); if (t && t.unref) t.unref(); } });
         combiningBy.set(fedHex, run);
         return run;
       }
@@ -16367,6 +16514,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const k = String(fid).toLowerCase();
         window.ARENA_WALLETS.set(k, client);
         if (typeof warmCountOf === 'function') warmCountOf(client, k);
+        if (window.ARENA_BORN && window.ARENA_BORN.n === undefined && !RESUMED.has(k)) ARENACLIENT.tellBorn(client, { note: window.ARENA_BORN, federation: k, invite: ARENACLIENT.rememberedInvite(vault(), k), tell: window.ARENA_STAGE_POCKET }).catch(() => { /* none: read in full next time */ });   // kanban #8375
         if (RESUMED.has(k) || !ARENACLIENT.resumeDeposits) return;
         RESUMED.add(k); RESUMING.add(k);
         // THE OTHER PHRASES THIS BROWSER KEEPS with a wallet in this federation: a deposit one of them made is claimed there (resumeDeposits), then
@@ -16388,7 +16536,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
             const here = window.ARENA_PHRASES_HELD_HERE || new Set(); here.add(h16);
             return new Promise((letGo) => resolve(() => { clearInterval(beat); here.delete(h16); try { vault().removeItem(mark); } catch { /* stale in 30 s */ } letGo(); }));
           }).catch((e) => {
-            if (e && e.name === 'AbortError') { console.error('[arena] #1285 the lock on phrase ' + h16.slice(0, 8) + ' was taken from this tab\'s deposit resume: the tab reloads'); location.reload(); }
+            if (e && e.name === 'AbortError') { console.error('[arena] #1285 the lock on phrase ' + h16.slice(0, 8) + ' was taken from this tab\'s deposit resume: the tab reloads'); if (window.ARENA_LOCK_TAKEN) window.ARENA_LOCK_TAKEN(); location.reload(); }
             resolve(null);
           });
         });
@@ -16603,14 +16751,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               let f = null, m = 0n;
               if (k.startsWith('arena.wallet.known.')) { const seg = k.split('.'); if (!seg[5] && seg[4] === curHex) continue; if (!keptHex.has(seg[4]) || (window.ARENA_OTHERS_POCKET && window.ARENA_OTHERS_POCKET(seg[4]))) continue; f = seg[3]; try { m = BigInt(L2.getItem(k) || 0); } catch { m = 0n; } }
               // a record that still holds money (kanban #1149): an intent, a short or a refused record is not counted
-              else if (k.startsWith('arena.ecash.pending.')) { try { const r = ARENACLIENT.readEcashTransfer(L2, k); if (r && window.ARENA_OTHERS_POCKET && window.ARENA_OTHERS_POCKET(r.fromKey) && !(ARENACLIENT.ecashIsFor && ARENACLIENT.ecashIsFor(r, curHex))) continue; f = String((r && r.fed) || '').slice(0, 16) || null; m = ARENACLIENT.ecashTransferMsatInFlight(r);
+              else if (k.startsWith('arena.ecash.pending.')) { try { const r = ARENACLIENT.readEcashTransfer(L2, k); if (r && window.ARENA_OTHERS_STRING && window.ARENA_OTHERS_STRING(r, curHex)) continue; f = String((r && r.fed) || '').slice(0, 16) || null; m = ARENACLIENT.ecashTransferMsatInFlight(r);
                 // kanban #6102: a receive cut short by a reload, whose notes this wallet holds by now, is not counted beside them
                 if (r && r.receivingAtMs && (!r.to || String(r.to) === curHex)) { const p = parts.find((x) => x.federation.slice(0, 16) === f), w = p && readMsat.get(p.federation); if (w !== undefined && w !== null && ARENACLIENT.ecashTransferLanded(r, w + (issuingBy.get(p.federation) || 0n))) m = 0n; } } catch { f = null; } if (f && m > 0n) keptBy.set(f, (keptBy.get(f) || 0n) + m); }
               if (f && m > 0n) by.set(f, (by.get(f) || 0n) + m);
               // kanban #6937: another phrase's wallet, or a string not made for this one, comes in only by the tap (in pocket mode a kept pocket's only)
               if (f && m > 0n) { const seg = k.split('.'), wallet = k.startsWith('arena.wallet.known.'); let rec = null; if (!wallet) try { rec = ARENACLIENT.readEcashTransfer(L2, k); } catch { rec = null; }
                 const h16 = wallet ? seg[4] : String((rec && rec.fromKey) || '').slice(0, 16);
-                if (!comes(h16) && !(rec && ARENACLIENT.ecashIsFor && ARENACLIENT.ecashIsFor(rec, curHex))) { waitBy.set(f, (waitBy.get(f) || 0n) + m); if (!pocketOnly || !wallet || pocket16.has(h16)) { waitFrom.add(h16.slice(0, 8)); movable += m; } } }
+                if (!comes(h16) && !(rec && comes(String(rec.to || '').slice(0, 16))) && !(rec && ARENACLIENT.ecashIsFor && ARENACLIENT.ecashIsFor(rec, curHex))) { waitBy.set(f, (waitBy.get(f) || 0n) + m); if (!pocketOnly || !wallet || pocket16.has(h16)) { waitFrom.add(h16.slice(0, 8)); movable += m; } } }
               // kanban #3779: a remembered balance of a phrase another live tab holds is held there
               if (f && m > 0n && k.startsWith('arena.wallet.known.')) { const ph = k.split('.')[4]; if (ph !== curHex && liveElsewhere(ph)) heldBy.set(f, (heldBy.get(f) || 0n) + m); }
             }
@@ -17095,7 +17243,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // tab's seed, the name made from it, and the player's own name over it.
       // Unity draws it (SplashScreen, DailyLobby.cs); it is decided here. The
       // name decides nothing.
-      const tabRandom = (n) => crypto.getRandomValues(new Uint8Array(n));
+      const tabRandom = (n) => { if (window.ARENA_TO_LOGIN) throw new Error('this tab has no wallet yet'); return crypto.getRandomValues(new Uint8Array(n)); };   // kanban #8337: the lobby in the login page's frame makes no seed
       // THE NAME, NETWORK-WIDE (PIP, 2026-10-17: "Have custom names in the protocol"): a name chosen here is also signed
       // by the identity key and handed to the network's nodes (player-name.js), so the proposals forum - and anywhere else outside a
       // round - shows it; '' says "the generated one again". Fire and forget: the lobby's own round record is unchanged.
@@ -17913,7 +18061,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         },
         // THE PRIVATE KEY BACKUP, shown where it can be selected and copied.
         keyBackup() {
-          const mine = ARENACLIENT.toHex(ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: tabRandom }));
+          let mine; try { mine = ARENACLIENT.toHex(ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: tabRandom })); } catch (e) { if (e.message !== 'this tab has no wallet yet') throw e; return; }   // kanban #8337: no seed, nothing to back up
           // AND BACK IN (spec §24, 2026-09-14): on another device the player pastes their own
           // seed here; the page reloads under it and finds from the signer nodes the rounds it is owed.
           // THE 24 WORDS TOO (2026-10-04): the backup the wallet shows is 24 words, so they restore here as
@@ -18292,6 +18440,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     });
     async function buyShopItem(shop, it, payAgain = false, onStep = null) {
       const key = itemsKey(); if (!key) return { ok: false, step: 'wallet', why: 'open your wallet first' };
+      // kanban #8255: as a paid join, nothing is paid out of this tab's pocket before the wallet says it is this player's
+      if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const mine = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!mine.ok) return { ok: false, step: 'wallet', why: 'nothing was paid now: ' + mine.why }; }
       if (window.ARENA_SUM_BALANCES) await window.ARENA_SUM_BALANCES();
       const devsPct = window.ARENA_ITEMS_SHARE();
       const need = window.ARENA_ITEM_PRICE(it.priceSat) * 1000n;
@@ -18577,6 +18727,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         },
         give: async (sat) => {
           const key = itemsKey(); if (!key) return { ok: false, tell: 'Open your wallet first.' };
+          if (window.ARENA_POCKET || sessionStorage.getItem('arena.player.seed.from') === 'pocket') { const mine = window.ARENA_POCKET_MINE ? await window.ARENA_POCKET_MINE(15000, 15000) : { ok: false, why: 'this page cannot ask whose pocket this is' }; if (!mine.ok) return { ok: false, tell: 'Nothing was given now: ' + mine.why + '.' }; }   // kanban #8255
           const w = wallets.find((x) => x.msat >= BigInt(sat) * 1000n);
           if (!w) return { ok: false, tell: 'No federation of your wallet holds ' + sat.toLocaleString('en-US') + ' sat.' };
           const giveOnce = (payAgain) => ARENACLIENT.giftDonation({ game: sets.game, recipients: sets.set, networkSet: sets.game ? sets.networkSet : null, origin, sat, wallet: w.c, federationId: w.fid, storage: vault(),
@@ -18648,9 +18799,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // meanwhile. A step back already under way is let end first. The page stays after all: his browser's back, an error, back from the browser's own store, or a minute gone by
       const LEAVE_MS = 60000, STEP_MS = 2000;   // a busy phone may take a second to answer a step
       let leaving = false, leaveEnd = null, stepped = null;
-      const stays = () => { leaving = false; stepped = null; clearTimeout(leaveEnd); };
+      const stays = (late) => { if (!late && leaving && window.ARENA_STAGE_PLAY && !window.ARENA_PLAY_FRAME_END) window.ARENA_STAGE_PLAY(false); leaving = false; stepped = null; clearTimeout(leaveEnd); };   // kanban #8110; `late`, the minute, says no false: a slow game looks like one that never comes, a hold kept costs a step back in the lobby, a hold dropped a paid run
       window.ARENA_LEAVE = (go) => {
-        stays(); leaving = true; leaveEnd = setTimeout(stays, LEAVE_MS);
+        stays(); leaving = true; leaveEnd = setTimeout(() => stays(true), LEAVE_MS);
         const move = () => { stepped = null; try { go(); } catch (e) { stays(); throw e; } };
         if (!skip) { move(); return; }
         const mine = stepped = () => { if (stepped === mine) move(); };
@@ -18709,6 +18860,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // THE NOSTR BUNDLE, LOADED ONCE AND ONLY WHEN ASKED (the wallet screen, the deposit dialog's wallet connect)
     window.ARENA_NOSTR_LOAD = (() => { let p = null; return () => (p = p || new Promise((res, rej) => {
       if (window.ARENA_NOSTR) return res(window.ARENA_NOSTR);
+      try { if (window.ARENA_GUARD_ASK) window.ARENA_GUARD_ASK(); } catch (e) { p = null; return rej(e); }   // kanban #8372
       const sc = document.createElement('script'); sc.src = 'arena-nostr.js';
       sc.onload = () => (window.ARENA_NOSTR ? res(window.ARENA_NOSTR) : rej(new Error('the Nostr login did not load')));
       sc.onerror = () => { p = null; rej(new Error('the Nostr login did not load')); }; document.head.appendChild(sc);
@@ -18719,7 +18871,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       let held = null; try { held = sessionStorage.getItem('arena.player.seed'); } catch { held = 'no storage'; }
       // decided before any other script could mint one: the keeper's word, not what the tab holds by now
       const already = window.ARENA_NO_SEED_AT_START === undefined ? !!held : !window.ARENA_NO_SEED_AT_START;
-      window.ARENA_WALLET_SCREEN = { shown: !already };
+      window.ARENA_WALLET_SCREEN = { shown: !already && !window.ARENA_TO_LOGIN };   // kanban #8337: the lobby in the login page's frame opens no start screen
       try {
         if (!sessionStorage.getItem('arena.track.opened')) {
           sessionStorage.setItem('arena.track.opened', '1');
@@ -18733,7 +18885,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       // A NOSTR LOGIN SHOWS NO WORDS: the account's seed is kept on Nostr and opens from it again; its 24 words,
       // the offline copy, are in Settings (Seed phrase) with their check
       try { sessionStorage.removeItem('arena.nostr.showWords'); } catch { /* none */ }
-      if (already) return;
+      if (already) return;   if (window.ARENA_TO_LOGIN) { window.ARENA_TO_LOGIN('again'); return; }   // kanban #8337: no seed in the login page's frame: the login page is asked, nothing is made
       box.style.display = 'flex';
       // THE WALLET SCREEN IS MODAL FOR THE KEYBOARD TOO (kanban #2628, feedback #051, measured on UI 660 in a fresh Chrome: the first Tab went to the
       // footer's Donate, then the footer links and the wallet bar behind the screen, Create a new wallet only on the 18th Tab): everything beside it
@@ -18746,7 +18898,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       window.ARENA_WALLET_BUSY = () => ({ text: $('ws-busy').textContent, ring: !!$('ws-busy').querySelector('.ws-spin') });
       const done = () => { box.style.display = 'none'; window.ARENA_WALLET_SCREEN.done = true; behind.forEach((e) => { e.inert = false; }); };
       // CREATE: the seed made here, and its 24 words shown at once (below)
-      const create = () => {
+      const create = () => { if (window.ARENA_TO_LOGIN) { window.ARENA_TO_LOGIN('again'); return { ok: false, why: 'Sign in on the login page.' }; }   // kanban #8337: the lobby in the login page's frame makes no wallet
         try { ARENACLIENT.tabSeed({ storage: window.sessionStorage, random: (n) => crypto.getRandomValues(new Uint8Array(n)) }); } catch (e) { return { ok: false, why: 'This browser cannot keep a wallet: ' + e.message }; }
         if (window.ARENA_SEED_KEEPER) window.ARENA_SEED_KEEPER.beat();
         window.ARENA_WALLET_SCREEN.made = 'new';
@@ -18764,7 +18916,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const nostr = () => window.ARENA_NOSTR_LOAD().then((x) => (N = x));
       // THE ACCOUNT'S SEED, made this tab's: the page reloads with it (ARENA_RESTORE_SEED)
       // A NEW ACCOUNT: its seed is made without asking the relays for one, and its name is the one just typed
-      async function login(signer, how, made, busy) {
+      async function login(signer, how, made, busy) { if (window.ARENA_TO_LOGIN) { window.ARENA_TO_LOGIN('again'); throw new Error('Sign in on the login page.'); }   // kanban #8337: the lobby in the login page's frame makes no wallet
         busy(made ? 'Making your wallet and keeping it on Nostr…' : 'Reading your wallet from Nostr…');
         const got = await N.seedFor(signer, { fresh: !!made });
         const hex = Array.from(got.seed, (b) => b.toString(16).padStart(2, '0')).join('');
@@ -18783,7 +18935,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const onauth = (u) => window.open(u, '_blank');
       window.ArenaWalletStart.open(box, {
         create,
-        restore: (text) => {
+        restore: (text) => { if (window.ARENA_TO_LOGIN) { window.ARENA_TO_LOGIN('again'); return { ok: false, why: 'Sign in on the login page.' }; }   // kanban #8337: the lobby in the login page's frame makes no wallet
           const r = window.ARENA_RESTORE_SEED ? window.ARENA_RESTORE_SEED(text) : { ok: false, why: 'the page is still loading - try again' };
           window.ARENA_TRACK(r.ok ? 'wallet-restore' : 'wallet-restore-failed');
           return r;
@@ -18931,7 +19083,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         if (!pick && !(rec && rec.round && rec.round.marketKind === 'book') && !market()) return null;
         const wholeMsat = taken && big(taken.entryMsat) > 0n ? big(taken.entryMsat) : big(pick && pick.stakeMsat);
         if (wholeMsat <= 0n) return { wholeMsat: 0n, leastMsat: 0n, known: !!pick, sold: false };   // an order, what went into it not known here
-        return { wholeMsat, leastMsat: taken && big(taken.lockMsat) > 0n ? big(taken.lockMsat) : wholeMsat * 9n / 10n, known: !!pick, sold: !!(pick && (pick.order.sells || []).length) };
+        return { wholeMsat, leastMsat: taken && big(taken.lockMsat) > 0n ? big(taken.lockMsat) : wholeMsat * 9n / 10n, known: !!pick && !pick.order.restored, sold: !!(pick && (pick.order.sells || []).length) };
       };
       // A PLAYER WHO LOST EVERYTHING IS TOLD SO (kanban #7029, the loser of round 71275971 read nothing). A stake the settlement took reads gone by forfeit - and so does one this
       // key took back before; and a payout of 0 is no loss by itself (a run below the round's least score keeps its stake). So on top of that reading the seats are asked what the

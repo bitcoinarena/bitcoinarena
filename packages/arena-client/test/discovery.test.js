@@ -745,10 +745,14 @@ test('no file in the client reads an address off the page', () => {
       // the marks and batches this tab signed, kept for its own reload (kanban #6126): this run's bytes, no address
       if (file === 'client.js' && r === 'globalThis.sessionStorage') continue;
       if (file === 'federation-answers.js' && r === 'globalThis.WebSocket') continue;   // whether a federation answers (#7016): the guardians' addresses come from the invite, no WebSocket = in doubt
+      if (file === 'play-point.js' && r === 'globalThis.WebSocket') continue;   // the play wallet's first point (#8375): as above, the guardians come from the invite
       if (file === 'committee.js' && r === 'globalThis.ARENA_BROWSER_STORE') continue;   // the player's chosen explorer (#6375), read in a try: no store, the network's default
       guilty.push(`${file}: ${r}`);
     }
-    for (const m of text.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);
+    // logout-arrives.js (#8110) is the login page's own, not in the client: these two statements take the word logout out of the page's address, and nothing else there may read it
+    const own = file !== 'logout-arrives.js' ? text : text.replace("const rest = location.search.slice(1).split('&').filter((w) => w && !new URLSearchParams(w).has('logout')).join('&');", '')
+      .replace("history.replaceState(history.state, '', `${location.pathname}${rest ? `?${rest}` : ''}${location.hash}`);", '');
+    for (const m of own.matchAll(/(?<![\w$.])location\s*\.\s*([\w$]+)/g)) guilty.push(`${file}: location.${m[1]}`);
   }
   assert.deepEqual(guilty, []);
 });

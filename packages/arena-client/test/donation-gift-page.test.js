@@ -4,6 +4,7 @@
 // transaction to the set's keys with the donor's key as their image, the record the seats read, handed to the first seat that keeps it.
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { giftDonation, giftAmountOf, giftRecipientsLine } from '../src/donation-gift-page.js';
 import { ledgerRows, ledgerHistory } from '../src/page-lock.js';
@@ -78,4 +79,47 @@ test('#3081 a gift the guardians refuse is not paid: the record is dropped', asy
   assert.equal(r.ok, false); assert.match(r.why, /not paid: the federation refused the payment/);
   assert.deepEqual([...kept.keys()].filter((k) => !/ledger/i.test(k)), [], 'no paid record kept');
   assert.equal(ledgerRows(storage, fed).length, 0, 'no history row for a refused payment');
+});
+
+// kanban #8255: the donation popup's `give` of the page itself (index.html), the world around it stubbed
+const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
+function pageGive({ frame = true, check = true, mine }) {
+  const at = PAGE.indexOf('give: async (sat) => {'); assert.ok(at > 0, 'the page\'s give');
+  let d = 0, end = PAGE.indexOf('{', at);
+  for (; end < PAGE.length; end++) { if (PAGE[end] === '{') d++; else if (PAGE[end] === '}' && --d === 0) break; }
+  const seen = { asked: [], paid: [] };
+  const window = {};
+  if (check) window.ARENA_POCKET_MINE = async (...a) => { seen.asked.push(a); return mine; };
+  if (frame) window.ARENA_POCKET = {};
+  const stubs = { window, sessionStorage: { getItem: () => null }, itemsKey: () => ({ pubkey: 'p', sign() {} }), wallets: [{ msat: 10n ** 9n, c: {}, fid: 'fed' }], sets: { set: [], seats: [] },
+    origin: 'o', vault: () => ({}), fetch: async () => { throw new Error('no network'); }, console: { log() {} },
+    ARENACLIENT: { giftDonation: async (o) => { seen.paid.push(o.sat); return { ok: true, txid: 'tx' }; } } };
+  return { seen, give: new Function(...Object.keys(stubs), `return ({ ${PAGE.slice(at, end + 1)} }).give;`)(...Object.values(stubs)) };
+}
+
+test('#8255 the tab\'s pocket check says no: nothing is paid and the words say so', async () => {
+  const w = pageGive({ mine: { ok: false, why: 'the wallet is not connected yet' } });
+  const got = await w.give(500);
+  assert.equal(w.seen.asked.length, 1, 'asked once');
+  assert.deepEqual(w.seen.paid, [], 'nothing paid');
+  assert.deepEqual(got, { ok: false, tell: 'Nothing was given now: the wallet is not connected yet.' });
+});
+
+test('#8255 the tab\'s pocket check says yes: paid as before, asked once', async () => {
+  const w = pageGive({ mine: { ok: true } });
+  assert.equal((await w.give(500)).ok, true);
+  assert.deepEqual([w.seen.paid, w.seen.asked], [[500], [[15000, 15000]]]);
+});
+
+test('#8255 no wallet frame module: not asked, paid as before', async () => {
+  const w = pageGive({ frame: false, mine: { ok: false, why: 'x' } });
+  assert.equal((await w.give(500)).ok, true);
+  assert.deepEqual([w.seen.paid, w.seen.asked], [[500], []]);
+});
+
+test('#8261 wallet frame module there, pocket check missing: nothing is given', async () => {
+  const w = pageGive({ check: false });
+  const got = await w.give(500);
+  assert.deepEqual(w.seen.paid, [], 'nothing paid');
+  assert.deepEqual(got, { ok: false, tell: 'Nothing was given now: this page cannot ask whose pocket this is.' });
 });

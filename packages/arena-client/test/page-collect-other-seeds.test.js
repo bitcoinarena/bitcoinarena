@@ -90,6 +90,14 @@ test('case 2, held: a kept phrase another open tab holds is not collected here (
   assert.equal(await collectOne(pageOf(L, b, new Set(), { noLocks: true }), rec), null, 'a held phrase was collected by a second tab (no Web Locks)');
 });
 
+test('#8372 a kept phrase taken from the collect: the wallets are told before the reload, which a lost guard stops', async () => {
+  const said = [], navigator = { locks: { request: () => Promise.reject(Object.assign(new Error('stolen'), { name: 'AbortError' })) } }, L = store(), T = store(), was = globalThis.location;
+  const page = readers({ toHex }, () => L, () => new Uint8Array(32), T, navigator, { ARENA_CURVE: null, ARENA_LOCK_TAKEN: () => said.push('told') });
+  globalThis.location = { reload: () => said.push('reload') };
+  try { assert.equal(await page.withRecordPhrase({ seed: 'ab'.repeat(32) }, async () => 'collected'), null); } finally { globalThis.location = was; }
+  assert.deepEqual(said, ['told', 'reload']);
+});
+
 test('case 3: a record whose seed no saved phrase holds is named uncollectable and is not redeemed by the preferred wallet', async () => {
   const L = store();
   const lost = tabSeed({ storage: store(), random: rnd });       // a tab-only phrase of a build before 2026-10-01
