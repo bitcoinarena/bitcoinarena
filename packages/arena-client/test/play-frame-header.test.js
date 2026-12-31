@@ -159,7 +159,7 @@ const shape = () => [...document.querySelectorAll('#arena-wallet-bar > *')].map(
 
 test('in a browser: the bar over the game, working, the frame under it, and the lobby as before', { skip: chromium ? false : 'set PLAYWRIGHT_CORE to see it in a browser', timeout: 90000 }, async (t) => {
   const { html, game } = harness();
-  const b = await chromium.launch({ channel: 'chrome', headless: true });
+  const b = await chromium.launch({ executablePath: process.env.CHROMIUM || undefined });
   t.after(() => b.close());
   if (SHOTS) mkdirSync(SHOTS, { recursive: true });
   for (const [w, h] of [[390, 800], [800, 390], [1280, 800]]) {
