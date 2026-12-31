@@ -125,6 +125,8 @@ export const FETCH_READINGS_MAX_BYTES = 256 * 1024;
 export const ASK_RESULTS_EVERY_MS = 5000;
 /** The held maps' sizes are logged at most this often (kanban #742: the before/after on the live seats). */
 export const HELD_LOG_EVERY_MS = 600000;
+/** How many rounds of the price tables one tidy() looks at when it sweeps the ends of rounds no longer held (kanban #8378). */
+export const SWEEP_ROUNDS = 2048;
 // THE TOLERANCE, 0.05 % (RULED 2026-10-14 ~21:50Z, interim D): at 0.5 % a seat signed any proposed price
 // within about +-$408 of its own reading - more than BTC moves in a run - so the seat that proposed a sample chose BULLS, BEARS
 // or FLAT (measured on rounds 6b51be20 / a45f2ae5: both ends the 15:36 close, $81,766.45, while the run traded $81,713-81,838).
@@ -323,7 +325,7 @@ export class PriceFeed {
         // kanban #4816 (gap in #4290): the sweep pages through the rounds in key order from a cursor - a cap with no cursor read the same
         // first 4096 (held) rounds every hour and never reached the ends of a pruned round sorting after them
         // kanban #4833: price_signed's rounds too - a kept result (slot 'result5') of a pruned round is swept with its ends
-        rounds: round.db.prepare('SELECT round FROM (SELECT round FROM price_ends UNION SELECT round FROM price_signed UNION SELECT round FROM price_cert_ends) WHERE round > ? ORDER BY round LIMIT 4096'),
+        rounds: round.db.prepare('SELECT round FROM (SELECT round FROM price_ends UNION SELECT round FROM price_signed UNION SELECT round FROM price_cert_ends) WHERE round > ? ORDER BY round LIMIT ' + SWEEP_ROUNDS),
       };
       this.certEnds = {
         putFirst: round.db.prepare('INSERT OR IGNORE INTO price_cert_ends (round, k, tick, cents, id, readings, sigs) VALUES (?, ?, ?, ?, ?, ?, ?)'),
@@ -344,6 +346,9 @@ export class PriceFeed {
         dropAll: round.db.prepare('DELETE FROM price_signed WHERE round = ?'),
       };
     } catch { this.ends = null; this.certEnds = null; this.signedDb = null; }   // a stand-in store without SQL: the ends live in memory only
+    // kanban #8378: the sweep only asks whether a round's row is there - round.get reads the whole row and parses its contract
+    this.roundRow = null;
+    try { this.roundRow = round.db.prepare('SELECT 1 FROM rounds WHERE round_id = ?'); } catch { /* a stand-in store without the table: round.get is asked */ }
   }
 
   /** Sample k of a round as held: in memory, else from the database. */
@@ -1007,23 +1012,22 @@ export class PriceFeed {
       if (gone.size && this.signedDb) for (const rh of gone) { try { this.signedDb.drop.run(rh); } catch { /* kept */ } }
       // THE ENDS OF A ROUND THE SEAT NO LONGER HOLDS GO TOO (kanban #4290, audit #4138 q93-longrun-attest-1): price_ends kept both ends of every
       // price round for the seat's whole life, after the unused-round prune had dropped the round itself. A round the store no longer answers
-      // loses its ends; once an hour the rows of every round no longer held are swept (a round let go of from memory while still held, pruned later)
+      // loses its ends; the rows of every round no longer held are swept too, a pass at most once an hour (a round let go of from memory while still held, pruned later)
       const notHeld = (rh) => { try { return !this.round.get(fromHex(rh)); } catch { return false; } };
       const dropRound = (rh) => { this.ends.drop.run(rh); if (this.signedDb) this.signedDb.dropAll.run(rh); if (this.certEnds) this.certEnds.drop.run(rh); };   // kanban #4833; certified ends #5109
       for (const rh of gone) if (notHeld(rh)) { try { dropRound(rh); } catch { /* kept */ } }
-      if (this.endsSweptAt === undefined || now - this.endsSweptAt >= 3600000) {
-        this.endsSweptAt = now;
-        // kanban #4816: every page of rounds, up to 64 pages (262144 rounds) an hour; a longer table goes on from the cursor next hour
+      // kanban #4816: a pass reaches every round in the price tables; kanban #8378: in pieces of SWEEP_ROUNDS, one a tidy, so the node does
+      // not stand still while it sweeps. The next pass begins an hour after the last one began, at the earliest
+      if (!this.endsSweeping && (this.endsSweptAt === undefined || now - this.endsSweptAt >= 3600000)) { this.endsSweptAt = now; this.endsSweeping = true; }
+      if (this.endsSweeping) {
+        // a round whose row is there is held, also when its contract does not parse: nothing is dropped on doubt
+        const rowGone = (rh) => { if (!this.roundRow) return notHeld(rh); try { return !this.roundRow.get(fromHex(rh)); } catch { return false; } };
         try {
-          let after = this.endsSweepCursor || '';
-          for (let page = 0; page < 64; page++) {
-            const rows = this.ends.rounds.all(after);
-            for (const { round: rh } of rows) if (/^[0-9a-f]{64}$/.test(rh) && notHeld(rh)) dropRound(rh);
-            if (rows.length < 4096) { after = ''; break; }
-            after = String(rows[rows.length - 1].round);
-          }
-          this.endsSweepCursor = after;
-        } catch { this.endsSweepCursor = ''; /* kept */ }
+          const rows = this.ends.rounds.all(this.endsSweepCursor || '');
+          for (const { round: rh } of rows) if (/^[0-9a-f]{64}$/.test(rh) && rowGone(rh)) dropRound(rh);
+          this.endsSweeping = rows.length === SWEEP_ROUNDS;
+          this.endsSweepCursor = this.endsSweeping ? String(rows[rows.length - 1].round) : '';
+        } catch { this.endsSweeping = false; this.endsSweepCursor = ''; /* kept */ }
       }
       this.evicted += gone.size;
     }
