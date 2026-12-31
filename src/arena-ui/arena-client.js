@@ -35910,6 +35910,9 @@ const TRANSFER_EDGES = Object.freeze({
 const ECASH_HANDED_RECLAIM_MS = 600000;
 const ECASH_RECEIVE_CLAIM_MS = 300000;    // a receive's claim on its record (kanban #2212): older than this, its tab is taken as gone   // a seat silent this long after the hand-over: the notes are taken back (if it did not take them)
 const SEAT_NOT_TAKEN = new Set([400, 404, 409, 429]);   // the seat's own refusal: it says it took nothing (ecash-exchange.js answers these before or instead of a receive)
+const ECASH_RECLAIM_WAIT_MS = 8000;
+const RECLAIMING = new Map();   // e-cash string -> the take-back in flight (one per string, whichever pass started it)
+const HOLDS = new Map();   // phrase16 -> the work still running under this page's one hold of that phrase's lock (kanban #8157)
 
 function ecashTransferStep(rec, to, patch = {}) {
   const from = rec && rec.state ? rec.state : 'none';
@@ -36163,7 +36166,7 @@ function noteAnswerReceived(storage, fp, key, put) {
 }
 
 async function advanceEcashExchange({ storage, key, rec, walletFrom, walletTo, fetcher = fetch, seats = [], nowMs = Date.now(), put = putRoomy,
-  timeoutMs = 60000 }) {
+  timeoutMs = 60000, reclaimWaitMs = null }) {
   const mv = (to, patch) => (rec = moveEcashTransfer(storage, key, rec, to, patch, put));
   try {
     for (let i = 0; i < 6; i++) {
@@ -36184,8 +36187,21 @@ async function advanceEcashExchange({ storage, key, rec, walletFrom, walletTo, f
         return { ok: false, pending: true, why: `the seat has not answered yet (${a.silent || a.refused}); asked again with the same notes` };
       }
       if (rec.state === 'reclaiming') {
-        const r = await receiveKeptEcash({ storage, key, rec, receive: (e) => walletFrom.receiveEcash(e), field: 'ecash', federation: rec.from,
-          onRejected: rec.neverHanded && rec.refusedBySeat && rec.seat ? 'refused' : 'handed', put });
+        const notes = rec.ecash;
+        let back = RECLAIMING.get(notes);
+        const found = !!back;   // started by an earlier pass: not waited for again, only read if it has settled
+        if (!back) {
+          back = receiveKeptEcash({ storage, key, rec, receive: (e) => walletFrom.receiveEcash(e), field: 'ecash', federation: rec.from,
+            onRejected: rec.neverHanded && rec.refusedBySeat && rec.seat ? 'refused' : 'handed', put });
+          RECLAIMING.set(notes, back);
+          const settled = () => { RECLAIMING.delete(notes); };
+          back.then(settled, settled);
+        }
+        let timer;
+        const r = reclaimWaitMs == null ? await back
+          : found ? await Promise.race([back, Promise.resolve(null)])
+            : await Promise.race([back, new Promise((ok) => { timer = setTimeout(() => ok(null), reclaimWaitMs); })]).finally(() => clearTimeout(timer));
+        if (!r) return { ok: false, pending: true, waiting: true, why: 'the federation the notes left does not answer yet: taken back as soon as it does' };
         if (r.ok) return { ok: false, reclaimed: true, short: !!r.short, why: rec.seatSaid || 'taken back' };
         if (r.state === 'Rejected') return r.refused ? { ok: false, lost: true, why: `the seat ${rec.seat} refused and the notes were spent: kept as evidence` }
           : { ok: false, pending: true, why: 'the seat took the notes: it is asked again for its answer' };
@@ -36273,14 +36289,14 @@ async function exchangeEcashInto({ storage, from, to, needMsat, seats, walletFro
 }
 
 async function resumeEcashExchanges({ storage, keys, walletFor, fetcher = fetch, seats = [], nowMs = Date.now(), put = putRoomy, timeoutMs = 30000,
-  phrase16 = null, takeUnnamed = false, walletForPhrase = null, leavePhrase = () => {}, onHold = () => {}, openMs = 10000,
+  reclaimWaitMs = ECASH_RECLAIM_WAIT_MS, phrase16 = null, takeUnnamed = false, walletForPhrase = null, leavePhrase = () => {}, onHold = () => {}, openMs = 10000,
   locks = (typeof navigator !== 'undefined' && navigator && navigator.locks && typeof navigator.locks.request === 'function') ? navigator.locks : null }) {
   const mine = phrase16 ? String(phrase16).slice(0, 16) : null;
   const out = [];
   const advance = async (key, rec, open) => {
     try {
       const walletFrom = await open(rec.from);
-      const r = await advanceEcashExchange({ storage, key, rec, walletFrom, walletTo: () => open(rec.to), fetcher, seats, nowMs, put, timeoutMs });
+      const r = await advanceEcashExchange({ storage, key, rec, walletFrom, walletTo: () => open(rec.to), fetcher, seats, nowMs, put, timeoutMs, reclaimWaitMs });
       out.push({ key, ...r });
     } catch (e) { out.push({ key, ok: false, why: e && e.message ? e.message : String(e) }); }
   };
@@ -36303,22 +36319,43 @@ async function resumeEcashExchanges({ storage, keys, walletFor, fetcher = fetch,
       let w = null;
       return (fid) => (fid === r.from ? Promise.resolve({ receiveEcash: async (e) => (await (w || (w = open(fid)))).receiveEcash(e) }) : open(fid));
     };
-    try {
-      await locks.request('arena.phrase.' + other, { ifAvailable: true }, async (lock) => {
-        if (!lock) return;   // a live tab plays that phrase: its own tab moves it on
-        const again = readEcashTransfer(storage, key);   // read again under the lock: its tab may have finished it in between
-        if (!again || ['short', 'refused', 'unreadable'].includes(again.state) || again.fromKey !== rec.fromKey) return;
-        const mark = 'arena.seed.collecting.' + other;
-        const say = () => { try { storage.setItem(mark, JSON.stringify({ at: Date.now() })); } catch { /* the lock is held all the same */ } };
-        say(); const beat = setInterval(say, 10000);
-        try { onHold(other); } catch { /* the lock is held all the same */ }
-        try { await advance(key, again, openLazily(again)); } finally {
-          clearInterval(beat);
-          try { storage.removeItem(mark); } catch { /* stale in 30 s */ }
-          try { await leavePhrase(other); } catch { /* the next open reads the store */ }   // its wallets closed before the lock goes
-        }
-      });
-    } catch (e) { out.push({ key, ok: false, why: e && e.message ? e.message : String(e) }); }
+    const reread = () => { const r = readEcashTransfer(storage, key); return !r || ['short', 'refused', 'unreadable'].includes(r.state) || r.fromKey !== rec.fromKey ? null : r; };
+    const move = async (again, hold) => {
+      await advance(key, again, openLazily(again));
+      const back = RECLAIMING.get(again.ecash) || RECLAIMING.get(readEcashTransfer(storage, key)?.ecash);
+      if (back) hold.push(back);
+    };
+    await new Promise((passOn) => {
+      (async () => {
+        try {
+          const held = HOLDS.get(other);
+          if (held) {
+            const again = reread();
+            if (again) { const work = move(again, held); held.push(work); await work; }   // in the hold before the first await
+          } else await locks.request('arena.phrase.' + other, { ifAvailable: true }, async (lock) => {
+            if (!lock) return;   // a live tab plays that phrase: its own tab moves it on
+            const again = reread();
+            if (!again) return;
+            const mark = 'arena.seed.collecting.' + other;
+            const say = () => { try { storage.setItem(mark, JSON.stringify({ at: Date.now() })); } catch { /* the lock is held all the same */ } };
+            say(); const beat = setInterval(say, 10000);
+            try { onHold(other); } catch { /* the lock is held all the same */ }
+            const hold = [];
+            HOLDS.set(other, hold);
+            try {
+              await move(again, hold);
+            } finally {
+              while (hold.length) { passOn(); await hold.shift().catch(() => {}); }   // also what joins while it waits
+              HOLDS.delete(other);   // before the clean-up: from here on the lock is asked again
+              clearInterval(beat);
+              try { storage.removeItem(mark); } catch { /* stale in 30 s */ }
+              try { await leavePhrase(other); } catch { /* the next open reads the store */ }   // its wallets closed before the lock goes
+            }
+          });
+        } catch (e) { out.push({ key, ok: false, why: e && e.message ? e.message : String(e) }); }
+        passOn();
+      })();
+    });
   }
   return out;
 }
