@@ -256,13 +256,34 @@ test('our return payment that fails says nothing about the wallet that had answe
 const PACKAGE = join(mkdtempSync(join(tmpdir(), 'compat-package-')), 'extension.crx');
 writeFileSync(PACKAGE, crx({ 'manifest.json': '{"version":"2"}' }));
 
-function stubBrowser({ noButton = null, noModule = null, afterClick = null, noClose = false }) {
-  let waits = 0;
+// The login page as the tool walks it (kanban #7854): trust this page, the suggested home base, "Login with Nostr", "Browser
+// extension", then the words of the new wallet. The page asks the extension after that last button, unless `notAsked` says why not.
+function stubBrowser({ noButton = null, notAsked = null, afterClick = null, noClose = false }) {
+  const steps = ['#trust-yes', 'li.suggested button.pick', '#nostr-go'];
+  const clicked = [];
+  let asked = false, at = null;
   const page = {
-    goto: async () => {},
-    getByRole: (role, { name }) => ({ click: async () => { if (noButton && name.test('Browser extension')) throw new Error(noButton); } }),
-    // first the wait for our module, then the waits for the login itself
-    waitForFunction: async () => { const why = waits++ ? afterClick : noModule; if (why) throw new Error(why); },
+    goto: async (u) => { at = u; }, url: () => at, close: async () => {},
+    locator: (selector) => {
+      const button = { first: () => button, click: async () => {
+        if (selector === '#nostr-ext') {
+          assert.deepEqual(clicked, steps, 'the extension button shows only after the steps before it');
+          if (noButton) throw new Error(noButton);
+          asked = !notAsked;
+        }
+        clicked.push(selector);
+      } };
+      return button;
+    },
+    waitForFunction: async () => {
+      if (!clicked.includes('#nostr-go')) { const next = steps[clicked.length]; return { jsonValue: async () => next }; }
+      assert.ok(clicked.includes('#nostr-ext'), 'no words without the extension button');
+      const why = notAsked || afterClick;
+      if (why) throw new Error(why);
+      return { jsonValue: async () => 'the words of a new wallet' };
+    },
+    // the tool's watch on the page's "confirm in your extension" words, and its read of what that saw
+    evaluate: async () => asked,
   };
   const context = { setDefaultTimeout() {}, serviceWorkers: () => [{ evaluate: async () => {} }], newPage: async () => page, close: async () => { if (noClose) throw new Error('context would not close'); } };
   return { launchPersistentContext: async () => context };
@@ -285,9 +306,9 @@ test('our page without the login button: the row stays, no issue, the report nam
 });
 
 test('our page whose own module does not load after the button never asked the extension', async () => {
-  const night = await extensionNight({ noModule: 'the Nostr login did not load' });
-  assert.deepEqual([night.results, night.issues], [[night.old], []]);
-  assert.equal(night.report.ours[0].why, 'browser: open login: the Nostr login did not load');
+  const night = await extensionNight({ notAsked: 'the Nostr login did not load' });
+  assert.deepEqual([night.results, night.issues, night.report.failed], [[night.old], [], []]);
+  assert.equal(night.report.ours[0].why, 'browser: read wallet seed: the Nostr login did not load');
 });
 
 test('a browser that does not close leaves what was measured', async () => {
@@ -370,4 +391,27 @@ test('release-triggered runs skip unchanged and unversioned products, but manual
   assert.match(stale.report.skipped[0].why, /upgrade/);
   await run({ ...options, results: fresh.results, releasesOnly: false });
   assert.equal(calls, 2);
+});
+
+// kanban #7854: the test site answers 302 to the login page on another host. A stand-in browser shows the order, no Chromium needed.
+test('the extension is allowed for the host the address ends on; a failure at "open login" leaves the wallet\'s row alone', async () => {
+  const packageFile = join(mkdtempSync(join(tmpdir(), 'compat-pkg-')), 'x.crx');
+  writeFileSync(packageFile, crx({ 'manifest.json': '{"name":"nos2x","version":"2.5.2"}' }));
+  const allowed = [];
+  let at = null;
+  const page = {
+    goto: async (u) => { at = u === 'https://site.test/' ? 'https://login.test/verify.html' : u; if (allowed.length) throw new Error('no login page'); },
+    url: () => at, close: async () => {},
+  };
+  const worker = { evaluate: async (_f, a) => { allowed.push(a.host); } };
+  const browser = { launchPersistentContext: async () => ({ setDefaultTimeout: () => {}, serviceWorkers: () => [worker], newPage: async () => page, close: async () => {} }) };
+  const old = resultRow({ name: 'nos2x', version: '2.5.1', kind: 'Browser extension', checks: { login: 'ok' }, date: '2026-12-01' });
+  const { results, report } = await run({
+    products: [{ name: 'nos2x', kind: 'Browser extension', check: 'extension', adapter: 'nos2x', versionFrom: { chrome: 'x' } }],
+    results: [old], secrets: {}, versionOf: async () => '2.5.2',
+    checkers: { extension: (p, o) => checkExtension(p, { ...o, site: 'https://site.test/', packageFile, browser }) },
+  });
+  assert.deepEqual(allowed, ['login.test']);
+  assert.deepEqual(results, [old]);
+  assert.deepEqual(report.ours.map((x) => x.why), ['browser: open login: no login page']);
 });
