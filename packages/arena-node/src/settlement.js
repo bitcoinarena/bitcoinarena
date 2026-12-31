@@ -4593,7 +4593,7 @@ export class LockSettlement {
       const released = () => {
         const hex = toHex(roundIdBytes);
         let any = false;
-        for (const scope of this.releasedDead) {
+        for (const scope of this.releasedDead || []) {
           if (scope !== hex && !scope.startsWith(`${hex}:fed:`)) continue;
           const row = this.#scopeRow(roundIdBytes, scope === hex ? {} : { federation: scope.slice(`${hex}:fed:`.length) });
           if (row && row.state === REFUSED) any = true; else this.releasedDead.delete(scope);
