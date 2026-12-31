@@ -49,8 +49,13 @@ const b32 = (n) => new Uint8Array(32).fill(n);
 const DAY0 = 1796083200000n;
 const DAY = JSON.parse(readFileSync(join(ROOT, 'packages/orange-pill-run/test/fixtures/prototype-day.json'), 'utf8'));
 
-test('#3991 the game script is what the game\'s tree builds', { todo: 'kanban #7578: opr.js is older than the tree since #5866 and #5935 - build it again with tools/hosted-games/opr-build.mjs' }, async () => {
-  assert.equal(sha(await oprScript()), sha(readFileSync(join(ROOT, OPR_SCRIPT))), 'tools/hosted-games/opr.js is built from the tree as it stands: run node tools/hosted-games/opr-build.mjs');
+// THE SCRIPT IS VERSION 4'S, AND THE TREE IS AHEAD OF IT: a game version is frozen with its script, so what the tree's sources gained since reaches
+// players only with the game's next version, whose script is built again (kanban #7578). Then this case goes red, and its rule is once more that
+// the file is what the tree builds: sha(await oprScript()) equal to the file's.
+test('#3991 the game script is the one kept with version 4, older than the game\'s tree', async () => {
+  const kept = sha(readFileSync(join(ROOT, OPR_SCRIPT)));
+  assert.equal(kept, 'a25dc3f3680d0e14d62a6edd9a19dc5a85982bc416082fd09dcc90f4dcbb597a', 'tools/hosted-games/opr.js changed: that is a new version of the game (kanban #7578)');
+  assert.notEqual(sha(await oprScript()), kept, 'the tree builds the kept file again: hold it to the tree (kanban #7578)');
 });
 
 test('#3991 the client names the game script, its look is the game\'s own, nothing from elsewhere', () => {

@@ -12,6 +12,12 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 import { servedFileHeader, servedFileDigest, servedFileStands } from '../../arena-protocol/src/served-file.js';
 
 const SRC = readFileSync(new URL('../../../src/arena-ui/verify-sw.js', import.meta.url));
+// THE GUARD WITH THE SIGNATURE REQUIRED (kanban #5231 turns it on): the same script with its one flag handed in as true
+const strictSource = () => {
+  const parts = SRC.toString().split('const SIGNED_REQUIRED = false;');
+  assert.equal(parts.length, 2, 'the flag is on now: the strict case below reads the guard itself, and the case of today goes (kanban #5231)');
+  return Buffer.from(parts.join('const SIGNED_REQUIRED = true;'));
+};
 const sha = (b) => createHash('sha256').update(b).digest('hex');
 const enc = new TextEncoder();
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -24,7 +30,7 @@ function headerFor(path, bytes, { secret = NODE_SECRET, timeMs = Date.now(), ori
   return servedFileHeader({ origin, path, bodyHash: Buffer.from(sha(bytes), 'hex'), releaseId: Buffer.from(releaseId, 'hex'), timeMs, nodeKey: schnorr.getPublicKey(secret), sign: (d) => schnorr.sign(d, secret) });
 }
 /** The guard at https://node.example/site/; `net` path -> { bytes, header } (header: a function of (path, bytes), or null for none). */
-function guard(net, { postAnswer = () => false } = {}) {
+function guard(net, { postAnswer = () => false, source = SRC } = {}) {
   const stores = new Map();
   const caches = { open: async (name) => { if (!stores.has(name)) stores.set(name, new Map()); const st = stores.get(name); return { match: async (k) => (st.has(k) ? new Response(st.get(k)) : undefined), put: async (k, r) => { st.set(k, await r.text()); } }; } };
   const told = [], posted = [];
@@ -40,7 +46,7 @@ function guard(net, { postAnswer = () => false } = {}) {
     return new Response(f.bytes, { status: 200, headers: { 'content-type': 'text/javascript', ...(h ? { 'x-arena-served-file': h } : {}) } });
   };
   const ctx = vm.createContext({ self, caches, crypto: webcrypto, fetch: fetchFn, Request, Response, Headers, URL, TextEncoder, module: { exports: null }, decodeURIComponent });
-  vm.runInContext(SRC.toString(), ctx);
+  vm.runInContext(source.toString(), ctx);
   return { sw: ctx.module.exports, told, posted, fetchFn };
 }
 const listOf = (files) => ['arena-page-hashes/1', "csp default-src 'none'", ...Object.entries(files).map(([p, b]) => `${sha(b)}  ${b.length}  ${p}`)].join('\n') + '\n';
@@ -61,26 +67,28 @@ test('#4894 the guard\'s BIP-340 check agrees with @noble on good, forged and od
   assert.equal(hex(await sw.servedFileDigest(o)), hex(servedFileDigest({ ...o, bodyHash: Buffer.from(o.bodyHash, 'hex'), releaseId: Buffer.from(RELEASE, 'hex') })));
 });
 
-test('#4894 the guard refuses an unsigned answer, another key\'s, a forged one, one over other bytes and one more than 5 minutes off', { todo: 'kanban #4914 (eadd474eef): SIGNED_REQUIRED is false on the live page until every seat signs its files - back on with kanban #5231' }, async () => {
-  const files = { 'index.html': enc.encode('<p>app</p>'), 'a.js': enc.encode('x=1'), 'verify-sw.js': SRC };
+const NOT_SIGNED = [
+  ['no header', null, /no signature of the node/],
+  ['another key', (p, b) => headerFor(p, b, { secret: OTHER_SECRET }), /another key/],
+  ['a forged signature', (p, b) => { const h = headerFor(p, b); return h.slice(0, -4) + (h.endsWith('0000') ? '1111' : '0000'); }, /does not stand/],
+  ['signed over other bytes', (p) => headerFor(p, enc.encode('x=2')), /does not stand/],
+  ['signed for another origin', (p, b) => headerFor(p, b, { origin: 'https://evil.example' }), /does not stand/],
+  ['signed for another path', (_p, b) => headerFor('/site/index.html', b), /does not stand/],
+  ['6 minutes old', (p, b) => headerFor(p, b, { timeMs: Date.now() - 6 * 60000 }), /5 minutes off/],
+  ['6 minutes ahead', (p, b) => headerFor(p, b, { timeMs: Date.now() + 6 * 60000 }), /5 minutes off/],
+];
+
+test('#4894 with the signature required the guard refuses an unsigned answer, another key\'s, a forged one, one over other bytes and one more than 5 minutes off', async () => {
+  const source = strictSource(), selfHash = sha(source);
+  const files = { 'index.html': enc.encode('<p>app</p>'), 'a.js': enc.encode('x=1'), 'verify-sw.js': source };
   const net = new Map(Object.entries(files).map(([p, b]) => [p, { bytes: b, header: (path, bytes) => headerFor(path, bytes) }]));
-  const { sw, told } = guard(net);
+  const { sw, told } = guard(net, { source });
   // the configuration needs the node's key
-  await assert.rejects(sw.configure({ list: listOf(files), selfHash: sha(SRC) }), /named no node key/);
-  await sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE, releaseId: RELEASE });
+  await assert.rejects(sw.configure({ list: listOf(files), selfHash }), /named no node key/);
+  await sw.configure({ list: listOf(files), selfHash, node: NODE, releaseId: RELEASE });
   const ok = await sw.answer(req('a.js'), { files: false });
   assert.equal(ok.status, 200, await ok.clone().text()); assert.equal(await ok.text(), 'x=1');
-  const cases = [
-    ['no header', null, /no signature of the node/],
-    ['another key', (p, b) => headerFor(p, b, { secret: OTHER_SECRET }), /another key/],
-    ['a forged signature', (p, b) => { const h = headerFor(p, b); return h.slice(0, -4) + (h.endsWith('0000') ? '1111' : '0000'); }, /does not stand/],
-    ['signed over other bytes', (p) => headerFor(p, enc.encode('x=2')), /does not stand/],
-    ['signed for another origin', (p, b) => headerFor(p, b, { origin: 'https://evil.example' }), /does not stand/],
-    ['signed for another path', (_p, b) => headerFor('/site/index.html', b), /does not stand/],
-    ['6 minutes old', (p, b) => headerFor(p, b, { timeMs: Date.now() - 6 * 60000 }), /5 minutes off/],
-    ['6 minutes ahead', (p, b) => headerFor(p, b, { timeMs: Date.now() + 6 * 60000 }), /5 minutes off/],
-  ];
-  for (const [what, header, why] of cases) {
+  for (const [what, header, why] of NOT_SIGNED) {
     net.set('a.js', { bytes: files['a.js'], header });
     const r = await sw.answer(req('a.js', true), { files: false });
     assert.equal(r.status, 409, what); assert.equal(r.headers.get('x-arena-sw'), 'stopped', what);
@@ -88,6 +96,26 @@ test('#4894 the guard refuses an unsigned answer, another key\'s, a forged one, 
   }
   assert.ok(told.some((m) => m.t === 'arena-sw-stop' && /did not sign/.test(m.why)));
   assert.equal((await sw.evidence()).length, 0, 'nothing unsigned is evidence');
+});
+
+// TODAY (kanban #4914): not every seat signs its files yet, so the guard serves a file without a good signature on its hash alone - it is the
+// signed release's file, byte for byte. Changed bytes are stopped all the same; without a signature they are no evidence against the node. This
+// case goes red when the flag is turned on (kanban #5231) and goes then.
+test('#4894 today the guard serves a file without a good signature on its hash alone, and stops changed bytes', async () => {
+  const files = { 'index.html': enc.encode('<p>app</p>'), 'a.js': enc.encode('x=1'), 'verify-sw.js': SRC }, evil = enc.encode('steal()');
+  const net = new Map(Object.entries(files).map(([p, b]) => [p, { bytes: b, header: (path, bytes) => headerFor(path, bytes) }]));
+  const { sw } = guard(net);
+  await sw.configure({ list: listOf(files), selfHash: sha(SRC) });   // no node key is asked for yet
+  await sw.configure({ list: listOf(files), selfHash: sha(SRC), node: NODE, releaseId: RELEASE });
+  for (const [what, header] of NOT_SIGNED) {
+    net.set('a.js', { bytes: files['a.js'], header });
+    const r = await sw.answer(req('a.js'), { files: false });
+    assert.equal(r.status, 200, what); assert.equal(await r.text(), 'x=1', what);
+    net.set('a.js', { bytes: evil, header });
+    const changed = await sw.answer(req('a.js', true), { files: false });
+    assert.equal(changed.status, 409, `${what}: changed bytes served`); assert.equal(changed.headers.get('x-arena-sw'), 'stopped', what);
+  }
+  assert.equal((await sw.evidence()).length, 0, 'no evidence without a signature');
 });
 
 test('#4894 a signed answer whose bytes the list does not name: stopped, the tuple kept and reported at once to the other seats, again while they drop it; the stop page says so and hands it back', async () => {
