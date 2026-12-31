@@ -103,7 +103,9 @@ test('#7940 the pocket of a closed tab taken back for its round: that one is tri
 test('#6120 the node\'s address opened again without the login page: the kept seed is still a pocket\'s, so the lobby finds the wallet frame', () => {
   const src = part('function arenaSeedKeeper(', '\n    try {\n      window.ARENA_SEED_KEEPER'), Keeper = pageFunction(PAGE_URL, [], src, '; return arenaSeedKeeper;')();
   const local = nodeStorage(), open = (T) => { let left; Keeper({ L: local, T, now: () => 1, every() {}, on: (n, f) => { left = f; }, random: () => 't' }); return left; };
-  const a = store(); keepPocketSeed(a); open(a)();   // the tab closed
+  const a = store(), player = '0a'.repeat(32); keepPocketSeed(a); open(a)();   // the tab closed
+  // its row names the player, who is noted as signed in (kanban #8379: one that names nobody is not taken)
+  local.setItem('arena.seeds', JSON.stringify(JSON.parse(local.getItem('arena.seeds')).map((x) => ({ ...x, player })))); local.setItem('arena.pocket.player', player);
   const b = store(); open(b);
   assert.equal(b.getItem('arena.player.seed'), a.getItem('arena.player.seed'));
   assert.equal(pocketMode({ session: b, local }), true, 'an ordinary lobby on a pocket\'s seed never asks the frame');

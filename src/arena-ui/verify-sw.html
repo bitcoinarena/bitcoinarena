@@ -236,8 +236,14 @@ window.ARENA_LOGOUT_HERE = () => {
             // to the login page alone, at the origin the hand-over was checked against
             if ((!more.length || keepMore()) && !unmarked && print) try { window.parent.postMessage({ t: 'arena-stage/1', ask: 'pocket', print }, from); } catch { /* that page is gone */ }
           } else if (!own) {
-            sessionStorage.setItem('arena.player.seed', Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''));
-            sessionStorage.setItem('arena.player.seed.from', 'pocket');
+            const made = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+            // kanban #8379: kept with its player's name before the tab has it: logged out or closed before the wallet frame has said the name, it was nobody's. A list that does
+            // not read or write stays as it is, and the lobby notes the name later. What a tab holds already gets no name here: it may be the player's before
+            if (typeof handover.pocketPlayer === 'string' && hex64(handover.pocketPlayer)) try {
+              const list = JSON.parse(localStorage.getItem('arena.seeds') || '[]');
+              if (Array.isArray(list)) localStorage.setItem('arena.seeds', JSON.stringify([...list, { hex: made, from: 'pocket', player: handover.pocketPlayer, at: Date.now() }]));
+            } catch { /* not noted */ }
+            sessionStorage.setItem('arena.player.seed', made); sessionStorage.setItem('arena.player.seed.from', 'pocket');
           }
           localStorage.removeItem('arena.nwc');
           // kanban #6586: no stake from this pocket, and why - one of two words; the lobby has the sentence

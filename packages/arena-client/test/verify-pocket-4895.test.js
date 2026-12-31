@@ -245,6 +245,8 @@ async function leaves({ tab = null, flag, node, word = 'on', others = {}, made =
 // a secret in any of the forms it could be written in: hex in either case, base64 (its middle, whatever stands before it), and as numbers
 const forms = (hexed) => { const b = Buffer.from(hexed, 'hex'); return [hexed, hexed.toUpperCase(), b.toString('base64').slice(0, 40), b.toString('base64url').slice(0, 40), [...b].join(',')]; };
 
+const PLAYER = Buffer.from(pageCurve.pointX(identitySecretFor(Uint8Array.from(Buffer.from(SEED, 'hex'))))).toString('hex');   // his public key, as the wallet frame says it at its hello
+
 test('#5086 the login page really run with the pocket on: neither the seed nor the NWC string is anywhere in what goes to the node, only the sealed wallet', async () => {
   const { url, handover, key } = await leaves({ flag: true, node: true });
   for (const f of [...forms(SEED), ...forms(SECRET), 'nostr+walletconnect', key]) assert.ok(!url.includes(f), `the address to the node holds ${f.slice(0, 24)}`);
@@ -267,7 +269,7 @@ test('#5414 without that way nothing is different: it moves, and the hand-over i
   for (const way of [undefined, 'move', 'Stage']) {
     const { framed, raw, handover } = await leaves({ flag: true, node: true, way, place: { origin: 'https://seat1.example', search: '?a=1' } }), { walletSealed, selfHash, ...rest } = handover;
     assert.equal(framed, false); assert.match(walletSealed, /^v1\./); assert.match(selfHash, /^[0-9a-f]{64}$/);
-    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example' }],
+    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, pocketPlayer: PLAYER, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example' }],
       back: 'https://arena-verify.github.io/login.html?net=testnet', wallet: 'https://arena-verify.github.io/wallet.html', login: 'https://arena-verify.github.io/login.html?net=testnet' }));
     assert.equal(raw, `https://seat1.example/site/verify-sw.html?h=${createHash('sha256').update(encodeURIComponent(JSON.stringify(handover))).digest('hex')}#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   }
@@ -623,9 +625,14 @@ test('#8110 after a quit the frame is handed every other pocket kept at this nod
   const line = /secret = (identitySecretFor\(seed\));\s*const identity = \{ pubkey: (pageCurve\.pointX\(secret\))/.exec(readFileSync(new URL('../src/wallet-page.js', import.meta.url), 'utf8')); assert.ok(line);
   assert.equal(r.handover.pocketPlayer, Buffer.from(pageCurve.pointX(identitySecretFor(Uint8Array.from(Buffer.from(SEED, 'hex'))))).toString('hex'));
   assert.ok(!('seed' in r.handover) && !('nwc' in r.handover) && !r.raw.includes(SEED)); assert.ok(!seeds.some((s) => r.raw.split('#')[0].includes(s)), 'in the fragment only');
-  // no `pocketMore` is handed without others; the player's key goes with the pocket (kanban #8306)
-  for (const o of [{ way: 'stage', kept: {} }, { kept }]) { const x = await leaves({ flag: true, node: true, ...o }); assert.ok(!('pocketMore' in x.handover)); assert.equal(x.handover.pocketPlayer, o.way === 'stage' ? r.handover.pocketPlayer : undefined); }
+  // no `pocketMore` is handed without others; the player's key goes with every pocket (kanban #8306, #8379)
+  for (const o of [{ way: 'stage', kept: {} }, { kept }]) { const x = await leaves({ flag: true, node: true, ...o }); assert.ok(!('pocketMore' in x.handover)); assert.equal(x.handover.pocketPlayer, r.handover.pocketPlayer); }
 });
+test('#8379 the login page names the player of every pocket, by his public key alone; a wallet that goes without a pocket is not named', async () => {
+  for (const o of [{}, { way: 'stage' }, { word: 'new-chrome', made: Date.now() }]) assert.equal((await leaves({ flag: true, node: true, ...o })).handover.pocketPlayer, PLAYER);
+  assert.ok(!('pocketPlayer' in (await leaves({ flag: false, node: true })).handover));
+});
+
 test('#8110 the lobby\'s own rule: a pocket handed with that player key is this player\'s, one with another key is not', async () => {
   const { kept } = await severalPockets(2), { handover } = await leaves({ flag: true, node: true, way: 'stage', kept });
   const owns = /const owns = (\(hex\) => \{.*\});\n/.exec(readFileSync(new URL('../src/pocket-lobby.js', import.meta.url), 'utf8')), entry = /const entryOf = (.*);\n/.exec(readFileSync(new URL('../src/pocket-lobby.js', import.meta.url), 'utf8')); assert.ok(owns && entry);
