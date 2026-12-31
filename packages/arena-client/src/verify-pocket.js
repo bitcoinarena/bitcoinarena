@@ -55,7 +55,7 @@ export const POCKET_SWITCH = Object.freeze({ testnet4: 'new-chrome' });
  * `'on'` in a public page it is set to `'paused'`, never back to `'off'`. This line alone decides it, for a build - no address, no storage and no other word does; Chrome and every browser that can
  * run neither way never read it. Only stageWay and stageNew (below) read it, and any other value counts as `'off'`.
  */
-export const POCKET_STAGE = 'off';
+export const POCKET_STAGE = 'on';
 export const POCKET_WORDS = Object.freeze(['asked', 'new-chrome', 'on', 'paused', 'all-paused']);
 /** The words under which a wallet that runs on a pocket has only free games. */
 // NOT TO BE USED YET (kanban #5414): under 'paused' a wallet this browser has no note of is asked for at one relay, and that relay's "nothing there" hands its seed to the node's page, in Chrome too

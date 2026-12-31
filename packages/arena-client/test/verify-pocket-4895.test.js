@@ -559,14 +559,14 @@ test('#5414 a second wallet signs in while the hand-over is hashed: nothing of t
   assert.deepEqual([hashed, r.moved], [1, []]);
 });
 
-// kanban #5414: THE SAFARI WORD (POCKET_STAGE, 'off'). With it a browser that can show the lobby in a frame of the login page counts like Chrome, under the same switch word; without it that browser is as every other one
+// kanban #5414: THE SAFARI WORD (POCKET_STAGE, 'on'). With it a browser that can show the lobby in a frame of the login page counts like Chrome, under the same switch word; without it that browser is as every other one
 const winOf = ({ brands = null, origins = true, proto = 'https:', sw = true, locks = { request() {} } } = {}) => ({ location: { protocol: proto, ...(origins ? { ancestorOrigins: { length: 0 } } : {}) }, navigator: { ...(brands ? { userAgentData: { brands: brands.map((brand) => ({ brand })) } } : {}), ...(sw ? { serviceWorker: {} } : {}), ...(locks ? { locks } : {}) } });
 test('#5414 canStage: https, ancestorOrigins, a service worker, Web Locks and not Chromium - asked of the browser, never of its name', () => {
   assert.equal(VP.canStage(winOf()), true, 'as Safari');
   assert.deepEqual([winOf({ brands: ['Chromium'] }), winOf({ origins: false }), winOf({ proto: 'http:' }), winOf({ sw: false }), {}, undefined, winOf({ locks: null }), winOf({ locks: {} })].map((w) => VP.canStage(w)), [false, false, false, false, false, false, false, false]);
 });
-test('#5414 the Safari word is off, and no switch word brings it: `stage` alone makes a browser count like Chrome for a new wallet', () => {
-  assert.equal(VP.POCKET_STAGE, 'off'); assert.ok(!POCKET_WORDS.includes('new')); assert.equal(pocketFlag({ search: '', store: kv(), testnet: true, word: 'new' }), false);
+test('#5414 the Safari word is on, and no switch word brings it: `stage` alone makes a browser count like Chrome for a new wallet', () => {
+  assert.equal(VP.POCKET_STAGE, 'on'); assert.ok(!POCKET_WORDS.includes('new')); assert.equal(pocketFlag({ search: '', store: kv(), testnet: true, word: 'new' }), false);
   const p = (word, o) => pocketForWallet({ word, relay: 'none', ...o });
   assert.deepEqual([p('new-chrome', { made: true, stage: true }), p('new-chrome', { made: true }), p('new-chrome', { made: true, chromium: true }), p('paused', { made: true, stage: true }), p('asked', { made: true, stage: true }), p('new-chrome', { stage: true }), p('new-chrome', { runs: true }), p('new-chrome', { relay: 'runs' })], [true, false, true, true, false, false, true, true]);
 });
