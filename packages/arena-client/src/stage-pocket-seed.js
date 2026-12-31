@@ -3,7 +3,7 @@
 // THE POCKET'S SEED OF A LOBBY IN THE STAGE (kanban #8110). What a framed page keeps at the node's address is gone when the browser is quit, so the
 // seed of the pocket is made and kept HERE, at the login page's origin, and handed into the frame. Only for the stage; a lobby that is the page on
 // top keeps its own seed as before.
-// THE LIST: STAGE_POCKET_KEY + 16 hex of the player's public key + '.' + 16 hex of sha256(node origin) -> [{ hex, at }]. NOTHING HERE EVER REMOVES AN
+// THE LIST: STAGE_POCKET_KEY + 16 hex of the player's public key + '.' + 16 hex of sha256(node origin) -> [{ hex, at, born? }]. NOTHING HERE EVER REMOVES AN
 // ENTRY (first version, kanban #8110): an entry may hold sats. A list that does not read is left as it is.
 // ONE TAB PER SEED: an entry is taken only with its lock, held as long as the page lives. Two tabs on one pocket seed would spend one note twice.
 // THE OTHERS, AFTER A QUIT: a tab that comes without a pocket noted (its own is not `prefer`) is told of every other entry no tab holds (`more`), so that its lobby
@@ -82,16 +82,31 @@ export async function stagePocketKeep({ store, locks, player, origin, print, hel
   return page.get(name);
 }
 
+/**
+ * THE FIRST POINT OF A POCKET (kanban #8375), beside its seed: `n` an item of the federation's history before anything of this wallet, told by the lobby. -> whether it is kept. Kept once, and only
+ * for a seed `drew` says this page load made, under ten minutes ago. n = 0: the player reads everything again; the point is void and none is taken after it.
+ */
+export async function stagePocketBorn({ store, locks, player, origin, print, federation, n, drew, page = null, now = () => Date.now() }) {
+  const key = await keyOf(String(player).toLowerCase(), origin), own = await page?.get(key);
+  if (n === 0 && own) delete own.born;   // a second run of this page hands it no more
+  return locks.request(`${STAGE_POCKET_LOCK}list.${key.slice(STAGE_POCKET_KEY.length)}`, { mode: 'exclusive' }, async () => {
+    const list = listOf(store.get(key)) || [], prints = await Promise.all(list.map((e) => stagePocketPrint(e.hex))), e = list[prints.indexOf(print)], age = e ? now() - e.at : -1;
+    if (!e || (n > 0 && (!drew || e.born || !(age >= 0 && age < 600_000)))) return false;
+    e.born = { federation, n }; const json = JSON.stringify(list); store.set(key, json);
+    return store.get(key) === json;
+  });
+}
+
 async function choose({ store, locks, key, random, held, heldMore, prefer, stays }) {
   const list = listOf(store.get(key));
   if (!list) return { stop: 'the kept list of this pocket does not read' };
-  const entries = await Promise.all(list.map(async (e) => ({ hex: e.hex, print: await stagePocketPrint(e.hex) })));
+  const entries = await Promise.all(list.map(async (e) => ({ hex: e.hex, born: e.born, print: await stagePocketPrint(e.hex) })));
   // the entry this tab took before comes first: a reload gets its own pocket again, also beside a second tab that reloads
   const first = entries.filter((e) => e.print === prefer), rest = entries.filter((e) => e.print !== prefer);
   for (const e of [...first, ...rest]) {
     if (!(await take(locks, `${STAGE_POCKET_LOCK}${e.print}`, held))) continue;
     const more = e.print === prefer ? [] : await takeMore({ locks, entries: entries.filter((x) => x !== e), heldMore, spare: list.length >= STAGE_POCKET_MOST, stays });
-    return { seed: e.hex, again: true, ...(more.length ? { more } : {}) };
+    return { seed: e.hex, again: true, ...(e.born && e.born.n > 0 ? { born: e.born } : {}), ...(more.length ? { more } : {}) };
   }
   if (list.length >= STAGE_POCKET_MOST) return { stop: 'every pocket of this wallet here is open in another tab' };
   const made = Array.from(random(32), (x) => x.toString(16).padStart(2, '0')).join('');

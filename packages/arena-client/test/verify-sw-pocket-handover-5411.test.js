@@ -297,3 +297,9 @@ test('#8110 the frame says the word after it kept the others, and not when the w
   })) { const kept = tabOf(); break_(kept.local); assert.deepEqual(await says({}, kept), [], why); }
   for (const pocketMore of [undefined, 'x']) assert.deepEqual(await says({ pocketMore }), [], String(pocketMore));
 });
+
+test('#8375 the note of this tab\'s seed: drawn just now, its point, or neither; a seed that could not be taken gets none of its own', async () => {
+  const note = async (o, kept = tabOf()) => { const r = await open(handed(o), { ...IN_FRAME, kept }); assert.ok(!r.session.getItem('arena.player.seed.born').includes(GIVEN), 'never the seed'); return JSON.parse(r.session.getItem('arena.player.seed.born')); }, OF = GIVEN.slice(0, 16), pocketBorn = { federation: 'fe'.repeat(32), n: 7 };
+  assert.deepEqual(await note({}), { of: OF }); assert.deepEqual(await note({ pocketAgain: true }), { of: OF, n: 0 }, 'an old login page, or no point: not counted for'); assert.deepEqual(await note({ pocketAgain: true, pocketBorn }), { of: OF, ...pocketBorn });
+  assert.deepEqual(await note({ pocketAgain: true }, tabOf({ 'arena.player.seed': GIVEN, 'arena.player.seed.from': 'pocket', 'arena.player.seed.born': JSON.stringify({ of: OF, ...pocketBorn }) })), { of: OF, n: 0 }, 'a void one is gone from the tab too');
+});

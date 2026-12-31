@@ -142,6 +142,7 @@ walk(SRC + 'handoff.js');
 // AND A DAY ROUND'S ENTRY (kanban #3991): its attempt index and its join tick, from the seats' /day-board
 walk(SRC + 'day-entry.js');
 walk(SRC + 'pocket-lobby.js');   // kanban #4895: the lobby's pocket, the wallet frame mounted (wallet-frame.js)
+walk(SRC + 'play-point.js');   // kanban #8375: the play wallet's first point
 walk(SRC + 'wallet-point.js');   // kanban #7016: what a full read here saves the wallet's next place
 walk(SRC + 'old-store-finish.js');   // kanban #5414: the old store at this node finishes its payment out
 walk(SRC + 'left-locks.js');   // kanban #7924: the stake of a tab that closed before its wallet answered is named
@@ -451,7 +452,7 @@ out += '         entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,\n';
 // WHAT AN ENTRY'S STAKE IS MADE OF: the deposit request says it
 out += '         entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, payoutWhenWords: payoutWhenWords, savedLockExpiration: savedLockExpiration,\n';
 out += '         localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,\n';
-out += '         useRestorePoints: useRestorePoints, restorePoints: restorePoints, pocketMode: pocketMode, nameLeftLocks: nameLeftLocks, pocketLobby: pocketLobby, pocketOrderTooHigh: pocketOrderTooHigh, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries,\n';   // kanban #4895
+out += '         useRestorePoints: useRestorePoints, restorePoints: restorePoints, handedPoint: handedPoint, tellBorn: tellBorn, readFromPoint: readFromPoint, pocketMode: pocketMode, nameLeftLocks: nameLeftLocks, pocketLobby: pocketLobby, pocketOrderTooHigh: pocketOrderTooHigh, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries,\n';   // kanban #4895
 out += '         framedRoundOf: framedRoundOf, noteFramedRound: noteFramedRound, framedSawFinal: framedSawFinal, framedRefused: framedRefused, pocketOrder: pocketOrder, pocketPaidBefore: pocketPaidBefore, pocketNext: pocketNext, collectFramedRound: collectFramedRound, framedHold: framedHold, backByItselfLine: backByItselfLine, earlierLine: earlierLine, EARLIER_HELP: EARLIER_HELP,\n';   // kanban #5845
 out += '         locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,\n';   // kanban #4895: the pocket's need, the main wallet's federation   // kanban #3216: the page uses them (#3124, #3123, #3107)
 out += '         toHex: toHex, fromHex: fromHex };\n})();\n';

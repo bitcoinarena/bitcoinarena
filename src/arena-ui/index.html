@@ -108,8 +108,8 @@
       // kanban #8110: a game runs or not; while it does, the page around this one takes the back key (verify-stage.js). A load of the lobby: none runs
       window.ARENA_STAGE_PLAY = function (on, framed) { try { page.postMessage({ t: 'arena-stage/1', ask: 'play', on: on, framed: !!framed }, from); } catch (e) { /* that page is gone */ } };
       window.ARENA_STAGE_PLAY(false);
-      // kanban #8110: this tab takes a pocket back; the page around it, which keeps the pockets' seeds, is told which by a print (stagePocketPrint), so that its next load hands the same
-      window.ARENA_STAGE_POCKET = function (hex) { return crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(hex).toLowerCase())).then(function (d) { var print = Array.from(new Uint8Array(d), function (b) { return b.toString(16).padStart(2, '0'); }).join('').slice(0, 16); return function () { try { page.postMessage({ t: 'arena-stage/1', ask: 'pocket', print: print }, from); } catch (e) { /* that page is gone */ } }; }); };
+      // kanban #8110: this tab takes a pocket back; the page around it, which keeps the pockets' seeds, is told which by a print (stagePocketPrint), so that its next load hands the same. `born`: that pocket's first point instead (kanban #8375)
+      window.ARENA_STAGE_POCKET = function (hex) { return crypto.subtle.digest('SHA-256', new TextEncoder().encode(String(hex).toLowerCase())).then(function (d) { var print = Array.from(new Uint8Array(d), function (b) { return b.toString(16).padStart(2, '0'); }).join('').slice(0, 16); return function (born) { try { page.postMessage(Object.assign({ t: 'arena-stage/1', ask: 'pocket', print: print }, born), from); } catch (e) { /* that page is gone */ } }; }); };
       return;
     }
     if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }
@@ -5281,6 +5281,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     })();
     // THE PHRASE'S WALLET IN THIS PAGE (kanban #7016, #7595): a full read it makes anyway leaves the point where the wallet's next place may start. Not with a pocket: this tab's wallet is another one then
     if (!window.ARENA_POCKET && typeof ARENACLIENT !== 'undefined' && ARENACLIENT.useRestorePoints) ARENACLIENT.useRestorePoints({ ...ARENACLIENT.restorePoints({ curve: () => window.ARENA_CURVE }), learnOnly: true });
+    // THE PLAY WALLET'S FIRST POINT (kanban #8375), only in the login page's frame: what verify-sw.html noted for this tab's seed. The way out is the button under the balance (ARENA_PAINT_READ_WHOLE)
+    try {
+      const b = window.ARENA_STAGE_POCKET && JSON.parse(sessionStorage.getItem('arena.player.seed.born')), seed = sessionStorage.getItem('arena.player.seed');
+      if (b && seed && b.of === seed.slice(0, 16)) { window.ARENA_BORN = { ...b, seed }; ARENACLIENT.useRestorePoints(ARENACLIENT.handedPoint(window.ARENA_BORN)); }
+    } catch { /* none: read in full */ }
     // WHAT THE POCKET STILL HOLDS GOES BACK (ruling 14792 point 1): the rest after a lock, a payout or a refund collected into this tab's wallet -
     // its wallet in the main wallet's federation, sent as notes to the frame; never while an order has the wallet to itself
     window.ARENA_POCKET_SWEEP = async (why) => {
@@ -10352,14 +10357,15 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     let readingWhole = false;
     window.ARENA_PAINT_READ_WHOLE = (known) => {
       const line = document.getElementById('arena-balance-line'); let b = document.getElementById('arena-read-whole'); if (!line || readingWhole) return;
-      const seed = !window.ARENA_POCKET && known && window.ARENA_WALLETS && ARENACLIENT.pocketReadState && typeof walletSeed === 'function' ? walletSeed() : null, store = window.ARENA_BROWSER_STORE();
-      const feds = seed ? [...window.ARENA_WALLETS.keys()].map((f) => [f, ARENACLIENT.pocketReadState(store, seed, ARENACLIENT.fromHex(f))]).filter(([, x]) => x) : [];
+      const seed = known && window.ARENA_WALLETS && ARENACLIENT.pocketReadState && typeof walletSeed === 'function' ? walletSeed() : null, store = window.ARENA_BROWSER_STORE();
+      const feds = seed ? [...window.ARENA_WALLETS.keys()].map((f) => [f, (window.ARENA_POCKET ? ARENACLIENT.readFromPoint : ARENACLIENT.pocketReadState)(store, seed, ARENACLIENT.fromHex(f))]).filter(([, x]) => x) : [];
       if (!feds.length) { if (b) b.remove(); return; }
       if (!b) { b = document.createElement('button'); b.type = 'button'; b.id = 'arena-read-whole'; b.className = 'linkish'; line.after(b); }
       const words = feds.some(([, x]) => x === 'due') ? 'This balance may be out of date: you played with another copy of this wallet. Read it again (about 200 MB, some minutes)' : 'Balance wrong? Read everything again (about 200 MB, some minutes)';
       if (!(b.dataset.said > Date.now()) && b.textContent !== words) b.textContent = words;
       b.onclick = async () => {
         if (readingWhole) return; readingWhole = true; b.disabled = true; b.textContent = 'Reading your wallet again \u2026 keep this page open'; let why = null;
+        if (window.ARENA_STAGE_POCKET) window.ARENA_STAGE_POCKET(ARENACLIENT.toHex(seed)).then((tell) => tell({ ask: 'born', federation: feds[0][0], n: 0 }));   // kanban #8375: void at the login page before the read, also if it is quit
         try { for (const [f] of feds) { await ARENACLIENT.readWholeWallet(window.ARENA_WALLETS.get(f), { storage: store, seed, federationId: ARENACLIENT.fromHex(f) }); } }
         catch (e) { why = (e && e.waits) || 'it was not read to the end: it goes on when you open this page again'; console.log('[arena] #7593 the whole read: ' + ((e && e.message) || e)); }
         finally { readingWhole = false; b.disabled = false; }
@@ -16503,6 +16509,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const k = String(fid).toLowerCase();
         window.ARENA_WALLETS.set(k, client);
         if (typeof warmCountOf === 'function') warmCountOf(client, k);
+        if (window.ARENA_BORN && window.ARENA_BORN.n === undefined && !RESUMED.has(k)) ARENACLIENT.tellBorn(client, { note: window.ARENA_BORN, federation: k, invite: ARENACLIENT.rememberedInvite(vault(), k), tell: window.ARENA_STAGE_POCKET }).catch(() => { /* none: read in full next time */ });   // kanban #8375
         if (RESUMED.has(k) || !ARENACLIENT.resumeDeposits) return;
         RESUMED.add(k); RESUMING.add(k);
         // THE OTHER PHRASES THIS BROWSER KEEPS with a wallet in this federation: a deposit one of them made is claimed there (resumeDeposits), then

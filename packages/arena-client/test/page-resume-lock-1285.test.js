@@ -104,3 +104,11 @@ test('#6937 a deposit of another kept wallet is claimed into that wallet and sta
   assert.deepEqual(w.facts.opened, ['50']); assert.deepEqual(w.facts.swept, []); assert.deepEqual(w.facts.claimErrors, []);
   assert.equal(w.L.getItem(`arena.wallet.known.${FED.slice(0, 16)}.${P.slice(0, 16)}`), '7000');
 });
+
+test('#8375 a play wallet drawn just now is counted for once, no other', async () => {
+  const run = (born) => { const said = [], tell = () => {}, window = { ...(born ? { ARENA_BORN: born } : {}), ARENA_STAGE_POCKET: tell, ARENA_WALLETS: new Map(), ARENA_READ_BALANCE: () => {}, ARENA_MONEY_ALERT: {} }, was = globalThis.sessionStorage;
+    globalThis.sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? Q : null) }; globalThis.walletSeed = () => 'seed';
+    new Function('window', 'ARENACLIENT', 'vault', 'paintHistory', 'location', SRC)(window, { fromHex: (h) => h, rememberedInvite: () => 'invite', resumeDeposits: async () => [], tellBorn: async (c, o) => { said.push([c, o.note, o.federation, o.invite, o.tell === tell]); } }, () => ({ getItem: () => null }), () => {}, {});
+    try { window.ARENA_KEEP_WALLET(FED, 'client'); window.ARENA_KEEP_WALLET(FED, 'client'); } finally { globalThis.sessionStorage = was; } return said; };
+  assert.deepEqual(run({ seed: Q }), [['client', { seed: Q }, FED, 'invite', true]]); assert.deepEqual(run({ seed: Q, n: 0 }), []); assert.deepEqual(run({ seed: Q, n: 5 }), []); assert.deepEqual(run(null), []);
+});

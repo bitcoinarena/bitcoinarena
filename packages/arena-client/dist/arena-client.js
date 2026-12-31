@@ -21911,9 +21911,11 @@ function pocketReadState(storage, seed, federationId) {
     const m = seedRecovers(storage, seed) ? pocketMark(storage) : null; return m === null || (ownPhrase && String(ownPhrase()).toLowerCase() !== toHex(seed)) || storage.getItem(healRow('pocketwhole', federationId, walletSecretFor(seed, federationId))) === m ? null : 'read';
   } catch { return null; }
 }
+function readFromPoint(storage, seed, federationId) { const r = readRow(storage.getItem(pointRow('pointread', federationId, walletSecretFor(seed, federationId)))); return r && r.rules ? 'read' : null; }
 async function readWholeWallet(client, { storage, seed, federationId, idle = () => true }) {
   const why = !client || typeof client.recoverAfresh !== 'function' ? 'this browser cannot read it back' : pocketWaits(storage, seed, federationId); if (why) throw notReadNow(why);
   const secret = walletSecretFor(seed, federationId), m = pocketMark(storage); storage.removeItem(healRow('pocketpoint', federationId, secret));
+  if (restoreRelay && !restoreRelay.learnOnly) askFullRead(storage, seed, federationId);   // kanban #8375: else it would start at the point that may be the faulty one
   await client.recoverAfresh({ idle, rounds: false }); try { if (m !== null) storage.setItem(healRow('pocketwhole', federationId, secret), m); } catch { /* offered again */ }
 }
 function readBackOwed(storage, seed) {
@@ -45060,6 +45062,79 @@ function frameDepositOffer(pocket, { onDeposit = () => {}, onClaimed = () => {},
     close: (why) => { closed = true; fail(new Error(why || 'the deposit was closed: nothing was paid')); }, client: null, intoMain: true };
 }
 
+// ---- arena-client/src/wallet-born.js
+
+
+const BORN_MARGIN = 10000;       // items: one slice of a recovery
+const BORN_WAIT_MS = 4000;       // one federation's guardians, together
+const BORN_GRACE_MS = 700;       // once enough of them have answered: what else still counts
+const MODULES = 8, ANSWER_MOST = 100000;
+const isCount = (x) => Number.isSafeInteger(x) && x >= 0;
+
+function askGuardian(url, { WebSocketCtor, waitMs }) {
+  return new Promise((done) => {
+    let ws = null, timer = null, over = false;
+    const got = new Map();
+    const end = () => {
+      if (over) return; over = true; clearTimeout(timer);
+      try { ws.close(); } catch { /* not open */ }
+      const mints = [];
+      for (let i = 0; i < MODULES; i++) if (/^[0-9a-f]{64}$/i.test(String(got.get('h' + i) ?? '')) && isCount(got.get('c' + i))) mints.push({ module: i, count: got.get('c' + i) });
+      done(got.size === 2 * MODULES && mints.length === 1 ? mints[0] : null);
+    };
+    timer = setTimeout(end, waitMs);
+    try { ws = new WebSocketCtor(url); } catch { end(); return; }
+    ws.onerror = end; ws.onclose = end;
+    ws.onopen = () => { try { for (let i = 0; i < MODULES; i++) for (const [k, method, params] of [['h', 'recovery_slice_hash', [0, 0]], ['c', 'recovery_count', null]])
+      ws.send(JSON.stringify({ jsonrpc: '2.0', id: k + i, method: `module_${i}_${method}`, params: [{ auth: null, params }] })); } catch { end(); } };
+    ws.onmessage = (e) => {
+      try {
+        const t = typeof e.data === 'string' ? e.data : new TextDecoder().decode(e.data);
+        if (t.length > ANSWER_MOST) { end(); return; }
+        const m = JSON.parse(t);
+        if (!/^[hc][0-7]$/.test(String(m && m.id)) || got.has(m.id)) return;
+        got.set(m.id, m.result === undefined ? null : m.result);
+        if (got.size === 2 * MODULES) end();
+      } catch { /* not an answer */ }
+    };
+  });
+}
+
+async function readBorn({ invite, nominal, threshold }, { WebSocketCtor, waitMs = BORN_WAIT_MS, graceMs = BORN_GRACE_MS } = {}) {
+  let r; try { r = readInvite(invite); } catch { return null; }
+  if (!r.federationId || typeof WebSocketCtor !== 'function') return null;
+  if (!Number.isInteger(nominal) || !Number.isInteger(threshold) || nominal < 4 || threshold < 1 || threshold > nominal) return null;
+  const need = Math.max(2, nominal - threshold + 1);
+  const urls = [...new Map(r.guardians.map((g) => [g.peer, String(g.url)])).values()].slice(0, nominal);
+  if (urls.length < need) return null;
+  const said = [];
+  await new Promise((done) => {
+    let left = urls.length, grace = null, over = false;
+    for (const u of urls) askGuardian(u, { WebSocketCtor, waitMs }).then((x) => {
+      if (over) return;
+      if (x) said.push(x);
+      if (--left === 0) { over = true; clearTimeout(grace); done(); return; }
+      if (grace === null && said.length >= need) grace = setTimeout(() => { over = true; done(); }, graceMs);
+    });
+  });
+  if (said.length < need || said.some((x) => x.module !== said[0].module)) return null;
+  const n = Math.min(...said.map((x) => x.count)) - BORN_MARGIN;
+  return n > 0 ? n : null;
+}
+
+// ---- arena-client/src/play-point.js
+
+
+function handedPoint(note) {
+  if (!note || !(note.n > 0)) return null;
+  const mine = toHex(walletSecretFor(fromHex(note.seed), fromHex(note.federation)));
+  return { load: async ({ secret }) => ({ heard: true, point: toHex(secret) === mine ? pointOfText(pointText({ n: note.n })) : null }), save: async () => true };
+}
+async function tellBorn(client, { note, federation, invite, tell, born = {} }) {
+  const g = JSON.parse(await client.guardians()), n = await readBorn({ invite, nominal: Number(g.guardians), threshold: Number(g.threshold) }, { WebSocketCtor: globalThis.WebSocket, ...born });
+  if (n > 0) (await tell(note.seed))({ ask: 'born', federation, n });
+}
+
 // ---- arena-client/src/wallet-point.js
 
 
@@ -45532,7 +45607,7 @@ return { Client: Client, markState: markState, catchUpCore: catchUpCore,
          entryUnlocks: entryUnlocks, itemUnlocksOf: itemUnlocksOf,
          entryBreakdown: entryBreakdown, pendingWindowLine: pendingWindowLine, payoutWhenWords: payoutWhenWords, savedLockExpiration: savedLockExpiration,
          localHostName: localHostName, keptNodes: keptNodes, putRoomy: putRoomy,
-         useRestorePoints: useRestorePoints, restorePoints: restorePoints, pocketMode: pocketMode, nameLeftLocks: nameLeftLocks, pocketLobby: pocketLobby, pocketOrderTooHigh: pocketOrderTooHigh, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries,
+         useRestorePoints: useRestorePoints, restorePoints: restorePoints, handedPoint: handedPoint, tellBorn: tellBorn, readFromPoint: readFromPoint, pocketMode: pocketMode, nameLeftLocks: nameLeftLocks, pocketLobby: pocketLobby, pocketOrderTooHigh: pocketOrderTooHigh, keepPocketSeed: keepPocketSeed, mountWalletFrame: mountWalletFrame, startPocketLobby: startPocketLobby, frameDepositOffer: frameDepositOffer, framedPlayer: framedPlayer, pocketEntries: pocketEntries,
          framedRoundOf: framedRoundOf, noteFramedRound: noteFramedRound, framedSawFinal: framedSawFinal, framedRefused: framedRefused, pocketOrder: pocketOrder, pocketPaidBefore: pocketPaidBefore, pocketNext: pocketNext, collectFramedRound: collectFramedRound, framedHold: framedHold, backByItselfLine: backByItselfLine, earlierLine: earlierLine, EARLIER_HELP: EARLIER_HELP,
          locksForRound: locksForRound, oneRoundNeedMsat: oneRoundNeedMsat, inviteFederationId: inviteFederationId,
          toHex: toHex, fromHex: fromHex };

@@ -218,6 +218,8 @@ window.ARENA_LOGOUT_HERE = () => {
               // kept from before (pocketAgain): its store here may be lost, the federation gives the notes back
               if (handover.pocketAgain === true) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
             }
+            // kanban #8375: this seed's first point, or that the login page drew it just now (no pocketAgain); tied to that seed by its first 16 hex, never the seed: a log-out leaves this note
+            sessionStorage.setItem('arena.player.seed.born', JSON.stringify({ of: handover.pocketSeed.slice(0, 16), ...(handover.pocketAgain === true ? { n: 0, ...handover.pocketBorn } : {}) }));
             // WHAT: the listed row of the handed pocket that names nobody or this player is this player's, and a log out's mark goes. WHY: the login page handing it is
             // its owner's coming; unnamed or marked, the lobby took it for another's (kanban #8306)
             if (hex64(handover.pocketPlayer) && String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase() === handover.pocketSeed && sessionStorage.getItem('arena.player.seed.from') === 'pocket') {

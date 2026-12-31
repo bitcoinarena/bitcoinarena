@@ -230,7 +230,7 @@ async function leaves({ tab = null, flag, node, word = 'on', others = {}, made =
     document: { createElement: () => ({ click() { moved.push(this.href); }, remove() {} }), body: { appendChild() {} } }, location: { origin: 'https://arena-verify.github.io', pathname: '/login.html', search: '?net=testnet', assign: (u) => moved.push(u) } });
   // kanban #8110: the staged pocket's seed is made and kept by the real stage-pocket-seed.js, in this run's store, under locks of this page alone
   const heldLocks = new Set(), locks = { request: async (name, o, fn) => { if (o.ifAvailable && heldLocks.has(name)) return fn(null); heldLocks.add(name); return fn({ name }); } };
-  Object.assign(ctx, { stagePocketSeed: (o) => stagePocketSeed({ ...o, heldMore: () => new Promise(() => {}) }), stagePocketPrint, stagePocketHas: SP.stagePocketHas, stagePocketKeep: SP.stagePocketKeep, identitySecretFor, pageCurve, stagedPockets: new Map(), navLocks: () => locks, crypto: globalThis.crypto, sessionStorage: page.win.sessionStorage });
+  Object.assign(ctx, { stagePocketSeed: (o) => stagePocketSeed({ ...o, heldMore: () => new Promise(() => {}) }), stagePocketPrint, stagePocketHas: SP.stagePocketHas, stagePocketKeep: SP.stagePocketKeep, stagePocketBorn: SP.stagePocketBorn, identitySecretFor, pageCurve, stagedPockets: new Map(), navLocks: () => locks, crypto: globalThis.crypto, sessionStorage: page.win.sessionStorage });
   if (tune) tune(ctx);
   await vm.runInContext(`${cut('const madeNow = ', '\n')}\n${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async ({ skipped = false } = {}) => {', '\n  const signed = ')}\n${code}`, ctx);
   if (code !== 'goNodeSite()') for (let i = 0; i < 100 && !moved.length && !bad.length; i++) await new Promise((ok) => setTimeout(ok, 10));   // signed() does not wait for the hand-over
@@ -732,4 +732,16 @@ test('#8110 paused: who has a pocket keeps the frame, a wallet made now takes th
     const r = await leaves({ ...at, ...o }); assert.deepEqual([r.framed, r.handover.pocket, 'seed' in r.handover, secrets(r.url), r.noted], [true, 1, false, [], ['1']], JSON.stringify(o));
   }
   for (const o of [{ made: Date.now() }, { relay: null }]) { const r = await leaves({ ...at, ...o }); assert.deepEqual([r.framed, r.handover.seed, 'search' in r.handover], [false, SEED, false], JSON.stringify(o)); }
+});
+
+test('#8375 the login page really run: the drawn pocket\'s point comes back with it after a quit; one taken back gets none; void at once, also when the read is cut off', async () => {
+  const at = 'https://seat1.example', kept = {}, stage = { flag: true, node: true, way: 'stage', kept }, F = 'fe'.repeat(32), settle = () => new Promise((ok) => setTimeout(ok, 30));
+  const say = async (r, seed, n) => { r.page.say(r.page.frame().contentWindow, at, { t: 'arena-stage/1', ask: 'born', print: await stagePocketPrint(seed), federation: F, n }); await settle(); };
+  const one = await leaves(stage), old = one.handover.pocketSeed; assert.ok(!('pocketAgain' in one.handover));   // its lobby is an old one, or its count came to nothing: it tells none
+  const locks = new Set([`arena.stage.pocket.${await stagePocketPrint(old)}`]), held = { request: async (name, o, fn) => fn(o.ifAvailable && locks.has(name) ? null : { name }) };
+  const two = await leaves({ ...stage, tune: (c) => { c.navLocks = () => held; } }), own = two.handover.pocketSeed; assert.notEqual(own, old);
+  await say(two, old, 5); await say(two, own, 7);   // both entries are seconds old: the older one, taken back in this tab, is refused all the same
+  const tabOn = async (seed) => (await leaves({ ...stage, tab: new Map([['arena.login.stage.pocket.tab', await stagePocketPrint(seed)]]) }));
+  assert.ok(!('pocketBorn' in (await tabOn(old)).handover)); const three = await tabOn(own); assert.deepEqual([three.handover.pocketSeed, three.handover.pocketAgain, three.handover.pocketBorn], [own, true, { federation: F, n: 7 }]);
+  await say(three, own, 0); assert.ok(!('pocketBorn' in (await tabOn(own)).handover));
 });

@@ -59,7 +59,7 @@ test('#8110 two tabs that ask at the same moment: two seeds, both in the list, w
   const [a, c] = await Promise.all([b.tab().take(), b.tab().take()]);
   assert.notEqual(a.seed, c.seed);
   assert.deepEqual([a.again, c.again], [false, false]);
-  assert.deepEqual(listOf(b).map((e) => e.hex), [a.seed, c.seed]);
+  assert.deepEqual(listOf(b).map((e) => e.hex).sort(), [a.seed, c.seed].sort(), 'both, in either order: which tab reaches the lock first is not fixed');
   assert.deepEqual(b.unlocked, []);
 });
 
@@ -298,4 +298,27 @@ test('#8110 the page\'s own print is kept without a second lock', async () => {
   assert.equal(await keep(b, one, await stagePocketPrint(seeds[0])), true);
   const name = await lockName(seeds[0]);
   assert.equal(asked.filter((n) => n === name).length, 1);
+});
+
+// ---- THE FIRST POINT BESIDE THE SEED (kanban #8375) ----
+const FEDERATION = 'fe'.repeat(32), bornOf = async (b, seed, o = {}) => SP.stagePocketBorn({ store: b.store, locks: b.locks, player: PLAYER, origin: NODE, print: await stagePocketPrint(seed), federation: FEDERATION, n: 70_000, drew: true, ...o });
+test('#8375 the point of a seed drawn just now is kept beside it, under the list\'s lock, and handed with it after a quit', async () => {
+  const b = browser(), one = b.tab(), { seed } = await one.take(); assert.equal(await bornOf(b, seed), true); assert.deepEqual(b.unlocked, []);
+  assert.deepEqual(listOf(b).map((e) => [e.hex, e.born]), [[seed, { federation: FEDERATION, n: 70_000 }]]); await one.close();
+  assert.deepEqual(await b.tab().take(), { seed, again: true, born: { federation: FEDERATION, n: 70_000 } });
+});
+test('#8375 no point: a seed this page load did not draw, an entry of ten minutes or of a later clock, a second one, a print not in the list', async () => {
+  const b = browser(), { seed } = await b.tab().take(), at = listOf(b)[0].at, before = b.kept.get([...b.kept.keys()][0]);
+  for (const o of [{ drew: false }, { now: () => at + 600_000 }, { now: () => at - 1 }, { print: '0'.repeat(16) }]) assert.equal(await bornOf(b, seed, o), false);
+  assert.equal([...b.kept.values()][0], before); const two = await Promise.all([bornOf(b, seed), bornOf(b, seed, { n: 90_000 })]); assert.deepEqual(two, [true, false]); assert.equal(listOf(b)[0].born.n, 70_000);
+});
+test('#8375 a full read voids the point for good, whoever drew the seed and however old, also for a second run of this page', async () => {
+  const b = browser(), first = b.tab(), { seed } = await first.take(); await bornOf(b, seed); await first.close();
+  const t = b.tab(), page = t.page; assert.equal((await t.take({ page })).born.n, 70_000); assert.equal(await bornOf(b, seed, { n: 0, drew: false, page, now: () => Date.now() + 9e8 }), true);
+  assert.ok(!('born' in await t.take({ page }))); await t.close(); assert.ok(!('born' in await b.tab().take())); assert.equal(await bornOf(b, seed), false, 'none is taken after it');
+});
+test('#8375 the frame\'s own word: the print of that seed with its point, never the seed; without one the word of a pocket taken back', async () => {
+  const posted = [], page = { postMessage: (m, to) => posted.push([JSON.parse(JSON.stringify(m)), to]) }, m = /window\.ARENA_STAGE_POCKET = (function \(hex\) \{.*\});\n/.exec(HTML), word = new Function('page', 'from', `return ${m[1]}`)(page, 'login'), print = await stagePocketPrint(X);
+  (await word(X))({ ask: 'born', federation: FEDERATION, n: 0 }); (await word(X))();
+  assert.deepEqual(posted, [[{ t: 'arena-stage/1', ask: 'born', print, federation: FEDERATION, n: 0 }, 'login'], [{ t: 'arena-stage/1', ask: 'pocket', print }, 'login']]);
 });

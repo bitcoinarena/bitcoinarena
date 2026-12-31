@@ -15,8 +15,9 @@
 //   { t: 'arena-stage/1', ask: 'play', on, framed }   a game runs (`on` true) or not (false); `framed` true: it is framed in the lobby, else its own page takes this frame. While on, and after a game
 //        that took this frame until the stage closes, the back key moves the login page only (kanban #8110, stage-back.js)
 //   { t: 'arena-stage/1', ask: 'pocket', print }   the lobby's tab took a pocket back (kanban #8110): `print` its stagePocketPrint, 16 hex, never the seed. `ok` says the form is right, not that it is kept
+//   { t: 'arena-stage/1', ask: 'born', print, federation, n }   the first point of that pocket (kanban #8375): `n` items of that federation's history; 0: void, the player reads everything again
 // THE ANSWER, to that frame at the node's origin only:
-//   { t: 'arena-stage-answer/1', ask, ok: true }   or   { t: 'arena-stage-answer/1', ask, ok: false, why }   why: 'reason' | 'search' | 'play' | 'pocket' | 'ask'
+//   { t: 'arena-stage-answer/1', ask, ok: true }   or   { t: 'arena-stage-answer/1', ask, ok: false, why }   why: 'reason' | 'search' | 'play' | 'pocket' | 'born' | 'ask'
 //   After an answered 'login' the frame is taken away: the lobby does nothing more. Messages of any other window or origin are neither acted on nor answered.
 
 import { stageBack } from './stage-back.js';   // kanban #8110
@@ -48,15 +49,15 @@ export function stageLoginAddress(loc, why) {
 /**
  * The stage of one login page. `win` its window.
  *   placeAt(base)            the search part kept for this node, or ''
- *   show({ url, handover, node, pocketTaken })  the frame in place of the page. false, and nothing is shown, when the hand-over is not a pocket's or holds a secret. A shown node is kept for this tab:
+ *   show({ url, handover, node, pocketTaken, pocketBorn })  the frame in place of the page. false, and nothing is shown, when the hand-over is not a pocket's or holds a secret. A shown node is kept for this tab:
  *                            everything its round keeps in this browser lies at that node's origin, so a reload has to open the same node
- *                            pocketTaken(print): called when the lobby says its tab took that pocket back
+ *                            pocketTaken(print): called when the lobby says its tab took that pocket back; pocketBorn({ print, federation, n }): its first point
  *   nodeKept()               that node ({ node, endpoint }), or null. A log-out takes it away
  *   close()                  takes the frame away; nothing it says counts any more
  */
 export function createStage({ win }) {
   const doc = win.document, back = stageBack({ win });
-  let box = null, frame = null, origin = null, taken = null;
+  let box = null, frame = null, origin = null, taken = null, born = null;
   const kept = () => { try { const k = JSON.parse(win.sessionStorage.getItem(STAGE_PLACE_KEY) || 'null'); return k && placeOk(k.search) ? k : null; } catch { return null; } };
   const keep = (search) => { try { if (search) win.sessionStorage.setItem(STAGE_PLACE_KEY, JSON.stringify({ origin, search })); else win.sessionStorage.removeItem(STAGE_PLACE_KEY); } catch { /* storage blocked: the lobby opens at its start */ } };
   const keepNode = (n) => { try { const k = nodeOf(n); if (k) win.sessionStorage.setItem(STAGE_NODE_KEY, JSON.stringify(k)); else win.sessionStorage.removeItem(STAGE_NODE_KEY); } catch { /* storage blocked: a reload picks as before */ } };
@@ -66,7 +67,7 @@ export function createStage({ win }) {
     win.removeEventListener('message', heard);
     back.off();
     if (box) box.remove();
-    box = null; frame = null; origin = null; taken = null;
+    box = null; frame = null; origin = null; taken = null; born = null;
     doc.body.classList.remove('staged');
   };
   // ONLY THIS FRAME'S WINDOW, AT THE NODE'S ORIGIN: a frame that went on to another site keeps its window, and a frame inside the lobby may have the node's origin
@@ -74,18 +75,20 @@ export function createStage({ win }) {
     if (!frame || ev.source !== frame.contentWindow || ev.origin !== origin) return;
     const m = ev.data;
     if (!m || typeof m !== 'object' || m.t !== STAGE_ASK) return;
-    const ask = m.ask === 'login' || m.ask === 'place' || m.ask === 'play' || m.ask === 'pocket' ? m.ask : null;
-    const no = ask === null ? 'ask' : ask === 'login' && !STAGE_WHY.includes(m.why) ? 'reason' : ask === 'place' && !placeOk(m.search) ? 'search' : ask === 'play' && typeof m.on !== 'boolean' ? 'play' : ask === 'pocket' && !(typeof m.print === 'string' && /^[0-9a-f]{16}$/.test(m.print)) ? 'pocket' : null;
+    const ask = m.ask === 'login' || m.ask === 'place' || m.ask === 'play' || m.ask === 'pocket' || m.ask === 'born' ? m.ask : null;
+    const no = ask === null ? 'ask' : ask === 'login' && !STAGE_WHY.includes(m.why) ? 'reason' : ask === 'place' && !placeOk(m.search) ? 'search' : ask === 'play' && typeof m.on !== 'boolean' ? 'play' : (ask === 'pocket' || ask === 'born') && !(typeof m.print === 'string' && /^[0-9a-f]{16}$/.test(m.print)) ? ask
+      : ask === 'born' && !(typeof m.federation === 'string' && /^[0-9a-f]{64}$/.test(m.federation) && Number.isSafeInteger(m.n) && m.n >= 0) ? 'born' : null;
     try { ev.source.postMessage({ t: STAGE_ANSWER, ask, ok: !no, ...(no ? { why: no } : {}) }, origin); } catch { /* that page is gone */ }
     if (no) return;
     if (ask === 'place') { keep(m.search); return; }
     if (ask === 'play') { back.say(m.on, m.framed === true); return; }
     if (ask === 'pocket') { if (taken) Promise.resolve(taken(m.print)).catch(() => {}); return; }
+    if (ask === 'born') { if (born) Promise.resolve(born({ print: m.print, federation: m.federation, n: m.n })).catch(() => {}); return; }
     if (m.why === 'logout') { keep(''); keepNode(null); }
     close();
     win.location.replace(stageLoginAddress(win.location, m.why));
   }
-  const show = ({ url, handover, node, pocketTaken = null }) => {
+  const show = ({ url, handover, node, pocketTaken = null, pocketBorn = null }) => {
     if (!handover || handover.pocket !== 1 || 'seed' in handover || 'nwc' in handover) return false;
     // kanban #8110: the pocket's own seed, kept by the login page for the frame - 64 hex or nothing is shown
     if ('pocketSeed' in handover && !(typeof handover.pocketSeed === 'string' && /^[0-9a-f]{64}$/.test(handover.pocketSeed))) return false;
@@ -95,7 +98,7 @@ export function createStage({ win }) {
     if ('pocketMore' in handover && !('pocketPlayer' in handover && Array.isArray(handover.pocketMore) && handover.pocketMore.length >= 1 && handover.pocketMore.length <= 8 && handover.pocketMore.every(h64))) return false;
     close();
     const u = new URL(url), el = (tag, id, text) => { const e = doc.createElement(tag); if (id) e.id = id; if (text) e.textContent = text; return e; };
-    origin = u.origin; taken = pocketTaken;
+    origin = u.origin; taken = pocketTaken; born = pocketBorn;
     // the strip and the frame stand one under the other, never over one another: whatever the node draws ends below the strip
     box = el('div', 'stage');
     const strip = el('div', 'stage-strip');

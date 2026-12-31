@@ -231,3 +231,12 @@ for (const [order, ended] of [
     assert.equal(s.w.win.location.href, HREF); assert.deepEqual(s.w.went, []);
   });
 }
+
+test('#8375 the first point of a pocket: only whole, only from the frame, and to the one who asked for it', async () => {
+  const w = stageWindow(HREF), stage = createStage({ win: w.win }), got = [], FED = 'fe'.repeat(32), good = { ask: 'born', print: 'ab'.repeat(8), federation: FED, n: 7 }; stage.show({ url: URL_, handover: { pocket: 1 }, pocketBorn: (b) => { got.push(b); } });
+  const lobby = w.frame().contentWindow, said = (o) => { w.say(lobby, NODE, ask({ ...good, ...o })); return lobby.told.at(-1)[0]; };
+  assert.deepEqual(said({ hex: 'x' }), { t: 'arena-stage-answer/1', ask: 'born', ok: true }); assert.equal(said({ n: 0 }).ok, true);
+  for (const bad of [{ print: 'x' }, { federation: 'fe' }, { federation: 5 }, { n: -1 }, { n: 1.5 }, { n: '7' }, { n: undefined }]) assert.deepEqual(said(bad), { t: 'arena-stage-answer/1', ask: 'born', ok: false, why: 'born' });
+  w.say(lobby, 'https://other.example', ask(good)); assert.deepEqual(got, [7, 0].map((n) => ({ print: 'ab'.repeat(8), federation: FED, n })));
+  const old = shown(); old.w.say(old.lobby, NODE, ask(good)); assert.equal(old.w.went.length, 0, 'nobody asked for it: nothing happens');
+});

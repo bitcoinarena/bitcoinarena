@@ -1058,10 +1058,13 @@ export function pocketReadState(storage, seed, federationId) {
     const m = seedRecovers(storage, seed) ? pocketMark(storage) : null; return m === null || (ownPhrase && String(ownPhrase()).toLowerCase() !== toHex(seed)) || storage.getItem(healRow('pocketwhole', federationId, walletSecretFor(seed, federationId))) === m ? null : 'read';
   } catch { return null; }
 }
+/** 'read' where this copy of the wallet was read from a kept point (kanban #8375), else null: what the page offers for a play wallet, as pocketReadState for the main one. */
+export function readFromPoint(storage, seed, federationId) { const r = readRow(storage.getItem(pointRow('pointread', federationId, walletSecretFor(seed, federationId)))); return r && r.rules ? 'read' : null; }
 /** THE WHOLE READ, ASKED FOR BY THE PLAYER: throws with the reason (`waits`) when it may not begin now; nothing is emptied then. */
 export async function readWholeWallet(client, { storage, seed, federationId, idle = () => true }) {
   const why = !client || typeof client.recoverAfresh !== 'function' ? 'this browser cannot read it back' : pocketWaits(storage, seed, federationId); if (why) throw notReadNow(why);
   const secret = walletSecretFor(seed, federationId), m = pocketMark(storage); storage.removeItem(healRow('pocketpoint', federationId, secret));
+  if (restoreRelay && !restoreRelay.learnOnly) askFullRead(storage, seed, federationId);   // kanban #8375: else it would start at the point that may be the faulty one
   await client.recoverAfresh({ idle, rounds: false }); try { if (m !== null) storage.setItem(healRow('pocketwhole', federationId, secret), m); } catch { /* offered again */ }
 }
 /** Is a wallet of this phrase to be read back here before its sats are known? The number kept from the last visit is then not said (index.html). */
