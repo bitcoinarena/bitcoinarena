@@ -1558,6 +1558,7 @@ function startLogin() {
       if (seed !== who) return;
       stopped = true; progress(null); stateBad(`${nodeName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
     }
+    unsafe.delete(n.endpoint);   // kanban #8415: a check that failed on one read and passes now: the node goes to the wallet again
     if (seed !== who) return;
     const [alt, federation] = await Promise.all([altP, fedP]);
     if (seed !== who) return;
