@@ -21,9 +21,14 @@ test('#2847: a relay that asks "pow: difficulty N required" gets the profile min
       const m = minePow({ kind: 0, created_at: Math.floor(Date.now() / 1000) - 100 + i, tags: [], content: '{}', pubkey: getPublicKey(sk) }, 10);
       await Promise.allSettled(pool.publish([url], finalizeEvent({ kind: m.kind, created_at: m.created_at, tags: m.tags, content: m.content }, sk)));
     }
-    const signer = localSigner(generateSecretKey());
+    // a random id has the 10 bits by itself once in 1,024 times, and the relay asks for nothing: another key then (kanban #8401)
+    let signer, bare;
+    do {
+      signer = localSigner(generateSecretKey());
+      bare = await signer.signEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000), tags: [], content: '{"name":"new"}' });
+    } while (getPow(bare.id) >= 10);
     const said = [];
-    const took = await publishWithPow(pool, [url], await signer.signEvent({ kind: 0, created_at: Math.floor(Date.now() / 1000), tags: [], content: '{"name":"new"}' }), signer,
+    const took = await publishWithPow(pool, [url], bare, signer,
       { onMining: (n) => said.push(n) });
     assert.deepEqual(took, [url]);
     assert.deepEqual(said, [10], 'the relay asked for 10 and the page mined it');
