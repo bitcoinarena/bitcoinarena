@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5414 F2: the old store at this node finishes its payment out in the background, its old notes aside (old-store-finish.js).
 import test from 'node:test';
 import assert from 'node:assert/strict';

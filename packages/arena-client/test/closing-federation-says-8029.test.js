@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // A PLAYER IS TOLD TO MOVE SATS OUT OF A CLOSING FEDERATION THE PAGE DOES NOT EMPTY BY ITSELF (kanban #8029): one line in the wallet with a
 // button that opens the move by hand, or the withdraw where no other federation takes the money.
 import { test } from 'node:test';

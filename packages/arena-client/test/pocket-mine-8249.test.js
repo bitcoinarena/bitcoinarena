@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #8249: the page's question before a paid press - may a stake be paid out of this tab's pocket?
 import { test } from 'node:test';
 import assert from 'node:assert/strict';

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #5414 F2: in pocket mode nothing opens the old store at this node's page, and the key that brings a failed withdrawal back lies only there.
 // It is opened by itself until that payment has ended. Its old notes are aside meanwhile (arena.walletnotes.<name>): the frame may have spent them, and
 // the mint puts old notes of a store into the refund transaction, which would then be refused for good. They go back at a later page start.

@@ -1,3 +1,5 @@
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #7924: a wallet the look gave up. Real nameLeftLocks, nameByWallet and freshWallet; the page's own `open` and withRecordPhrase read out of index.html. Stub lock client.
 import test from 'node:test'; import assert from 'node:assert/strict'; import { readFileSync } from 'node:fs';
 import { nameLeftLocks } from '../src/left-locks.js';
