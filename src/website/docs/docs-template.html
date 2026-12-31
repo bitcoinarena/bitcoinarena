@@ -383,18 +383,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p>Four games run on testnet4.</p>
 
   <h3 id="nextblock">Tick Tock, Next Block</h3>
-  <p>Drive a truck through the next Bitcoin block. Load transactions, drive close to the price war front for points, and deliver before time runs out. Everyone in a round gets the same block. The best run wins.</p>
+  <p>Drive a truck through the next Bitcoin block. Load transactions, drive close to the price war front for points, and deliver before time runs out. Everyone in a round gets the same block, and the runs are ranked by score.</p>
   <ul>
     <li>The BTC price comes from a sample the committee signs every 5 seconds, so no single node picks it. From protocol 42 the committee certifies one sample per tick, built from all its members' readings, and every seat plays the run against that one.</li>
     <li>Every node replays your inputs and signs the score, so nobody can fake one.</li>
-    <li>The top quarter share the losers' stakes. Other qualified players get their stake back.</li>
+    <li>The top quarter of the qualified players share the losers' stakes; with four or fewer, the best run takes them all. Other qualified players get their stake back, less the fees.</li>
     <li>A round starts every 90 seconds and its run lasts 82 seconds. You can join late while at least 45 seconds of the run are left (until 37 seconds after the start); the run still ends with the round.</li>
   </ul>
 
   <h3 id="rps">Rock Paper Scissors</h3>
   <p>Both players pick a hidden move, then reveal. The winner takes both stakes less 10 % fees, and a draw gives each player 90 % of their stake back.</p>
   <ul>
-    <li>Rounds run every 8 seconds, back to back. A third player gets a second table.</li>
+    <li>A new table starts every minute for each stake (free or 100 sat). A third player gets a second table.</li>
     <li>If no table is open, the page asks the nodes for one. That takes a while on testnet.</li>
     <li>If you do not reveal, you lose. If nobody joins your table, you get your stake back.</li>
   </ul>
