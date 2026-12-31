@@ -31,3 +31,27 @@ test('#5828: a POST after the loop was held 7 s still reaches a test server; a s
   const out = execFileSync(process.execPath, [WRAPPER, '-e', RUN], { env, encoding: 'utf8', timeout: 60_000 });
   assert.deepEqual(JSON.parse(out), { afterStall: ['answered', 'answered', 'answered'], own: 1000 });
 });
+
+// A connection that stood idle for almost as long as the server keeps it, a request written to it, and the server held for 2 s before it reads that
+// request. The hold sits in a socket callback, as a seat's own work does: the idle time is judged after it, before the request is read.
+const HELD = `
+import { createServer } from 'node:http';
+import { connect } from 'node:net';
+const server = createServer((req, res) => res.end('answered'));
+await new Promise((r) => server.listen(0, '127.0.0.1', r));
+const { port } = server.address(), kept = connect(port, '127.0.0.1');
+let say;
+kept.on('data', () => say('answered')).on('error', (e) => say(e.code)).on('close', () => say('closed'));
+const ask = () => new Promise((r) => { say = r; kept.write('GET / HTTP/1.1\\r\\nHost: x\\r\\n\\r\\n'); });
+const first = await ask();
+await new Promise((r) => setTimeout(r, 30_000));
+const second = await new Promise((done) => connect(port, '127.0.0.1').on('connect', () => { done(ask()); const end = Date.now() + 2000; while (Date.now() < end); }));
+console.log(JSON.stringify([first, second]));
+process.exit(0);
+`;
+test('#7793: a request that waits at a held test server is read, not cut off by the end of the idle time', () => {
+  const env = { ...process.env, ARENA_TEST_APPS: '0' };
+  delete env.NODE_OPTIONS;
+  const run = `require('node:child_process').execFileSync(process.execPath, ['--input-type=module', '-e', ${JSON.stringify(HELD)}], { stdio: 'inherit' })`;
+  assert.deepEqual(JSON.parse(execFileSync(process.execPath, [WRAPPER, '-e', run], { env, encoding: 'utf8', timeout: 90_000 })), ['answered', 'answered']);
+});
