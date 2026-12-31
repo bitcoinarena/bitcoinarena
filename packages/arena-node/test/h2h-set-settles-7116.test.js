@@ -64,7 +64,7 @@ async function story(handedTo, { firstTo = null, late = false, naming = [], noFe
       for (const d of w.nodes) { const r = await fetch(url(d, `/reveal?entry=${toHex(winner.eid)}`), { method: 'POST', body: JSON.stringify(winner.body) }); await r.text();
         const shown = await (await fetch(url(d, `/reveals?round=${rid}`))).json(); said.push([r.status, shown.reveals.length]); }
       return said; };
-    holdClock();                                                   // however slow the machine: the locks are handed in on their side of the close, and the moves asked before the set can be certified (kanban #7793)
+    holdClock();                                                   // however slow the machine: the locks are handed in on their side of the close, and the moves asked before the set can be final (kanban #7793)
     skipTo(late ? closeMs + 5 : closeMs - 2000);
     const handed = (await Promise.all([hand(loser, handedTo), hand(winner, firstTo || [])])).flat();
     const beforeClose = testNow() < closeMs;
