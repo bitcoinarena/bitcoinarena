@@ -29,7 +29,10 @@ test('price_ends sweep drops the ends of a pruned round even with 4096 held roun
   // ten rounds transcript-prune dropped since (the store answers nothing for them), ids sorting after the held ones
   const gone = Array.from({ length: 10 }, (_, i) => 'f' + i.toString(16).padStart(6, '0') + 'b'.repeat(57));
   for (const rh of gone) { put.run(rh, 0, '[]'); put.run(rh, 40, '[]'); }
-  feed.tidy();   // the first tidy runs the hourly sweep
+  // a pass of the hourly sweep goes through the table in pieces, one a tidy (kanban #8378)
+  let calls = 0;
+  do { feed.tidy(); calls++; } while (feed.endsSweeping && calls < 10);
+  assert.equal(feed.endsSweeping, false, `the pass is not over after ${calls} tidies`);
   const left = Number(db.prepare("SELECT COUNT(*) AS n FROM price_ends WHERE round LIKE 'f%'").get().n);
   assert.equal(left, 0, `${left} price_ends rows of ${gone.length} rounds the seat no longer holds are kept: the sweep only ever reads the first 4096 rounds`);
 });
