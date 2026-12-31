@@ -104,7 +104,7 @@ import { askerOrder, eligibleAsker } from './payout.js';
 import { REFUSAL } from './settle-backoff.js';
 import { RETRY, retryStep, retryBlocks, locksExpired, isFinalRetry } from './settle-retry.js';
 import { planTakenId, signPlanTaken, countPlanTaken, joinCertificate, splitCertificate, splitPlanTaken, PLAN_TAKEN_BYTES } from './plan-taken.js';
-import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk } from './send-plan-ask.js';
+import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk, settleAckAskBody } from './send-plan-ask.js';
 import { askPeers, PEER_ASK_MS, PEER_READ_MS, PEER_GRACE_MS } from './peer-ask.js';
 import { runsCancelReady, decideCancels, goodListedCancels } from './cancel-ready.js';   // kanban #4181, rulings #4422/#4425
 import { NoncePool, SignerLists, boundElsewhere, BOUND_ELSEWHERE, PAIRS_PER_KEY } from './nonce-pool.js';
@@ -2478,7 +2478,11 @@ export class LockSettlement {
     const held = await this.#gatherAcks(roundIdBytes, m, q, scope);
     if (!held.ok) return held;
     const { seatKeys, threshold } = batchKeys(m);
-    const dropped = [];
+    // WHAT A FAILED SESSION LEAVES OUT IS THE DOOR, NOT THE SEAT (kanban #6296; the named send's #4583): a commit says whose it is and not which ask it
+    // was drawn for, so a seat's word may stand at a door that cannot give the partials for it. `withheld`: the doors whose listed commit got no standing
+    // partials - still asked, so the stall note reads who answered, but neither counted nor listed; the seat's own door is listed in the next session.
+    // `dropped`: this seat itself, which has no door. Each failed session leaves out at least one more, so it ends.
+    const dropped = [], withheld = new Set(), failedSeats = new Set();
     for (;;) {
       const own = await this.commit(roundIdBytes, { ...opts, acks: held.acks, own: true });
       if (!own.ok) return own;
@@ -2492,25 +2496,28 @@ export class LockSettlement {
         const word = h ? fromHex(h) : null;
         const pubnonces = decodeNamedCommitment(new Uint8Array(await r.arrayBuffer()), own.pubnonces.length);
         const seat = word ? this.#namedWord(roundIdBytes, m, word, pubnonces) : null;
-        return seat === null ? { why: 'its commit carries no signed word over this body and these nonces', byName: true } : { seat, word, pubnonces };
-      }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: threshold - 1, counts: (x) => !!(x && x.word && !seen.has(x.seat) && seen.add(x.seat)) });
+        return seat === null ? { why: 'its commit carries no signed word over this body and these nonces', byName: true } : { seat, word, pubnonces, leftOut: withheld.has(base) };
+      }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: threshold - 1, counts: (x) => !!(x && x.word && !x.leftOut && !seen.has(x.seat) && seen.add(x.seat)) });
       // A SEAT'S COMMIT IS ITS SIGNED WORD, NOT THE BASE THAT HANDED IT OVER (kanban #4553): a seat can relay the ask to another seat and answer
       // with that seat's word as its own. Every base that answered a signed word of that seat over the same nonces is kept (a word's Schnorr signature differs per signing), so the seat's partials are asked
       // at each of them and a relaying base that then answers nothing cannot get the honest seat dropped.
       const members = [{ seat: own.seat, word: own.word, pubnonces: own.pubnonces, base: null, bases: [] }];
-      const refused = [], refusedBy = [];
+      const refused = [], refusedBy = [], spoke = new Set();   // spoke: every seat whose signed word came, from a door left out too
       const same = (a, b) => a.length === b.length && a.every((p, k) => toHex(p) === toHex(b[k]));
       for (const { peer: base, value, error } of asked) {
+        if (value && value.word && value.seat !== own.seat) spoke.add(value.seat);
+        if (value && value.leftOut) { refused.push(`${base}: left out, its commit got no standing partials`); continue; }
         const had = value && value.word ? members.find((x) => x.seat === value.seat) : null;
         if (had && had.base !== null && same(had.pubnonces, value.pubnonces)) { had.bases.push(base); continue; }
         if (value && value.word && value.pubnonces.length === own.pubnonces.length && !had) { members.push({ ...value, base, bases: [base] }); continue; }
-        refused.push(`${base}: ${value ? value.why || 'another number of nonces' : error.message}`);
+        refused.push(`${base}: ${value ? value.why || (had ? 'another commit of a seat already listed' : 'another number of nonces') : error.message}`);
         if (value && value.byName) refusedBy.push(base);
       }
       const signers = namedSignerSet({ committed: members.map((x) => x.seat), threshold, dropped });
       if (!signers) {
-        if (scope !== null) this.#stoppedAt(roundIdBytes, m.contract, scope, 'commit', members.filter((x) => x.base !== null).map((x) => toHex(seatKeys[x.seat])), refusedBy);
-        return refuse(`${members.filter((x) => !dropped.includes(x.seat)).length} of the ${threshold} signer nodes the settlement needs committed to it${dropped.length ? ` (seat(s) ${dropped.join(', ')} left out)` : ''}: ${refused.join('; ')}`);
+        if (scope !== null) this.#stoppedAt(roundIdBytes, m.contract, scope, 'commit', [...spoke].map((i) => toHex(seatKeys[i])), refusedBy);
+        const out = [...failedSeats].filter((i) => dropped.includes(i) || !members.some((x) => x.seat === i)).sort((a, b) => a - b);
+        return refuse(`${members.filter((x) => !dropped.includes(x.seat)).length} of the ${threshold} signer nodes the settlement needs committed to it${out.length ? ` (seat(s) ${out.join(', ')} left out)` : ''}: ${refused.join('; ')}`);
       }
       const list = signers.map((i) => members.find((x) => x.seat === i));
       const built = await this.#namedMessages(roundIdBytes, m, signers, opts);
@@ -2547,9 +2554,14 @@ export class LockSettlement {
         for (const i of next) partialsBy.set(i, candidates.get(i).shift());
       }
       if (agg.ok) return { ok: true, signers, signatures: agg.signatures, built };
-      dropped.push(...agg.bad.filter((i) => !dropped.includes(i)));
+      const before = withheld.size + dropped.length;
+      for (const x of list) {
+        if (!agg.bad.includes(x.seat)) continue;
+        failedSeats.add(x.seat);
+        if (x.base === null) dropped.push(x.seat); else for (const base of x.bases) withheld.add(base);
+      }
       console.log(`[settle] ${toHex(roundIdBytes).slice(0, 16)} named signing left out seat(s) ${agg.bad.join(', ')}: ${agg.why}`);
-      if (seatKeys.length - dropped.length < threshold) return refuse(`no signer set is left: ${agg.why}`);
+      if (withheld.size + dropped.length === before || seatKeys.length - dropped.length - withheld.size < threshold) return refuse(`no signer set is left: ${agg.why}`);
     }
   }
 
@@ -2748,8 +2760,12 @@ export class LockSettlement {
     // FROM G THE ASK CARRIES THE LOSERS' P (kanban #4323, ruling #4408 3): a seat that gathered too few shares checks each P*G itself
     const carry = m.fallback ? null : this.carryFor(roundIdBytes, m);
     const carried = carry ? { body: Buffer.from(JSON.stringify(carry)) } : {};
+    // Signed by this seat's node key (kanban #7903).
+    const of = new URLSearchParams(query), late = of.get('entry');
+    const headers = sendPlanAskHeaders(this.round, { kind: PLAN_ASK.SETTLE_ACK, roundId: roundIdBytes, lateEntryId: late ? fromHex(late) : null,
+      body: settleAckAskBody({ txid: m.txid, federation: of.get('federation'), fallback: of.get('fallback') === '1' }) });
     const asked = await askPeers(this.peersFor(roundIdBytes), async (base, signal) => {
-      const r = await this.fetcher(`${base}/settle-ack?${query}&txid=${m.txid}`, { method: 'POST', signal, ...carried });
+      const r = await this.fetcher(`${base}/settle-ack?${query}&txid=${m.txid}`, { method: 'POST', headers, signal, ...carried });
       if (!r.ok) return { why: (await r.text()).trim(), byName: refusedByName(r) };
       return { ack: new Uint8Array(await r.arrayBuffer()) };
     }, { boundMs: this.peerAskMs, graceMs: this.peerGraceMs, enough: (m.fallback ? m.needed : receiptsNeeded(m.contract.settlementSlots)) - 1, counts: (x) => !!x.ack });

@@ -9,7 +9,8 @@ import { openStore } from '../src/store.js';
 import { CensusKeyStore } from '../src/census-key-store.js';
 import { createCensusKeyScan, censusKeyAnchorsInBlock } from '../src/census-key-chain.js';
 import { censusKeyFailing, censusKeyFailingWarning } from '../../arena-protocol/src/census-key.js';
-import { createCensusKeyRun, censusKeyPostOrder, censusKeySigners, CENSUS_KEY_POST_STEP, RESHARE_POST_STEP } from '../src/census-key-run.js';
+import { createCensusKeyRun, censusKeyPostOrder, censusKeySigners, CENSUS_KEY_POST_STEP, RESHARE_POST_STEP, reshareSignedElsewhere, signedOfRow } from '../src/census-key-run.js';
+import { censusKeyRunOf, CENSUS_SIGN_FROM } from '../src/census-key-run-proven.js';
 import { censusKeyWork } from '../src/census-key-work.js';
 import { createCensusSigner, gatherCensusSignature } from '../src/census-sign.js';
 import { censusKeyCarrier, censusKeyAnchorSpend } from '../src/census-key-anchor.js';
@@ -75,7 +76,7 @@ function network(bonds, { c = chain(), down = [], canPay = () => true, entries =
     if (!n || down.includes(n.index)) throw new Error('down');
     const say = (ok, body) => ({ ok, status: ok ? 200 : 409, json: async () => body, arrayBuffer: async () => body, text: async () => String(body) });
     if (opts.method === 'POST') {
-      if (u.pathname === '/census-dkg/deal') { const t = await n.run.takeDeal(new Uint8Array(opts.body)); return say(t.ok, t.why); }
+      if (u.pathname === '/census-dkg/deal') { const t = await n.run.takeDeal(new Uint8Array(opts.body), (opts.headers || {})['x-arena-deal-proof'] || null); return say(t.ok, t.why); }
       if (u.pathname === '/census-dkg/complaint') { const t = await n.run.takeComplaint(new Uint8Array(opts.body)); return say(t.ok, t.why); }
       if (u.pathname === '/census-dkg/statement') { const t = n.run.takeStatement(JSON.parse(opts.body)); return say(t.ok, t.why); }
       if (u.pathname === '/census-dkg/ready') { const t = n.run.takeReady(JSON.parse(opts.body)); return say(t.ok, t.why); }
@@ -94,7 +95,7 @@ function network(bonds, { c = chain(), down = [], canPay = () => true, entries =
     n.build = (extra = {}) => {
       n.scan = createCensusKeyScan({ store: n.store, network: NETWORK, networkId: NET, firstHeight: FIRST, foundingWindow: WINDOW, censusConfirmations: CONF, censusKey0, tipHeight: () => c.tip, blockHashAt: c.hashAt,
         blockAt: c.blockAt, censusEntriesAt: read, censusNamedAt: readNamed, verify });
-      n.run = createCensusKeyRun({ store: n.store, network: NETWORK, networkId: NET, key: n.key, secret: n.secret, firstHeight: FIRST, foundingWindow: WINDOW, censusConfirmations: CONF,
+      n.run = censusKeyRunOf({ db: n.db, network: NETWORK, networkId: NET, key: n.key, secret: n.secret, firstHeight: FIRST, foundingWindow: WINDOW, censusConfirmations: CONF,
         tipHeight: () => c.tip, blockHashAt: c.hashAt, censusEntriesAt: read, standing: n.scan.standing, scannedTo: n.scan.scannedTo, plan: n.scan.planAt, reshareList: n.scan.reshareList,
         generationOf: n.scan.generationOf, fetchFn, work: censusKeyWork,
         post: async ({ body, output }) => {
@@ -491,9 +492,9 @@ function fourThenMoved(options = {}) {
   return w;
 }
 const jump = async (w, height) => { w.c.tip = height - 1; w.c.mine(); await w.pass(4); };
-async function firstKey(w) {
+async function firstKey(w, signFrom = 1) {
   await w.pass(2);
-  await w.to(midpoint + 1);
+  await w.to(midpoint + signFrom);
   await w.pass(2);
   w.c.mine(); await w.pass(2);
   const key = w.live()[0].scan.standing()[0].publicKey;
@@ -953,3 +954,272 @@ test('#6971 a job that works again ends its rest, and it is said once', async ()
   assert.deepEqual(f.rests(), ['deal tried again in 20 s at the earliest', 'deal tried again in 40 s at the earliest', 'deal works again']);
   assert.equal(f.n.store.dealers(fromHex(f.n.run.status().run.runId)).length, 1);
 });
+
+
+// ---- kanban #7963: a holder signs in one reshare run per key and epoch
+// two lists of one epoch make two runs (the block with the first list is replaced, then back), with a restart of the holders between
+import { createCensusSigner as mkSigner, gatherCensusSignature as gatherSig } from '../src/census-sign.js';
+import { decodeCensusKeyRecord as decRec, censusKeyRecordId as recId } from '../../arena-protocol/src/census-key.js';
+import { decodeCensusKeyBody as decBody } from '../../arena-protocol/src/census-key.js';
+// `second`: every holder runs a second process on its store, which read the run before the first one signed and passes after
+async function twoRuns(proofOn, { restart = true, onlyLast = false, older = false, stopped = false, second = false } = {}) {
+  let pays = true;
+  const w = fourThenMoved({ canPay: () => pays }), T = proofOn ? CENSUS_SIGN_FROM : 1;
+  let skew = 0;
+  const extra = proofOn ? { requireProof: true, clock: () => (w.c.tip + skew) * 600000 } : {};
+  if (proofOn) for (const n of w.nodes) {
+    n.build(extra);
+  }
+  const key = await firstKey(w, T), K = toHex(key);
+  pays = false;                                             // the two lists are mined by hand below
+  await jump(w, resharedStart); await w.pass(2);
+  const F = rw.ready + 1;
+  await w.to(F - 1);
+  const listTx = (who) => {
+    const id = reshareReadyId({ networkId: NET, key, run: EPOCH + 1 });
+    const signatures = who.map((i) => ({ key: w.nodes[i].key, signature: schnorr.sign(id, w.nodes[i].secret) })).sort((a, b) => (toHex(a.key) < toHex(b.key) ? -1 : 1));
+    const body = encodeReshareList({ networkId: NET, key, run: EPOCH + 1, signatures }), secret = new Uint8Array(32).fill(200);
+    return censusKeyAnchorSpend({ carrier: censusKeyCarrier(secret, body), secret, funding: { txid: '11'.repeat(32), vout: 0, value: 10000n }, output: reshareAnchor(body) });
+  };
+  const c = w.c, build = () => { if (restart) for (const n of w.nodes) n.build(extra); };
+  c.tip = F - 1; c.forkAt = F;
+  c.branch = 'b'; c.mempool = [listTx([1, 2, 3])]; c.mine(); await w.pass(3);              // list Y
+  const runY = w.nodes[0].run.status().reshare.runId;
+  c.tip = F - 1; c.branch = 'a'; c.mempool = [listTx([0, 2, 3])]; c.mine(); build(); await w.pass(3);   // list X, one block replaced
+  const runX = w.nodes[0].run.status().reshare.runId;
+  if (second) {
+    await w.to(rw.midpoint + T - 1);
+    const others = [0, 1, 3, 4].map((i) => { const n = w.nodes[i], { run, scan } = n; n.build(extra); const b = { n, run: n.run, scan: n.scan }; Object.assign(n, { run, scan }); return b; });
+    const twice = async () => { for (const b of others) { await b.scan.pass(); await b.run.pass(); } };
+    await twice();                                       // the second process has read the run, unsigned
+    const said = () => others.map((b) => { const s = b.n.store.runState(fromHex(runX)); return [s.recordId, s.signedFor, (s.signedDealers || []).length]; });
+    c.mine(); await w.pass(4);
+    const first = said();
+    assert.ok(first.every(([id, f, n]) => id && f === K && n), `the first process signed: ${JSON.stringify(first)}`);
+    for (let i = 0; i < 3; i++) { skew += 1; await twice(); }   // no block: the second run's window must still be open after this
+    assert.deepEqual(said(), first, 'the second process, with its older memory, left the signature on the row');
+    pays = true; c.mine(); await w.pass(4);
+  } else { pays = true; await w.to(rw.midpoint + T - 1); c.mine(); await w.pass(4); }       // run X: signed and complete
+  const row = (n) => { const h = n.store.held(key, EPOCH + 1); return h && toHex(recId(decRec(h.record))).slice(0, 8); };
+  const all = [0, 1, 3, 4].map((i) => w.nodes[i]);
+  const heldX = all.map(row), anchorX = [...c.mempool];
+  assert.ok(anchorX.length && heldX.every(Boolean), `run X made a reshare record at every holder (proof ${proofOn}): ${JSON.stringify({ heldX, anchors: anchorX.length, status: w.nodes[0].run.status().reshare })}`);
+  // a stored state of run X without the key it signed for (kanban #7963)
+  if (older) for (const n of all) { const id = fromHex(runX), { signedFor, ...state } = n.store.runState(id); assert.equal(signedFor, K); n.store.putRunState(id, EPOCH + 1, state); }
+  // the branch with list Y again, as high; the anchor of X waits in the mempool
+  c.branch = 'b'; build(); skew += 1;
+  // a holder that started again waits before it signs, so it gets a second round with its clock moved on (kanban #7963)
+  if (onlyLast) for (let round = 0; round < (proofOn ? 2 : 1); round++) { for (const n of all.slice(0, 3)) { await n.scan.pass(); await n.run.pass(); } skew += 1; }
+  else for (let round = 0; round < (proofOn ? 2 : 1); round++) { await w.pass(4); skew += 1; }
+  // the second run did come to the signing: without this a green would say nothing
+  if (restart) assert.deepEqual(all.slice(0, onlyLast ? 3 : 4).map((n) => !!n.store.runState(fromHex(runY)).signed), Array(onlyLast ? 3 : 4).fill(true), 'the second run came to the signing');
+  const heldY = all.map(row);
+  if (restart) for (const n of all.slice(0, onlyLast ? 3 : 4)) assert.match(String(n.store.runState(fromHex(runY)).why), /in another reshare run of this key and epoch/);
+  if (onlyLast) { c.branch = 'a'; build(); await w.pass(2); }                              // and back, before the others finished
+  // stopped: X's anchor never lands and the chain stays on Y's branch, where nothing was signed. The next epoch reshares
+  if (stopped) { c.mempool = []; await reshare(w, key, EPOCH + 2); } else { c.mempool = anchorX; c.mine(); await w.pass(3); }
+  const epoch = stopped ? EPOCH + 2 : EPOCH + 1;
+  const g = w.nodes[0].scan.generationOf(K), a = w.nodes[0].store.anchors({ refused: 0 }).filter((x) => x.kind === 'G').at(-1);
+  const stands = a ? toHex(a.id).slice(0, 8) : null, end = all.map(row);
+  const sign = async (who) => {
+    const digest = new Uint8Array(32).fill(7);
+    const doors = who.map((n) => ({ url: n.url, signer: mkSigner({ key: n.key, work: censusKeyWork, held: (k) => n.store.held(k, epoch), check: async () => ({ ok: true, digest, publicKey: key, epoch }) }) }));
+    const got = await gatherSig({ request: {}, digest, publicKey: key, threshold: decBody(a.body).record.threshold, urls: doors.map((d) => d.url), fetchFn: async (u, i) => {
+      const { signer } = doors.find((d) => u.startsWith(`${d.url}/`)), body = JSON.parse(i.body);
+      const said = u.endsWith('/commit') ? await signer.takeCommit(body) : await signer.takeShare(body); return { json: async () => said };
+    } });
+    return got.ok && schnorr.verify(got.signature, digest, key) ? true : got.why || 'no signature';
+  };
+  const signed = a ? await sign(all) : 'no record';
+  if (restart) assert.notEqual(runX, runY, 'the second list made a second run');
+  return { stands, end, signed, epoch: g.epoch };
+}
+for (const [proofOn, reshared] of [[false, false], [false, true], [true, false], [true, true]]) {
+  test(`#7963: a signature another process wrote into this run while the sign job ran stays on the row (proof ${proofOn}, reshare ${reshared})`, async () => {
+    const w = fourThenMoved(), T = proofOn ? CENSUS_SIGN_FROM : 1, theirs = 'cd'.repeat(32), x = w.nodes[0];
+    let runId = null, K = null;
+    const extra = proofOn ? { requireProof: true, clock: () => w.c.tip * 600000 } : {};
+    if (proofOn) for (const n of w.nodes) n.build(extra);
+    const work = async (job) => {
+      if (job.kind === 'sign' && !!job.run.reshare === reshared && !runId) {
+        runId = job.run.runId;
+        x.store.putRunState(runId, job.run.epoch, { ...x.store.runState(runId), signed: true, signedAt: 1e9, signedFor: K, recordId: theirs });
+      }
+      return censusKeyWork(job);
+    };
+    x.build({ ...extra, work });
+    const key = await firstKey(w, T);
+    K = toHex(key);
+    if (reshared) await reshare(w, key, EPOCH + 1);
+    assert.ok(runId, 'the sign job ran');
+    assert.equal(x.store.runState(runId).recordId, theirs);
+    for (const n of w.nodes) assert.ok(n.store.statements(runId).every((s) => toHex(s.node) !== toHex(x.key)), 'no statement of this node left');
+  });
+}
+for (const proofOn of [false, true]) {
+  test(`#7963: two runs of one epoch, the first record stands, every holder keeps its shares of it (proof ${proofOn})`, async () => {
+    const r = await twoRuns(proofOn); assert.equal(r.epoch, EPOCH + 1); assert.ok(r.stands); assert.deepEqual(r.end, r.end.map(() => r.stands));
+  });
+  test(`#7963: the second run finished at one holder only, the key still signs (proof ${proofOn})`, async () => {
+    const r = await twoRuns(proofOn, { onlyLast: true }); assert.equal(r.epoch, EPOCH + 1); assert.deepEqual(r.end, r.end.map(() => r.stands)); assert.equal(r.signed, true);
+  });
+  test(`#7963: a second process on the store with older memory keeps the signature, and no second one after a restart (proof ${proofOn})`, async () => {
+    const r = await twoRuns(proofOn, { second: true }); assert.equal(r.epoch, EPOCH + 1); assert.deepEqual(r.end, r.end.map(() => r.stands));
+  });
+  test(`#7963 control: without a restart (proof ${proofOn})`, async () => { const r = await twoRuns(proofOn, { restart: false }); assert.deepEqual(r.end, r.end.map(() => r.stands)); });
+  test(`#7963: the run of older code, without the key it signed for, still counts (proof ${proofOn})`, async () => {
+    const r = await twoRuns(proofOn, { older: true }); assert.deepEqual(r.end, r.end.map(() => r.stands));
+  });
+  test(`#7963: the epoch after a stopped run reshares and the key signs (proof ${proofOn})`, async () => {
+    const r = await twoRuns(proofOn, { stopped: true }); assert.equal(r.epoch, EPOCH + 2); assert.equal(r.signed, true);
+  });
+}
+
+test('#7963: the run\'s own row is no other run, and a finished run keeps its agreed record', () => {
+  const rows = [{ epoch: 4, recordId: 'r1', signedFor: 'aa' }], store = { runsNewestFirst: () => rows };
+  const r = { run: { epoch: 4 }, target: { key: 'aa' }, state: { recordId: 'r1' } };
+  assert.equal(reshareSignedElsewhere(store, new Map(), r), null, 'its own row');
+  assert.equal(reshareSignedElsewhere(store, new Map(), { ...r, state: { recordId: 'r2' } }), 'r1');
+  const row = { signed: true, recordId: 'r1', record: 'one', sets: { r1: {} }, without: { a: 'w' }, checked: false };
+  assert.deepEqual(signedOfRow(row, { checked: true, sets: { r0: {} }, without: { b: 'w' } }),
+    { checked: true, signed: true, recordId: 'r1', record: 'one', sets: { r0: {}, r1: {} }, without: { b: 'w', a: 'w' } });
+  assert.equal(signedOfRow(row, { complete: 9, record: 'agreed' }).record, 'agreed', 'the anchor is made of it');
+  const same = { recordId: 'r1' };
+  assert.equal(signedOfRow(row, same), same);
+});
+
+test('#7963: which signed run of an epoch stops another signature', () => {
+  const rows = [], store = { runsNewestFirst: () => rows }, runs = new Map(), r = { run: { epoch: 4 }, target: { key: 'aa' } };
+  const says = (row) => { rows.length = 0; rows.push(row); return reshareSignedElsewhere(store, runs, r); };
+  assert.equal(says({ epoch: 4, recordId: 'r1', signedFor: 'aa' }), 'r1');
+  assert.equal(says({ epoch: 4, recordId: 'r1', signedFor: 'bb' }), null, 'another key');
+  assert.equal(says({ epoch: 4, recordId: 'r1', signedFor: null }), null, 'a new key\'s run');
+  assert.equal(says({ epoch: 3, recordId: 'r1', signedFor: 'aa' }), null, 'another epoch');
+  assert.equal(says({ epoch: 4, signed: true, why: 'refused' }), null, 'a job that refused signed nothing');
+  assert.equal(says({ epoch: 4, recordId: 'r1' }), 'r1', 'older code, no record kept');
+  runs.set('k', { run: {}, state: { recordId: 'r1' } });
+  assert.equal(says({ epoch: 4, recordId: 'r1' }), null, 'older code, the new key\'s run this node knows');
+  assert.equal(reshareSignedElsewhere(store, runs, { run: { epoch: 4 } }), null, 'a new key\'s run is never stopped');
+});
+
+// a holder signed the run of list X, the block with the list is replaced by one with list Y before it took its shares of X, and it may start again
+async function cut(proofOn, { restart, noList = false, older = false }) {
+  let pays = true, skew = 0;
+  const w = fourThenMoved({ canPay: () => pays }), T = proofOn ? CENSUS_SIGN_FROM : 1;
+  const extra = proofOn ? { requireProof: true, clock: () => (w.c.tip + skew) * 600000 } : {};
+  if (proofOn) for (const n of w.nodes) n.build(extra);
+  const key = await firstKey(w, T), K = toHex(key), c = w.c;
+  pays = false; await jump(w, resharedStart); await w.pass(2);
+  const F = rw.ready + 1; await w.to(F - 1);
+  const listTx = (who) => {
+    const id = reshareReadyId({ networkId: NET, key, run: EPOCH + 1 });
+    const signatures = who.map((i) => ({ key: w.nodes[i].key, signature: schnorr.sign(id, w.nodes[i].secret) })).sort((a, b) => (toHex(a.key) < toHex(b.key) ? -1 : 1));
+    const body = encodeReshareList({ networkId: NET, key, run: EPOCH + 1, signatures }), secret = new Uint8Array(32).fill(200);
+    return censusKeyAnchorSpend({ carrier: censusKeyCarrier(secret, body), secret, funding: { txid: '11'.repeat(32), vout: 0, value: 10000n }, output: reshareAnchor(body) });
+  };
+  c.forkAt = F; c.tip = F - 1; c.branch = 'b'; c.mempool = noList ? [] : [listTx([1, 2, 3])]; c.mine();
+  c.tip = F - 1; c.branch = 'a'; c.mempool = [listTx([0, 2, 3])]; c.mine(); await w.pass(3);
+  const all = [0, 1, 3, 4].map((i) => w.nodes[i]), has = () => all.map((n) => !!n.store.held(key, EPOCH + 1));
+  const runX = fromHex(all[0].run.status().reshare.runId);
+  await w.to(rw.midpoint + T - 1);
+  pays = true; c.mine();
+  await w.pass(1);                                     // one pass each: the ones that sign first have not taken their shares yet
+  const atCut = { signed: all.map((n) => !!n.store.runState(runX).recordId), has: has() };
+  c.branch = 'b';
+  // as older code left a signed state: without the dealers, so the run cannot be made again
+  if (older) all.forEach((n, i) => { if (!atCut.has[i]) { const { signedDealers, ...state } = n.store.runState(runX); n.store.putRunState(runX, EPOCH + 1, state); } });
+  if (restart) all.forEach((n, i) => { if (!atCut.has[i]) n.build(extra); });
+  if (older) all.forEach((n) => n.build({ ...extra, reorgDepth: 1 }));   // the record is deep after a block: the old shares are due
+  for (let i = 0; i < 3; i++) { skew += 1; await w.pass(3); }
+  const after = { has: has() };
+  // without a list on this branch the chain takes no record: the one with list X comes back, and the anchor with it
+  if (noList) c.branch = 'a';
+  for (let i = 0; i < CENSUS_KEY_POST_STEP * 5 && w.nodes[3].scan.generationOf(K).epoch !== EPOCH + 1; i++) { c.mine(); await w.pass(2); }
+  if (older) for (let i = 0; i < 4; i++) { c.mine(); await w.pass(2); }
+  const oldKept = all.map((n) => !!n.store.held(key, EPOCH)), newHeld = has();
+  await jump(w, START + 2 * E);
+  const later = all.map((n) => !!n.store.held(key, EPOCH));
+  const g = w.nodes[3].scan.generationOf(K), a = w.nodes[3].store.anchors({ refused: 0 }).filter((x) => x.kind === 'G').at(-1);
+  const threshold = a ? decBody(a.body).record.threshold : null;
+  const shares = all.reduce((n, x) => { const h = x.store.held(key, EPOCH + 1); return n + (h ? h.shares.size : 0); }, 0);
+  return { atCut, after, oldKept, newHeld, later, epoch: g.epoch - EPOCH, threshold, shares };
+}
+for (const proofOn of [false, true]) {
+  for (const restart of [false, true]) test(`#7963: a holder finishes the run it signed for after the list was replaced (proof ${proofOn}, restart ${restart})`, async () => {
+    const r = await cut(proofOn, { restart });
+    assert.ok(r.atCut.signed.every(Boolean) && !r.atCut.has.every(Boolean), `cut between the signature and the finish: ${JSON.stringify(r.atCut)}`);
+    assert.equal(r.epoch, 1, 'the record of X stands');
+    assert.ok(r.shares >= r.threshold, `the holders of the standing generation have ${r.shares} shares, the key needs ${r.threshold}`);
+  });
+  test(`#7963: a holder without the new shares keeps the old ones, however deep the record (proof ${proofOn})`, async () => {
+    const r = await cut(proofOn, { restart: true, older: true });
+    assert.equal(r.epoch, 1, 'the record of X stands');
+    assert.ok(r.newHeld.includes(false) && r.newHeld.includes(true), JSON.stringify(r.newHeld));
+    assert.deepEqual(r.oldKept, r.newHeld.map((h) => !h), 'gone where the new ones are held, kept where not');
+    assert.deepEqual(r.later, r.later.map(() => false), 'the epoch is over and the run closed: nobody keeps them');
+  });
+  test(`#7963: the same with no list on the other branch: the shares of the signed run are taken (proof ${proofOn})`, async () => {
+    const r = await cut(proofOn, { restart: true, noList: true });
+    assert.ok(!r.atCut.has.every(Boolean), 'cut before the finish');
+    assert.deepEqual(r.after.has, r.after.has.map(() => true));
+  });
+
+  test(`#7963: a signature another process wrote while the sign job ran: nothing is written or sent (proof ${proofOn})`, async () => {
+    const w = fourThenMoved(), T = proofOn ? CENSUS_SIGN_FROM : 1;
+    let skew = 0, runId = null;
+    const extra = proofOn ? { requireProof: true, clock: () => (w.c.tip + skew) * 600000 } : {};
+    if (proofOn) for (const n of w.nodes) n.build(extra);
+    const key = await firstKey(w, T), x = w.nodes[0];
+    const work = async (job) => {
+      if (job.kind === 'sign' && job.run.reshare && !runId) {
+        runId = job.run.runId;
+        x.store.putRunState(new Uint8Array(32).fill(9), EPOCH + 1, { signed: true, signedFor: toHex(key), recordId: 'ab'.repeat(32) });
+      }
+      return censusKeyWork(job);
+    };
+    x.build({ ...extra, work });
+    await reshare(w, key, EPOCH + 1);
+    assert.ok(runId, 'the sign job ran');
+    assert.equal(x.store.runState(runId).recordId, undefined);
+    assert.match(String(x.store.runState(runId).why), /in another reshare run of this key and epoch/);
+    for (const n of w.nodes) assert.ok(n.store.statements(runId).every((s) => toHex(s.node) !== toHex(x.key)), 'no statement of this node left');
+  });
+}
+
+// kanban #7963: who is no holder of the new generation keeps no share of the old one
+for (const proofOn of [false, true]) {
+  test(`#7963: a node that is no holder of the new generation keeps no old shares (proof ${proofOn})`, async () => {
+    const w = fourThenMoved(), T = proofOn ? CENSUS_SIGN_FROM : 1;
+    let skew = 0;
+    const extra = { reorgDepth: 1, ...(proofOn ? { requireProof: true, clock: () => (w.c.tip + skew) * 600000 } : {}) };
+    for (const n of w.nodes) n.build(extra);
+    const key = await firstKey(w, T), before = w.nodes.map((n) => !!n.store.held(key, EPOCH));
+    await reshare(w, key, EPOCH + 1);
+    for (let i = 0; i < 6; i++) { w.c.mine(); skew += 1; await w.pass(2); }
+    const g = w.nodes[3].scan.generationOf(toHex(key));
+    assert.equal(g.epoch, EPOCH + 1);
+    const holders = (await w.nodes[3].scan.holdersAt(toHex(key), g.height)).map((h) => h.key);
+    const out = w.nodes.map((n, i) => ({ i, before: before[i], holder: holders.includes(toHex(n.key)), old: !!n.store.held(key, EPOCH) }));
+    assert.ok(out.some((o) => o.before && !o.holder), 'one holder left');
+    assert.deepEqual(out.filter((o) => !o.holder && o.old).map((o) => o.i), []);
+  });
+}
+
+for (const proofOn of [false, true]) for (const over of [false, true]) {
+  test(`#7963: holders not readable: nothing is dropped, ${over ? 'until the epoch is over' : 'asked again at the next pass'} (proof ${proofOn})`, async () => {
+    const w = fourThenMoved(), T = proofOn ? CENSUS_SIGN_FROM : 1;
+    let skew = 0, blind = false;
+    const extra = { reorgDepth: 1, blockHashAt: (h) => (blind ? null : w.c.hashAt(h)), ...(proofOn ? { requireProof: true, clock: () => (w.c.tip + skew) * 600000 } : {}) };
+    for (const n of w.nodes) n.build(extra);
+    const key = await firstKey(w, T);
+    const left = w.nodes[2];
+    await reshare(w, key, EPOCH + 1);
+    blind = true;                                     // from here no run reads a census; the record is not deep yet or just is
+    const kept = !!left.store.held(key, EPOCH);
+    assert.ok(kept, 'the node that left still has its old shares when the reading stops');
+    for (let i = 0; i < 4; i++) { w.c.mine(); skew += 1; await w.pass(2); }
+    assert.ok(left.store.held(key, EPOCH), 'not readable: nothing dropped');
+    if (over) await jump(w, START + 2 * E); else { blind = false; w.c.mine(); await w.pass(2); }
+    assert.equal(left.store.held(key, EPOCH), null);
+  });
+}

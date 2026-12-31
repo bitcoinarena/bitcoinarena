@@ -33,8 +33,9 @@ import { decodeSpentSet, spentNonceSet, newestSpentSet } from '../../arena-proto
 import { affectedSteps, realLossesSteps, slashHolds, slashHoldsOnRerun, splitRerunSlashEvidence, slashHeightIsValid, slashDistribution, splitSlashEvidence, REPLAY_CONTRADICTS, TWO_RESULTS,
   splitAuditSlashEvidence, slashHoldsOnAudit, AUDIT_CONTRADICTED, splitDoubleSlashEvidence, slashHoldsOnDoubleSign, splitTableSlashEvidence, slashHoldsOnTable, splitReleaseSlashEvidence, slashHoldsOnRelease, slashHoldsOnReleaseTable,
   namedClaimSteps, OFF_TABLE_CLAIM, FORFEIT_OF_LOST_ENTRY } from '../../arena-protocol/src/slash.js';
-import { abandonedSlashStands, abandonedProofId, decodeAbandonedProof } from '../../arena-protocol/src/abandoned-slash.js';
+import { abandonedSlashStands, abandonedRows, abandonedProofId, decodeAbandonedProof } from '../../arena-protocol/src/abandoned-slash.js';
 import { verifyFederationRecord, splitSignedRecord, thresholdOf } from '../../arena-protocol/src/federation-record.js';
+import { guardianNodesOf, guardianCensus, pinnedThreshold, namesGuardian } from '../../arena-protocol/src/known-federations.js';
 import { abandonedSlashPoint, networkOf } from '../../arena-protocol/src/constants.js';
 import { decodeSettlementTable } from '../../arena-protocol/src/settlement-ack.js';
 import { tableBuild } from '../../arena-protocol/src/settlement-rebuild.js';
@@ -250,11 +251,28 @@ export function judgeDoubleProof({ evidence, roundIdBytes, committee, advert, bo
 }
 
 /**
+ * GUILTY ONLY BY A SEATING THE ACCUSED SIGNED (kanban #7761). Nine are drawn and seven sit, so three that sat and two that never did are a threshold of the drawn. `over(seats)` is a judgement
+ * that counts signatures over those keys. What does not hold over the drawn does not hold; what does must hold over the seats of one certificate too that the accused signed itself, and every
+ * seat on a certificate signed it. `seatings()` -> the certificates held here, as lists of node keys. No other certificate takes that back: five guilty seats can make one of themselves at any
+ * time, but not unsign the one they sat by. Without one this judge cannot say yet, for another may hold it.
+ */
+export function byWhoSat({ over, drawn, accused, seatings }) {
+  const held = over(drawn);
+  if (!held.slashed) return held;
+  for (const seats of seatings()) {
+    if (!seats.some((k) => toHex(k) === toHex(accused))) continue;
+    const said = over(seats);
+    if (said.slashed) return said;
+  }
+  return { slashed: undefined, why: 'by no seating certificate held here that the accused signed does this hold, so this seat cannot say yet' };
+}
+
+/**
  * THE JUDGEMENT OF A FALSE TABLE (§5A.3 table row, kanban #1040, #1043). No replay and no objection. The record carries the accused's ack, the threshold of acks, the table, the Entry
  * Contracts, each P and the FINAL records; the committee, the bond, the guardians' fee rule and the hash are this set's own. `txidOf(table, build)` is the stock client's hash, this set's
  * client of that federation, and `feesOf(federation hex)` its fee rule: no seat's word enters. Where the record shows no P the txid is not read, and the rest still is.
  */
-export async function judgeTableProof({ evidence, roundIdBytes, contract, manifest = null, committee, advert, bondOutpoint, txidOf, feesOf = () => null }) {
+export async function judgeTableProof({ evidence, roundIdBytes, contract, manifest = null, committee, seatings = () => [], advert, bondOutpoint, txidOf, feesOf = () => null }) {
   const no = (why) => ({ slashed: false, why });
   let got, table;
   try { got = splitTableSlashEvidence(evidence); table = decodeSettlementTable(got.table); } catch (e) { return no(`not a proof of a false table: ${e.message}`); }
@@ -262,9 +280,10 @@ export async function judgeTableProof({ evidence, roundIdBytes, contract, manife
   const shown = [...got.entries, ...got.finals.map((f) => f.entry)];
   const built = tableBuild({ table, entries: new Map(shown.map((e) => [toHex(entryIdOf(e)), e])), preimages: new Map(got.preimages.map((p) => [toHex(p.entryId), p.preimage])), pointOf: pointFromScalar });
   const rebuiltTxid = built.ok ? await txidOf(table, built.build) : null;
-  const held = slashHoldsOnTable({ proof: got.proof, signedAck: got.signedAck, acks: got.acks, table: got.table, entries: got.entries, finals: got.finals, contract, manifest, committee, verify: verifySchnorr,
-    rebuiltTxid, feesOf, own: got.own, advert: advert ? { ...advert, bondTxid: bondOutpoint.txid, bondVout: bondOutpoint.vout } : null });
-  if (!held.slashed) return no(held.why);
+  const held = byWhoSat({ drawn: committee, accused: got.proof.nodePubkey, seatings, over: (seats) => slashHoldsOnTable({ proof: got.proof, signedAck: got.signedAck, acks: got.acks, table: got.table,
+    entries: got.entries, finals: got.finals, contract, manifest, committee: seats, verify: verifySchnorr, rebuiltTxid, feesOf, own: got.own,
+    advert: advert ? { ...advert, bondTxid: bondOutpoint.txid, bondVout: bondOutpoint.vout } : null }) });
+  if (!held.slashed) return held;
   return { slashed: true, offence: held.offence, bond: held.bond, proof: got.proof, playerPubkey: got.proof.playerPubkey, why: held.why };
 }
 
@@ -737,15 +756,42 @@ function pathBSpend({ bond, advert, proofId, slashHeight, hint, set, feeSats }) 
  * `bonds`, this reader's own census, with the network's ABANDONED_SLASH_HEIGHT or `from`. Answers { slashed, offence, proofId (the hash a slash commits to), proofRef, federation, node, output,
  * bondSpent, why }; a template-3 output comes back judged, for the census key's holders: path B is not this set's on such a bond.
  */
-export function judgeAbandoned({ proofBytes, census, bonds, networkId, inviteFederationId, from = abandonedSlashPoint(networkOf(networkId)) }) {
-  const no = (why) => ({ slashed: false, why });
+export function judgeAbandoned({ proofBytes, census, bonds, networkId, inviteFederationId, from = abandonedSlashPoint(networkOf(networkId)), guardianKeys = null, nodesOf = guardianNodesOf }) {
+  const no = (why) => ({ slashed: false, why }), unsure = (why) => ({ slashed: undefined, why });
   let p; try { p = decodeAbandonedProof(proofBytes); } catch (e) { return no(`that is no proof of an abandonment: ${e.message}`); }
-  const v = verifyFederationRecord(p.record, { census, verify: verifySchnorr, inviteFederationId, networkId });
-  if (!v.ok) return no(`that record does not stand: ${v.why}`);
-  if (toHex(v.record.federationId) !== toHex(p.federationId)) return no('that record is another federation\'s');
-  const stands = abandonedSlashStands({ record: v.record, nodePubkey: p.nodePubkey, proofRef: p.proofRef, bonds, txid: toHex(p.txid), vout: p.vout, from });
+  let r; try { r = splitSignedRecord(p.record).record; } catch (e) { return no(`that record does not stand: ${e.message}`); }
+  const listed = !!nodesOf(r.federationId), regtest = networkOf(networkId) === 'regtest';
+  // an empty list is no keys, not a config that names none: it must end in "cannot say" below, not in "no" (on regtest it reads as before)
+  const keys = !regtest && Array.isArray(guardianKeys) && !guardianKeys.length ? null : guardianKeys;
+  const v = verifyFederationRecord(p.record, { census: guardianCensus(r.federationId, census, nodesOf), verify: verifySchnorr, inviteFederationId, networkId, guardianKeys: keys });
+  if (!v.ok && !v.short) return no(`that record does not stand: ${v.why}`);
+  if (toHex(r.federationId) !== toHex(p.federationId)) return no('that record is another federation\'s');
+  const hex = (x) => (typeof x === 'string' ? x : toHex(x));
+  const ask = (list) => abandonedSlashStands({ record: r, nodePubkey: p.nodePubkey, proofRef: p.proofRef, bonds: list, txid: toHex(p.txid), vout: p.vout, from });
+  let stands = ask(bonds), ended = false;
+  // the named output is of that node and already started or spent: the other checks are run on it as if it stood, and `ended` says it does not
+  const gone = (b) => !!(b.hold || b.spent || b.spentBy) && hex(b.pubkey) === hex(p.nodePubkey) && hex(b.txid) === hex(p.txid) && b.vout === p.vout;
+  if (!stands.ok && (bonds || []).some(gone)) {
+    // its own spend stays readable as the row's proof, beside the output it is stripped from
+    const spends = bonds.filter((b) => gone(b) && b.spentBy).map((b) => ({ ...b, txid: '', vout: -1, hold: undefined }));
+    const again = ask([...bonds.map((b) => (gone(b) ? { ...b, hold: undefined, spent: undefined, spentBy: undefined } : b)), ...spends]);
+    if (again.ok) { stands = again; ended = true; }
+  }
   if (!stands.ok) return no(stands.why);
-  return { slashed: true, offence: stands.kind, proofId: abandonedProofId(proofBytes), proofRef: toHex(stands.proofRef), sinceHeight: stands.sinceHeight, federation: toHex(v.record.federationId), node: toHex(stands.nodePubkey), output: stands.output, bondSpent: stands.bondSpent, why: stands.why };
+  if (!listed && !regtest) return unsure('no list of that federation\'s guardians is held here');
+  if (!keys && !regtest) return unsure('this node holds no keys of that federation');
+  // a listed federation's pinned threshold counts too: the record's nominal is its own word
+  const need = pinnedThreshold(r.federationId, nodesOf), few = !v.ok ? v.why : need !== null && v.signers < need ? `${v.signers} of them signed it, and this federation needs ${need}` : null;
+  if (few) return listed ? unsure(`its own guardians did not sign that record to the threshold: ${few}`) : no(`that record does not stand: ${few}`);
+  // the accused's own word that it guards there (regtest too)
+  const row = abandonedRows(r, from).find((x) => hex(x.nodePubkey) === hex(p.nodePubkey) && hex(x.proofRef) === hex(p.proofRef));
+  // at the record's height or today (kanban #8028): an accused who drops the federation afterwards is still judged
+  const named = [census, bonds].some((list) => namesGuardian(list, p.nodePubkey, r.federationId, row.peerKey));
+  if (!named) return unsure('the accused does not name that federation with that guardian key in its own advert');
+  // only the chain's word counts until vouchers are in force (ruling 23643)
+  if (!stands.bondSpent) return unsure('that is a filed absence, no spend of the bond read on the chain: it slashes nobody until vouchers are in force');
+  if (ended) return { slashed: false, ended: true, why: 'that output is started or spent already: nothing of it is left to slash' };
+  return { slashed: true, offence: stands.kind, proofId: abandonedProofId(proofBytes), proofRef: toHex(stands.proofRef), sinceHeight: stands.sinceHeight, federation: toHex(r.federationId), node: toHex(stands.nodePubkey), output: stands.output, bondSpent: stands.bondSpent, why: stands.why };
 }
 
 /**
@@ -777,7 +823,7 @@ export function buildEscrowPegin({ escrow, set, toScript, feeSats = 1000n }) {
 // payout contract to its reserve key, which enters as any reserve (`slash` in GET /reserves). What did not fit went back to the same escrow, and a later pass
 // spends it when a federation has room. Each step is kept (`keep`, the service's state file) before the next, so a restart picks up where it stopped.
 // `federations()` is the view planEscrowSpend reads, `rpc` the arbiter's own bitcoind.
-export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = () => {}, bin, dirOf, federations = async () => [], retired = [], feeSats = 1000n, pegInFeeSats = 1000n, env: runEnv = process.env }) {
+export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = () => {}, bin, dirOf, federations = async () => [], retired = [], feeSats = 1000n, pegInFeeSats = 1000n, env: runEnv = process.env, payee = (federation, key) => ({ key }) }) {
   if (!bin) return { why: 'no stake-lock tool here (ARENA_STAKE_LOCK_BIN)' };
   const { execFile } = await import('node:child_process');
   const run = (dir, args, timeoutMs = 120000) => new Promise((done) => execFile(bin, [...args, '--data-dir', dir], { timeout: timeoutMs, maxBuffer: 1 << 24, env: runEnv },
@@ -830,6 +876,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     if (txid) { delete stage.pending; keep(); } else { stage = stageOf(sent.txid); v.stages.push(stage); keep(); }
     say({ proof: proof.slice(0, 16), escrowSpent: sent.txid, pegIns: stage.pegIns.map((p) => ({ federation: p.federation.slice(0, 16), sats: p.sats })), keptSats: String(plan.keptSats) });
   }
+  let waits = null;   // a federation whose reserve key waits (kanban #8032): the others are paid
   for (const p of stage.pegIns) {
     const dir = dirOf(p.federation);
     if (!dir) return { why: `no client of federation ${p.federation.slice(0, 16)} here` };
@@ -870,6 +917,12 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     const want = due.reduce((t, x) => t + BigInt(x.msat), 0n);
     const pays = due.map((x) => ({ x, key: toHex(refundKeyOf(fromHex(x.key))), msat: want <= spendable ? BigInt(x.msat) : (BigInt(x.msat) * (spendable > 0n ? spendable : 0n)) / want }));
     const rest = spendable - pays.reduce((t, x) => t + x.msat, 0n);
+    // THE RESERVE KEY IS THE ONE `payee` ALLOWS (kanban #8032, reserve-payee.js): another one waits, this federation's one payout with it
+    if (p.reserveKey && rest > 0n && !p.pay?.list) {
+      const to = payee(p.federation, p.reserveKey);
+      if (!to.key) { waits = to.why; continue; }
+      p.reserveKey = to.key;
+    }
     let toReserves = p.reserveKey && rest > 0n ? rest : 0n;
     const list = [...pays.map((x) => `${x.key}:${x.msat}`), ...(toReserves > 0n ? [`${p.reserveKey}:${toReserves}`] : [])];
     if (!list.length && payoutOf(p.pay) !== PAYOUT.ASKED) { p.paidTxid = null; p.paidNothing = true; keep(); continue; }
@@ -892,6 +945,7 @@ export async function payOutSlash({ proof, v, set, rpc, keep = () => {}, say = (
     p.paidTxid = paid.txid; keep();
     say({ proof: proof.slice(0, 16), federation: p.federation.slice(0, 16), paid: pays.length, reservesMsat: String(toReserves), txid: paid.txid });
   }
+  if (waits) return { why: waits };
   stage.done = true;
   if (!stage.kept) v.settled = true;
   keep();
@@ -989,13 +1043,17 @@ export function spentSetFromSeats(listings, { verify, readRecord = (hex) => spli
  * own census at the record's height (entries with pubkey and advert). No keys: refused - a record judged by counting alone loses to bonds
  * (#2599-#2615). Answers verifyFederationRecord's verdict, or { ok: false, why }.
  */
-export function verifyHaltRecord(bytes, { fid, keys, census, tip, networkId = null, inviteFederationId, verify = verifySchnorr }) {
+export function verifyHaltRecord(bytes, { fid, keys, census, tip, networkId = null, inviteFederationId, verify = verifySchnorr, nodesOf = guardianNodesOf }) {
   let r; try { r = splitSignedRecord(bytes).record; } catch (e) { return { ok: false, why: `it does not read: ${e.message}` }; }
   if (toHex(r.federationId) !== String(fid).toLowerCase()) return { ok: false, why: 'it is another federation\'s record' };
   if (!Number.isInteger(tip) || r.height > tip) return { ok: false, why: `its height ${r.height} is above this arbiter's tip ${tip}` };
   if (!Array.isArray(keys) || !keys.length) return { ok: false, why: 'this arbiter holds no guardian keys of that federation: no halt record can be checked' };
-  const v = verifyFederationRecord(bytes, { census, verify, inviteFederationId, networkId, guardianKeys: keys });
+  if (!nodesOf(r.federationId) && networkOf(networkId) !== 'regtest') return { ok: false, why: 'no list of that federation\'s guardians is held here: no halt record can be checked' };
+  // of a federation whose guardian nodes are held here, only their census entries count (kanban #8027): a census entry names its guardian key by its own word
+  const v = verifyFederationRecord(bytes, { census: guardianCensus(r.federationId, census, nodesOf), verify, inviteFederationId, networkId, guardianKeys: keys });
   if (!v.ok) return v;
+  const need = pinnedThreshold(r.federationId, nodesOf);
+  if (need !== null && v.signers < need) return { ok: false, why: `${v.signers} of its pinned guardians signed it, and this federation needs ${need}` };
   if (v.status !== 'HALTED') return { ok: false, why: `it says ${v.status}, not HALTED` };
   return v;
 }

@@ -39,7 +39,7 @@ const noSeriesHere = async (contract) => (contract.seriesId ? { ok: undefined, w
  * `contractIs(contract, rid)` -> { ok, why } whether that contract is the round's (round-contract.js check), ok undefined where this seat cannot say.
  * Answers `judge(bytes)` -> { verdict, why }, and `judge.read(bytes)`, the cheap part, with no replay: { ok, kind, bond: { txid, vout }, roundId, contract, floorHeight, nodePubkey } or { ok: false, why }.
  */
-export function createProofJudge({ contractIs = noSeriesHere, runResultOf = async () => null, forfeitOf = async () => ({ verdict: undefined, why: 'this seat asks nobody why a seat signed FORFEIT' }), committeeOf, censusOf, coreOf, coreFetch = async () => null, manifestFetch = async () => null, recordClientOf = async () => null, beaconOf, replayRunOf, auditSetOf = () => null, vrf = null, manifestOf = () => null, clientOf = async () => null, panelsOf = () => ({ ok: false, why: 'no panels here' }), holdBlocksOf = () => null, abandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), theft = async () => ({ verdict: undefined, why: 'this seat audits no federation' }), bound = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), haltAbandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), servedFile = async () => ({ verdict: undefined, why: 'this seat judges no SERVED_FOREIGN_FILE proofs' }), claimRead = async () => null, bodyOf = async () => null, lostForfeitOf = () => ({ allowed: null, why: 'this seat reads no forfeit record' }), payeesOf = async () => null, entriesOf = () => null, waiting = 32, kept = 256 }) {
+export function createProofJudge({ contractIs = noSeriesHere, runResultOf = async () => null, forfeitOf = async () => ({ verdict: undefined, why: 'this seat asks nobody why a seat signed FORFEIT' }), committeeOf, seatingsOf = () => [], censusOf, coreOf, coreFetch = async () => null, manifestFetch = async () => null, recordClientOf = async () => null, beaconOf, replayRunOf, auditSetOf = () => null, vrf = null, manifestOf = () => null, clientOf = async () => null, panelsOf = () => ({ ok: false, why: 'no panels here' }), holdBlocksOf = () => null, abandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), theft = async () => ({ verdict: undefined, why: 'this seat audits no federation' }), bound = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), haltAbandoned = async () => ({ verdict: undefined, why: 'this seat reads no federation records' }), servedFile = async () => ({ verdict: undefined, why: 'this seat judges no SERVED_FOREIGN_FILE proofs' }), claimRead = async () => null, bodyOf = async () => null, lostForfeitOf = () => ({ allowed: null, why: 'this seat reads no forfeit record' }), payeesOf = async () => null, entriesOf = () => null, waiting = 32, kept = 256 }) {
   /** Everything that needs no chain: the bytes read as a proof, and the contract in them is the round the proof names. */
   function read(bytes) {
     if (isAbandonedProof(bytes)) {
@@ -111,7 +111,7 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
   // WHETHER THAT ROUND'S GAME IS HEAD-TO-HEAD (kanban #7760): its manifest's result type, hosted or held; null where this seat holds none (the frozen table of
   // the games of before 2.0 does not say it). `ready` is not enough: a first round, and a round of no series, is drawn with no manifest
   const headToHead = (contract) => { const m = manifestOf(contract) || heldGame(contract.gameId)?.manifest; return m ? isHeadToHead(m) : null; };
-  async function fresh(bytes, depth = 0) {
+  async function fresh(bytes, depth = 0, started = false) {
     const r = read(bytes);
     if (!r.ok) return { verdict: false, why: r.why };
     // THE CONTRACT IS THE ROUND'S, WHOLE, BEFORE ANY KIND IS JUDGED ON IT (kanban #7216): `read` held it to the round's id, and a series round's id
@@ -166,7 +166,8 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
         fees.set(fid, await client.fees());
       }
       const hashing = await clientFor(home);
-      held = await judgeTableProof({ evidence, roundIdBytes: r.roundId, contract: r.contract, manifest, feesOf: (fid) => fees.get(fid) || null, txidOf: (_t, build) => (namedClaims(r.contract) ? hashing.bodyId(build) : hashing.txid(build)), ...on });
+      held = await judgeTableProof({ evidence, roundIdBytes: r.roundId, contract: r.contract, manifest, feesOf: (fid) => fees.get(fid) || null, txidOf: (_t, build) => (namedClaims(r.contract) ? hashing.bodyId(build) : hashing.txid(build)), seatings: () => (started ? [seats.committee] : seatingsOf(r.contract, r.roundId)), ...on });
+      if (held.slashed === undefined) return { verdict: undefined, why: held.why };
     } else if (r.kind === 'named') {
       // A NAMED CLAIM (§5A.3 rows (a), (b), kanban #1044 B1): the sessions replayed offline by this seat's own tool; row (a)'s correct body rebuilt by the same tool, offline and without signers
       const manifest = await manifestFor(r.contract);
@@ -238,6 +239,7 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
   const judging = new Map();
   let tail = Promise.resolve(), queued = 0;
   async function judge(bytes, { startHeight = null } = {}) {
+    const started = startHeight !== null;
     // AN ABANDONMENT IS READ OFF THE CHAIN AS IT STANDS: no replay, and its answer moves with the output, so it is kept nowhere
     if (isAbandonedProof(bytes)) return abandoned(bytes, startHeight === null ? null : startHeight - 1);
     // A THEFT LIKEWISE: this seat's own alarm book and its own chain, kept nowhere
@@ -248,7 +250,7 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
     if (isHaltAbandonedProof(bytes)) return haltAbandoned(bytes, startHeight === null ? null : startHeight - 1);
     // SERVED_FOREIGN_FILE (kanban #4894): the tuple, the release lists and this seat's census and version in force, kept nowhere (the window moves)
     if (isServedFileProof(bytes)) return servedFile(bytes);
-    const id = toHex(fraudProofHash(bytes)), had = verdicts.get(id);
+    const id = `${toHex(fraudProofHash(bytes))}${started ? ':started' : ''}`, had = verdicts.get(id);
     // the replay is kept, the FORFEIT's reasons are asked again; a justification, once seen, is kept too
     const settle = async (got) => { if (!got.forfeit) return got; const v = await settled(got); if (v.verdict === false) verdicts.set(id, v); return v; };
     if (had) return settle(had);
@@ -257,7 +259,7 @@ export function createProofJudge({ contractIs = noSeriesHere, runResultOf = asyn
     const enter = () => {
       if (queued >= waiting) return { verdict: undefined, why: 'this seat has too many proofs to judge just now' };
       queued += 1;
-      const turn = tail.then(() => verdicts.get(id) || fresh(bytes));
+      const turn = tail.then(() => verdicts.get(id) || fresh(bytes, 0, started));
       tail = turn.catch(() => null);
       return turn.then(keep, (e) => ({ verdict: undefined, why: e.message })).finally(() => { queued -= 1; });
     };

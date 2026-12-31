@@ -18,7 +18,7 @@ import { peerBody as sharedPeerBody } from './peer-body.js';
 import { PEER_WAIT_MS } from './peer-read.js';
 import { sandboxFor } from './core-sandbox.js';
 import { windowsOf } from '../../arena-protocol/src/window.js';
-import { noQuorumGoesToRerun, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // TWO_ZERO_VERSION: kanban #3903 cut-over
+import { noQuorumGoesToRerun, rerunsCarriedMarks, TWO_ZERO_VERSION } from '../../arena-protocol/src/constants.js';   // TWO_ZERO_VERSION: kanban #3903 cut-over
 import { dissentsOn, dissentsFirstOn, dissentsFailOn, postsLateOn, LATE_POSTING_AFTER_MS } from './test-dissent.js';
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { ReplayPool } from './pool.js';
@@ -32,7 +32,7 @@ import { stateOf } from './settlement-state.js';
 import { OPEN } from './store.js';
 import { verifyKept } from './verify-kept.js';
 import { timed } from './slow.js';
-import { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt } from '../../arena-protocol/src/receipt.js';
+import { SIGNED_RECEIPT_BYTES, splitSignedReceipt, decodeCheckpointReceipt, receiptId } from '../../arena-protocol/src/receipt.js';
 
 // How many of one peer's /receipts records are taken before the loop is given back (kanban #1636).
 const RECEIPTS_PER_TURN = 64;
@@ -54,8 +54,9 @@ let retryJobs = 0;                     // each re-tried close is its own pool jo
 export const MOVED_TRIES = 5;           // how often one run's close is read again because the run changed under its replay (kanban #7400)
 let objectionJobs = 0;                 // each objection's replay is its own pool job (§13A)
 import { carriesName, publishedNameOf } from './published-transcript.js';
+import { encodeInputBatch, decodeInputBatch, joinSignedBatch, SIGNED_BATCH_SIGNATURE_BYTES } from '../../arena-protocol/src/batch.js';
 import { encodeTranscript, decodeTranscript, transcriptHash as hashOfTranscript } from '../../arena-protocol/src/transcript.js';
-import { TRANSCRIPT_BATCH_MAX_BYTES, playerCausedRefusal } from './round.js';
+import { TRANSCRIPT_BATCH_MAX_BYTES, playerCausedRefusal, MAX_LEADING_TICKLESS_BATCHES } from './round.js';
 import {
   encodeTranscriptPosting, transcriptPostingId, joinSignedPosting, splitSignedPosting, decodeTranscriptPosting,
   transcriptBytesHash, relayPath, transcriptIsPublished, SIGNED_POSTING_BYTES,
@@ -236,6 +237,44 @@ async function capped(answer, maxBytes) {
 const PEER_BODY_MAX_BYTES = 16 * 1024 * 1024;
 /** Marks a peer may hold past this seat's own chain in one /checkpoints answer (#1550's cap). */
 const PEER_MARKS_AHEAD = 1024;
+/** How long one catch-up of an open run stores peers' batches (#8094); what is left comes with the next read. */
+const CATCH_UP_STORE_MS = 2000;
+/** A catch-up walks a peer's chain at most this long before the loop takes its turn (#8094). */
+const CATCH_UP_SLICE_MS = 8;
+/** Two catch-up pulls of one open run start this far apart at least (#8094). */
+const CATCH_UP_EVERY_MS = 1000;
+/** Catch-up pulls that run at one time on a seat, over all rounds and entries (#8094); with no room a read is answered with what the seat holds, as before #8094. */
+const CATCH_UP_AT_ONCE = 4;
+/** Can a peer's transcript be a run's: not longer than a seat's can be, and its batch count (bytes 67-68) not above one a tick and the leading ones without (kanban #8094). */
+export function chainCanBeARun(bytes, blockTicks) {
+  if (bytes.length > canonicalMaxBytes(blockTicks) || bytes.length < 69) return false;
+  return ((bytes[67] << 8) | bytes[68]) <= blockTicks + MAX_LEADING_TICKLESS_BATCHES;
+}
+/** A batch's previousHash in its bytes: behind u8 type, u16 version, roundId and entryId (batch.js encodeInputBatch). */
+const PREVIOUS_AT = 67, BATCH_HEAD_BYTES = PREVIOUS_AT + 32;
+/** A chain that skips held batches says so once in this many, so that its walker can give the loop its turn (kanban #8094). */
+const SKIPPED_PER_TURN = 1024;
+/** A peer's chain one batch at a time, from byte 69, each behind its u16 length. It ends at the first that runs past the bytes or does not decode; the marks behind are never read (kanban #8094).
+ * With `after` (the head a seat holds) the batches before the first that follows it are skipped without being decoded: `skipped.n` counts them (a batch's place in the chain picks its signature),
+ * and `null` is yielded once every SKIPPED_PER_TURN of them. */
+export function* chainBatches(bytes, after = null, skipped = { n: 0 }) {
+  const n = (bytes[67] << 8) | bytes[68];
+  let seek = after !== null;
+  for (let i = 0, at = 69; i < n && at + 2 <= bytes.length; i++) {
+    const end = at + 2 + ((bytes[at] << 8) | bytes[at + 1]);
+    if (end > bytes.length) return;
+    if (seek) {
+      if (end - at - 2 < BATCH_HEAD_BYTES) return;
+      let k = 0;
+      while (k < 32 && bytes[at + 2 + PREVIOUS_AT + k] === after[k]) k++;
+      if (k < 32) { at = end; if (++skipped.n % SKIPPED_PER_TURN === 0) yield null; continue; }
+      seek = false;
+    }
+    let b; try { b = decodeInputBatch(bytes.subarray(at + 2, end)); } catch { return; }
+    yield b;
+    at = end;
+  }
+}
 /** The transcript hash (hex) a signed result names, or null for a record that does not decode (kanban #1802). */
 function namedTranscript(record) {
   try { return hex(decodePlayerResult(splitSignedResult(record).body).transcriptHash); } catch { return null; }
@@ -1119,6 +1158,155 @@ export class Verifier {
     const c = mark instanceof Uint8Array ? decodeCheckpoint(splitSignedMark(mark).body) : mark;
     const head = this.round.checkpointHead(roundIdBytes, entryId);
     return hex(c.previousHash) === hex(head.id) && (head.tick === null || c.tick > head.tick);
+  }
+
+  /**
+   * THE MARKS AND RECEIPTS A THRESHOLD GAVE, TAKEN FROM THE PEERS FOR A RE-RUN (kanban #7271, ruled 2026-12-25). One seat that showed a run's final mark to
+   * some seats only, and late, had the honest seats sign two results, and each re-ran what it held: no 5 of 7, the stake went back. Every peer is asked
+   * once, all at once, PEER_WAIT_MS at most. A mark is taken only if it is the next of this seat's own chain, receipts of the threshold of DISTINCT committee
+   * seats verify for it, and round.checkpoint takes it: the session key's signature, every input before its tick held here, none of them lagged by this
+   * seat's own arrival times. No receipt of its own is given for it. -> marks taken
+   */
+  async #takeCarried(roundIdBytes, entryId, contract, { resume = false } = {}) {
+    const committee = new Set(this.round.signerNodes(roundIdBytes).map((k) => hex(k))), need = receiptsNeeded(contract.gameVerifySlots), peers = this.peersOf(roundIdBytes);
+    const held = Math.floor(this.round.checkpoints(roundIdBytes, entryId).bytes.length / SIGNED_CHECKPOINT_BYTES);
+    const [marks, receipts] = await Promise.all([peersCheckpoints(peers, roundIdBytes, entryId, (held + PEER_MARKS_AHEAD) * SIGNED_CHECKPOINT_BYTES),
+      Promise.all(peers.map(async (peer) => {
+        try { const r = await peerFetch(`${peer}/receipts?round=${hex(roundIdBytes)}&entry=${hex(entryId)}`); if (!r.ok) { await dropBody(r); return null; }
+          return await peerBody(r, (held + PEER_MARKS_AHEAD) * Math.max(1, committee.size) * SIGNED_RECEIPT_BYTES); } catch { return null; }   // a peer that is down, slow or too long shows nothing
+      })), resume ? this.#takeBatches(roundIdBytes, entryId, peers, contract.blockTicks) : 0]);
+    const next = new Map();       // parent id -> { mark id -> its bytes }: marks of this entry not held here
+    for (const { body } of marks) for (let at = 0; body && at + SIGNED_CHECKPOINT_BYTES <= body.length; at += SIGNED_CHECKPOINT_BYTES) {
+      const bytes = body.slice(at, at + SIGNED_CHECKPOINT_BYTES);
+      let c; try { c = decodeCheckpoint(splitSignedMark(bytes).body); } catch { break; }
+      if (hex(c.entryId) !== hex(entryId) || hex(c.roundId) !== hex(roundIdBytes)) continue;
+      const id = checkpointId(c), parent = hex(c.previousHash);
+      if (this.round.holdsMark(id)) continue;
+      if (!next.has(parent)) next.set(parent, new Map());
+      const copies = next.get(parent); if (!copies.has(hex(id))) copies.set(hex(id), []); copies.get(hex(id)).push({ c, bytes });
+    }
+    // each committee seat's receipts by mark, unread yet: a peer that sent one that does not verify is read no further (as carryReceipts)
+    const given = new Map(), liars = new Set();
+    let turn = 0;
+    const breathe = async () => { if (++turn % RECEIPTS_PER_TURN === 0) await new Promise((r) => setImmediate(r)); };
+    for (const [from, body] of receipts.entries()) for (let at = 0; body && at + SIGNED_RECEIPT_BYTES <= body.length; at += SIGNED_RECEIPT_BYTES) {
+      const bytes = body.slice(at, at + SIGNED_RECEIPT_BYTES);
+      let r; try { r = decodeCheckpointReceipt(splitSignedReceipt(bytes).body); } catch { break; }
+      const who = hex(r.nodePubkey), id = hex(r.checkpointId);
+      if (!committee.has(who)) continue;
+      if (!given.has(id)) given.set(id, new Map());
+      const by = given.get(id); if (!by.has(who)) by.set(who, []); by.get(who).push({ r, bytes, from });
+      await breathe();
+    }
+    const verified = async (id) => {
+      const out = [];
+      for (const copies of (given.get(id) || new Map()).values()) for (const x of copies) {
+        if (liars.has(x.from)) continue;
+        let ok = false; try { ok = schnorr.verify(splitSignedReceipt(x.bytes).signature, receiptId(x.r), x.r.nodePubkey); } catch { ok = false; }
+        await breathe();
+        if (ok) { out.push(x.bytes); break; }
+        liars.add(x.from);
+      }
+      return out;
+    };
+    const keep = (list) => { for (const x of list) { try { this.round.takeReceipt(x); } catch { /* another body of that seat's receipt is held: nothing to add */ } } };
+    for (const id of this.round.markIds(roundIdBytes, entryId)) if (this.round.receiptCount(id) < need) keep(await verified(hex(id)));
+    let taken = 0;
+    for (;;) {
+      const head = this.round.checkpointHead(roundIdBytes, entryId);
+      let step = false;
+      for (const [id, copies] of next.get(hex(head.id)) || []) {
+        if ((given.get(id) || new Map()).size < need) continue;
+        const by = await verified(id);
+        if (by.length < need) continue;
+        for (const { bytes } of copies) { try { this.round.checkpoint(bytes, { carried: true, resume }); step = true; } catch (e) { console.log(`[rerun] ${hex(entryId).slice(0, 16)}: a mark the committee receipted is not taken: ${e.message}`); } }
+        if (step) { keep(by); taken++; break; }
+      }
+      if (!step) break;
+    }
+    if (taken) console.log(`[rerun] ${hex(entryId).slice(0, 16)}: ${taken} mark(s) with ${need} seats' receipts taken from the peers`);
+    return taken;
+  }
+
+  /**
+   * THE BATCHES THIS SEAT MISSED WHILE IT WAS AWAY, FROM THE PEERS (#8094). A mark is taken only over inputs held here. Nothing is believed: each
+   * batch goes through round.signedBatch, the door of the player's own frames (the session key's signature, the chain head, the next tick, the
+   * prices). The chain most peers serve goes first; a batch that does not verify or follow ends that chain, and the ones before it stay.
+   */
+  async #takeBatches(roundIdBytes, entryId, peers, blockTicks) {
+    const q = `round=${hex(roundIdBytes)}&entry=${hex(entryId)}`, chains = new Map();
+    const read = async (url, headers, cap) => { const r = await peerFetch(url, PEER_WAIT_MS, headers); if (!r.ok) { await dropBody(r); throw new Error(`answered ${r.status}`); } return peerBody(r, cap); };
+    await Promise.all(peers.map(async (peer) => {
+      try {   // held=1: what the peer holds, without a catch-up of its own - two seats would wait for each other
+        const [t, sigs] = await Promise.all([read(`${peer}/transcript?${q}&held=1`, seatReadHeaders(this.round, roundIdBytes, entryId), canonicalMaxBytes(blockTicks)), read(`${peer}/batch-signatures?${q}`, undefined, (blockTicks + MAX_LEADING_TICKLESS_BATCHES) * SIGNED_BATCH_SIGNATURE_BYTES)]);
+        if (!chainCanBeARun(t, blockTicks)) { this.catchUpTooLong = (this.catchUpTooLong || 0) + 1; throw new Error('a chain no run can be'); }
+        const key = hex(sha256(t)); if (!chains.has(key)) chains.set(key, { t, sigs: [] }); chains.get(key).sigs.push(sigs);
+      } catch { /* a peer that is down, slow or too long shows nothing */ }
+    }));
+    const until = Date.now() + CATCH_UP_STORE_MS, W = SIGNED_BATCH_SIGNATURE_BYTES;
+    let taken = 0;
+    for (const { t, sigs } of [...chains.values()].sort((a, b) => b.sigs.length - a.sigs.length || b.t.length - a.t.length)) {
+      await new Promise((r) => setImmediate(r));   // never two chains walked in one turn of the loop
+      const after = this.round.head(roundIdBytes, entryId), head = hex(after), skipped = { n: 0 };
+      let i = -1, found = false, turned = Date.now();
+      for (const b of chainBatches(t, after, skipped)) {
+        if (b) i++;
+        if (Date.now() - turned > CATCH_UP_SLICE_MS) { await new Promise((r) => setImmediate(r)); turned = Date.now(); }
+        if (Date.now() >= until) break;
+        if (!b || !(found ||= hex(b.previousHash) === head)) continue;
+        if (Number(this.round.get(roundIdBytes)?.state) !== 0) break;   // nothing is taken into a round after it closed
+        if (hex(b.entryId) !== hex(entryId) || hex(b.roundId) !== hex(roundIdBytes)) break;
+        let ok = false, why = 'no signature beside it';
+        for (const s of sigs) {
+          const at = skipped.n + i, sig = s.slice(at * W, (at + 1) * W);   // by the batch's place in the whole chain
+          if (sig.length !== W || !sig.some((x) => x !== 0)) continue;
+          try { this.round.signedBatch(joinSignedBatch(encodeInputBatch(b), sig)); ok = true; break; } catch (e) { why = e.message; }
+        }
+        await new Promise((r) => setImmediate(r));
+        turned = Date.now();
+        if (!ok) { console.log(`[catch-up] ${hex(entryId).slice(0, 16)}: a peer's batch at tick ${b.firstTick} is not taken: ${why}`); break; }
+        taken++;
+      }
+    }
+    if (taken) console.log(`[catch-up] ${hex(entryId).slice(0, 16)}: ${taken} batch(es) the player signed taken from the peers`);
+    return taken;
+  }
+
+  /** An open run read for a resume (#8094): the marks a threshold receipted and this seat lacks are taken first. null: not an open round's entry.
+   * EVERY CALL IS ANSWERED BY A PULL THAT STARTED AT OR AFTER IT: per round and entry at most one runs and one follower is promised, which later
+   * callers share; two starts are CATCH_UP_EVERY_MS apart at least. Best effort: at most CATCH_UP_AT_ONCE pulls run on the seat; with no room,
+   * or the round closed meanwhile, no peer is asked and the promise gives 0. Nothing waits for room. */
+  catchUpMarks(roundIdBytes, entryId) {
+    const row = this.round.get(roundIdBytes), now = Date.now();
+    if (!row || Number(row.state) !== 0) return null;   // store.js OPEN = 0
+    const entry = this.round.db.prepare('SELECT round_id FROM entries WHERE entry_id = ?').get(entryId);
+    if (!entry || hex(new Uint8Array(entry.round_id)) !== hex(roundIdBytes)) return null;
+    const key = hex(roundIdBytes) + hex(entryId);
+    this.caughtUp ??= new Map();
+    for (const [k, v] of this.caughtUp) if (!v.pull && !v.next && now - v.ended >= 5000) this.caughtUp.delete(k);
+    let run = this.caughtUp.get(key);
+    if (!run) this.caughtUp.set(key, run = { at: -Infinity, ended: 0, pull: null, next: null });
+    if (run.next) return run.next;   // promised and not started yet: it starts after this call
+    this.catchUpRunning ??= 0;
+    const promised = (async () => {
+      await run.pull;
+      const ms = run.at + CATCH_UP_EVERY_MS - Date.now();
+      if (ms > 0) await new Promise((ok) => { setTimeout(ok, ms).unref?.(); });
+      run.next = null;
+      let asked = false;
+      const start = async () => {
+        const now = this.round.get(roundIdBytes);
+        if (!now || Number(now.state) !== 0) return 0;          // closed while it waited
+        if (this.catchUpRunning >= CATCH_UP_AT_ONCE) return 0;  // no room: no peer is asked
+        this.catchUpRunning++;
+        asked = true;
+        run.at = Date.now();
+        try { return await this.#takeCarried(roundIdBytes, entryId, decodeRoundContract(new Uint8Array(now.contract)), { resume: true }); }
+        finally { this.catchUpRunning--; }
+      };
+      return (run.pull = start().catch(() => 0).finally(() => { run.pull = null; if (asked) run.ended = Date.now(); }));
+    })();
+    return (run.next = promised);
   }
 
   /** The mark a peer holds past this node's chain - checked, never believed. */
@@ -2393,11 +2581,11 @@ export class Verifier {
    * counting against the contract's own slots, so a peer cannot make itself a
    * signer node by answering.
    */
-  gather(roundIdBytes, entryIdBytes) {
-    return timed(`close gather ${hex(entryIdBytes).slice(0, 8)}`, () => this.#gather(roundIdBytes, entryIdBytes), { over: 50 });
+  gather(roundIdBytes, entryIdBytes, { silent } = {}) {
+    return timed(`close gather ${hex(entryIdBytes).slice(0, 8)}`, () => this.#gather(roundIdBytes, entryIdBytes, silent), { over: 50 });
   }
 
-  async #gather(roundIdBytes, entryIdBytes) {
+  async #gather(roundIdBytes, entryIdBytes, silent) {
     const row = this.round.get(roundIdBytes);
     if (row && this.#attested(decodeRoundContract(new Uint8Array(row.contract)))) return { entryId: entryIdBytes, stored: false, why: ATTESTED_NO_RUN };
     if (!row) return { ok: false, why: 'no such round' };
@@ -2431,6 +2619,7 @@ export class Verifier {
     const pending = new Map();      // transcript hash (hex) -> the records naming it, until it is tied to this entry or not
     for (const peer of this.peersOf(roundIdBytes)) {
       let body;
+      if (silent?.has(peer)) { refused++; continue; }   // it gave no answer in this pass (kanban #7802): as a peer that is down
       try {
         const url = `${peer}/results?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`;
         // A PEER THAT IS SLOW IS A PEER THAT IS DOWN, AFTER THIS LONG. The call had no deadline at all, and a close
@@ -2443,7 +2632,7 @@ export class Verifier {
         const said = answer.headers.get('x-no-quorum');
         if (said) noQuorumPeers.push({ peer, outcome: said });
         body = await peerBody(answer, peerResultsCap(committee.length));   // kanban #1634: bounded, as #1550's pulls
-      } catch { refused++; continue; }      // a peer that is down (or answers too much) is not a fault
+      } catch (e) { if (e?.name === 'TimeoutError') silent?.add(peer); refused++; continue; }      // a peer that is down (or answers too much) is not a fault
 
       // THE RECORDS A PEER SENT, CHECKED: every one split, decoded, re-encoded to its own id and checked against the
       // signature under the key it names. This is the continuation after that peer answered, and it is timed because a
@@ -2518,7 +2707,19 @@ export class Verifier {
    * peer's postings, each checked as far as it can be. Idempotent: a signer node that
    * has posted does not post again, and the gather is the same gather.
    */
-  async publish(roundIdBytes, entryIdBytes) {
+  publish(roundIdBytes, entryIdBytes, { silent } = {}) {
+    const key = `${hex(roundIdBytes)}:${hex(entryIdBytes)}`;
+    let running = this.#publishing.get(key);
+    if (!running) {
+      running = this.#publish(roundIdBytes, entryIdBytes, silent).finally(() => this.#publishing.delete(key));
+      this.#publishing.set(key, running);
+    }
+    return running;
+  }
+
+  #publishing = new Map();
+
+  async #publish(roundIdBytes, entryIdBytes, silent) {
     const row = this.round.get(roundIdBytes);
     if (!row) return { ok: false, why: 'no such round' };
     const contract = decodeRoundContract(new Uint8Array(row.contract));
@@ -2594,6 +2795,7 @@ export class Verifier {
     // AND THE OTHER SIGNER NODES' WORD, each checked here, never taken on arrival.
     for (const peer of this.peersOf(roundIdBytes)) {
       let body;
+      if (silent?.has(peer)) continue;
       try {
         const answer = await peerFetch(`${peer}/postings?round=${hex(roundIdBytes)}&entry=${hex(entryIdBytes)}`);
         if (!answer.ok) continue;
@@ -2602,7 +2804,7 @@ export class Verifier {
         // checks, ~48 s per publish). The read is capped at two postings per signer node, and an answer gets one check per signer key at most,
         // none for a key whose posting this seat already holds (a held posting is never replaced)
         body = await peerBody(answer, 2 * Math.max(1, signerNodes.length) * SIGNED_POSTING_BYTES);
-      } catch { continue; }                  // a peer that is down is not a fault
+      } catch (e) { if (e?.name === 'TimeoutError') silent?.add(peer); continue; }   // a peer that is down is not a fault
       const tried = new Set(this.round.postings(roundIdBytes, entryIdBytes).map((x) => hex(x.signerNodePubkey)));
       for (let at = 0; at + SIGNED_POSTING_BYTES <= body.length; at += SIGNED_POSTING_BYTES)
         this.#keepPeerPosting(roundIdBytes, entryIdBytes, body.slice(at, at + SIGNED_POSTING_BYTES), playerPubkey, signerNodes, tried, transcriptHash);
@@ -2867,13 +3069,18 @@ export class Verifier {
     const done = this.round.reruns(roundIdBytes, entryIdBytes).some((r) => hex(r.signerNodePubkey) === hex(this.round.pubkey));
     // A NO-QUORUM ENTRY (kanban #1038) MAY HAVE NO CANONICAL TRANSCRIPT YET: no replay for it until it has, since this is asked again every few seconds on seats already short of time
     let ready = true;
+    const carriedRule = rerunsCarriedMarks(contract.protocolVersion);   // kanban #7271
+    if (joined && !done && carriedRule) await this.#takeCarried(roundIdBytes, entryIdBytes, contract);
     if (joined && !done && contradictedRunId.every((b) => b === 0)) {
       try { this.round.canonicalTranscript(roundIdBytes, entryIdBytes); } catch (e) { ready = false; report.refused.push(e.message); }
       // NOR WHILE A PEER IT CANNOT REACH COULD LENGTHEN THAT TRANSCRIPT (kanban #1060), the rule for a first result (#kept). Measured on seven seats with nobody handing receipts over: a
       // first mark forwarded at the start has its 5 receipts, so four seats signed re-runs over that prefix; the seat back at + 808 s signed over the whole run. Same outcome and
       // score, two transcripts, 4 and 1, VOID at the window's end.
       const down = this.#unreached(roundIdBytes, this.carried.get(`${hex(roundIdBytes)}:${hex(entryIdBytes)}`));
-      if (ready && down && this.#mightGrow(roundIdBytes, entryIdBytes, down)) { ready = false; report.refused.push(`waiting on ${down} signer node(s) whose receipts could lengthen the transcript`); }
+      // NOT FOR EVER (kanban #7271): a seat that showed four others the final mark and went silent, its own receipt withheld, held their re-runs to the window's
+      // end - 2 of 5, the stake went back. Past half the re-run window what the threshold receipted by then is re-run; a seat back before that is still heard
+      const win = windowsOf(contract), heard = carriedRule && BigInt(this.round.now()) >= win.rerunOpenMs + (win.rerunCloseMs - win.rerunOpenMs) / 2n;
+      if (ready && down && !heard && this.#mightGrow(roundIdBytes, entryIdBytes, down)) { ready = false; report.refused.push(`waiting on ${down} signer node(s) whose receipts could lengthen the transcript`); }
     }
     if (joined && !done && ready) {
       const beacon = beaconFor(this.randomnessFor, contract, roundIdBytes, found.entry, entryIdBytes, this.chainFor);

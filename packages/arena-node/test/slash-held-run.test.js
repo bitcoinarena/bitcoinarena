@@ -251,7 +251,8 @@ function world({ bonds = [bondOf(1)], tip = 410, close = CLOSE, seats = PANEL, l
     if (!shelves.has(p.hex)) shelves.set(p.hex, new Set(byProof.keys()));
     s.run = createSlashRelease({ key: p.key, secret: p.secret, networkId: NETWORK_ID_REGTEST, clocks, db, tweakPoint, tipHeight: async () => c.tip, entriesAtTip: async () => census, rawTx: c.rawTx, spenderOf: c.spenderOf,
       unspent: async (t, v) => !!(await c.txOut(t, v)), txOut: c.txOut, fetchProof: async (id) => proofAt(p, toHex(id)), ...(joined.has(p.hex) ? startsRead : {}),
-      judge: Object.assign(async (bytes) => ({ verdict: true, held: byProof.get(toHex(taggedHash('ARENA/v1/SlashProof', bytes))).held }), { read: () => ({ ok: true, roundId: ROUND, contract: of }), ...(ready ? { ready } : {}) }), panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [],
+      // it holds no seating certificate, as on day 30: it says what a proof held only of a slash that has started (kanban #7761)
+      judge: Object.assign(async (bytes, { startHeight = null } = {}) => ({ verdict: startHeight === null ? undefined : true, held: byProof.get(toHex(taggedHash('ARENA/v1/SlashProof', bytes))).held }), { read: () => ({ ok: true, roundId: ROUND, contract: of }), ...(ready ? { ready } : {}) }), panelsOf: () => ({ ok: true, ...panels }), seatsOf: async () => [],
       lossesFor: async () => ({ ok: false, why: 'no table is built here' }), federations: async () => federations, federationsAt: async (h) => { if (h === unreadAt) throw new Error('the records of that height do not read'); return federationsAt ? federationsAt(h) : federations; }, chainTimeAt: async (h) => c.timeOf(h) * 1000,
       lossesOn, roundRules: rules || (() => ({ committee: committee.map((s2) => s2.key), headToHead: true })), ownProofs: async () => own(p),
       portFor: async (fid) => (live.ports ? { peginAddress: async () => `addr-${p.hex}-${fid}` } : null), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: () => {}, urlOf,
@@ -516,7 +517,8 @@ test('an escrow of version 1 reads its holders at the start and the newest thres
   const w = world({ bonds: [bondOf(1, { bare: true, version: 1, over: { entries: [entry] } })], holders: HOLDERS.map(([p]) => p), generations, tip: 440 });
   await w.passAll(2);
   const of = (what) => [...new Set(w.keyReads.filter(([x]) => x === what).map(([, h]) => h))];
-  assert.deepEqual([of('holders'), of('threshold')], [[START], [undefined]]);
+  // holders at the start: who is asked and whose turn it is; at 410, the newest dealing: the generation they sign with (kanban #6184)
+  assert.deepEqual([of('holders'), of('threshold')], [[START, 410], [undefined]]);
 });
 
 /** To the first block a closing of the first bond may be built at, a pass at each block of the window. */

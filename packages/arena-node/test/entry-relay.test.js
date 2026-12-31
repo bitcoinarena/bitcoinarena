@@ -189,3 +189,139 @@ test('a peer\'s view is a list of entries; a peer that holds no such round holds
   assert.equal((await view('http://gone', 'ab')).size, 0);
   await assert.rejects(view('http://bad', 'ab'));
 });
+
+// kanban #6087: an order's entry goes on before the close, its locks only after it
+const orderSeats = () => {
+  const seen = [];   // [method and url, ms]
+  const has = new Set();   // seats that took the entry
+  const { fetcher } = stub((k) => {
+    seen.push([k, Date.now()]);
+    if (k === 'GET http://a/entry') return 200;
+    if (k === 'GET http://b/entry') return has.has('b') ? 200 : 404;
+    if (k === 'POST http://b/entry') { has.add('b'); return 201; }
+    if (k.endsWith('/order-locks')) return k.includes('//a/') ? { status: 200, body: { stake: { s: 1 }, fee: { f: 1 } } } : { status: 200, body: { stake: null, fee: null } };
+    return 201;
+  });
+  const posts = (re) => seen.filter(([k]) => k.startsWith('POST') && re.test(k));
+  return { seen, fetcher, posts, locks: () => posts(/lock$/) };
+};
+
+test('an order goes to a seat without its entry before the close with no lock, and its locks after the close, once', async () => {
+  const s = orderSeats(), r = relay(s.fetcher, { orderLockAfterMs: 120, orderSpreadMs: 0 }), close = Date.now() + 400;
+  r.orderTaken(new Uint8Array(32), '56'.repeat(32), close);
+  r.orderTaken(new Uint8Array(32), '56'.repeat(32), close);
+  await settle();
+  assert.deepEqual(s.posts(/./).map(([k]) => k), ['POST http://b/handout', 'POST http://b/entry']);
+  await new Promise((done) => setTimeout(done, 700));
+  assert.deepEqual(s.locks().map(([k]) => k).sort(), ['POST http://b/fee-lock', 'POST http://b/lock']);
+  for (const [k, at] of s.locks()) assert.ok(at >= close + 110, `${k} ${at - close} ms after the close`);
+  r.orderTaken(new Uint8Array(32), '56'.repeat(32), close);
+  await new Promise((done) => setTimeout(done, 100));
+  assert.equal(s.posts(/\/entry$/).length, 1);
+  assert.equal(s.locks().length, 2);
+});
+
+test('an order taken after its close hands on only its locks', async () => {
+  const s = orderSeats();
+  relay(s.fetcher, { orderLockAfterMs: 0, orderSpreadMs: 0 }).orderTaken(new Uint8Array(32), '78'.repeat(32), Date.now() - 1000);
+  await settle();
+  assert.ok(!s.seen.some(([k]) => k.endsWith('/entry') && k.startsWith('GET')));
+  assert.equal(s.locks().length, 2);
+});
+
+test('an order\'s entry is tried up to three times at a seat, never after the close', async () => {
+  let n = 0;
+  const { fetcher } = stub((k) => { if (k === 'GET http://b/entry') { n++; throw new Error('fetch failed'); } return k.endsWith('/entry') ? 200 : { status: 200, body: {} }; });
+  relay(fetcher, { orderLockAfterMs: 60000 }).orderTaken(new Uint8Array(32), '9a'.repeat(32), Date.now() + 60000);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.equal(n, 3);
+  n = 0;
+  let now = 1000;
+  const late = stub((k) => { if (k === 'GET http://b/entry') { n++; now = 5000; throw new Error('fetch failed'); } return 200; });
+  relay(late.fetcher, { orderLockAfterMs: 60000, nowMs: () => now }).orderTaken(new Uint8Array(32), 'bc'.repeat(32), 4000);
+  await new Promise((done) => setTimeout(done, 200));
+  assert.equal(n, 1);
+});
+
+test('control: a plain pick\'s locks go with its entry, before the close', async () => {
+  const s = orderSeats();
+  relay(s.fetcher).entryTaken(new Uint8Array(32), 'de'.repeat(32), Date.now() + 60000);
+  await settle();
+  assert.equal(s.locks().length, 2);
+});
+
+// kanban #6087: an order's pass after its close. A close behind us and no wait after it: the pass runs at once
+const orderPass = async (b, n = 1) => {
+  const count = {}, posts = [];
+  const { asked, fetcher } = stub((k) => {
+    if (k.includes('//a/')) return { status: 200, body: { stake: { s: 1 }, fee: { f: 1 } } };
+    const door = k.replace('http://b/', '');
+    count[door] = (count[door] || 0) + 1;
+    if (door.startsWith('POST')) posts.push(door.replace('POST ', ''));
+    return b(door, count[door]) ?? (door === 'GET order-locks' ? 404 : 201);
+  });
+  const r = relay(fetcher, { orderLockAfterMs: 0, orderSpreadMs: 0, orderAgainMs: 30 });
+  for (let i = 0; i < n; i++) r.orderTaken(new Uint8Array(32), '78'.repeat(32), Date.now() - 1000);
+  let seen; do { seen = asked.length; await new Promise((x) => setTimeout(x, 150)); } while (asked.length !== seen);
+  return { posts, gets: count['GET order-locks'] || 0 };
+};
+
+test('#6087: an order\'s fee lock goes first, and the stake only once the fee is there', async () => {
+  const { posts } = await orderPass((door, nth) => (door === 'POST fee-lock' && nth === 1 ? 503 : undefined));
+  assert.deepEqual(posts, ['fee-lock', 'fee-lock', 'lock']);
+});
+
+test('#6087: a fee lock refused for good (400) does not hold the stake back', async () => {
+  const { posts, gets } = await orderPass((door) => (door === 'POST fee-lock' ? 400 : undefined));
+  assert.deepEqual(posts, ['fee-lock', 'lock']);
+  assert.equal(gets, 1);
+});
+
+test('#6087: a seat still short after the tries is come back to once; a fee refused to the end lets the stake go then', async () => {
+  const { posts, gets } = await orderPass((door) => (door === 'POST fee-lock' ? 409 : undefined));
+  assert.deepEqual(posts, [...Array(6).fill('fee-lock'), 'lock']);
+  assert.equal(gets, 6);
+});
+
+test('#6087: a seat that answers nothing is asked 3 times, once more 3 times, and no more', async () => {
+  const { posts, gets } = await orderPass(() => 503);
+  assert.equal(gets, 6);
+  assert.deepEqual(posts, []);
+});
+
+test('#6087: 2,000 orders of one round stand in one line: at most 8 passes at a time, all done', { timeout: 60000 }, async () => {
+  let open = 0, peak = 0, asks = 0;
+  const done = new Set();
+  const fetcher = async (url) => { asks++; open++; peak = Math.max(peak, open); done.add(new URL(url).searchParams.get('entry')); await new Promise((r) => setTimeout(r, 3)); open--; return new Response('{"stake":{"a":1},"fee":{"a":1}}', { status: 200 }); };
+  const r = createEntryRelay({ peersOf: () => [1, 2, 3, 4, 5, 6].map((i) => `http://s${i}`), entryOf: () => null, handoutOf: () => null,
+    locksOf: () => ({ stake: { a: 1 }, fee: { a: 1 } }), fetcher, log: () => {}, orderLockAfterMs: 0, orderSpreadMs: 100 });
+  for (let i = 0; i < 2000; i++) r.orderTaken('r', i.toString(16).padStart(64, '0'), Date.now() - 1000);
+  const end = Date.now() + 45000;
+  while ((asks < 12000 || open) && Date.now() < end) await new Promise((x) => setTimeout(x, 50));
+  assert.equal(asks, 12000);
+  assert.equal(done.size, 2000);
+  assert.ok(peak <= 8 * 6, `asks open at once: ${peak}`);
+});
+
+test('#6087: the passes of orders that closed together start spread out, not all at once', async () => {
+  const started = new Set();
+  const fetcher = async (url) => { started.add(new URL(url).searchParams.get('entry')); return new Response('{"stake":{"a":1},"fee":{"a":1}}', { status: 200 }); };
+  const r = createEntryRelay({ peersOf: () => ['http://s'], entryOf: () => null, handoutOf: () => null,
+    locksOf: () => ({ stake: { a: 1 }, fee: { a: 1 } }), fetcher, log: () => {}, orderLockAfterMs: 0, orderSpreadMs: 4000 });
+  for (let i = 0; i < 40; i++) r.orderTaken('r', i.toString(16).padStart(64, '0'), Date.now() - 1000);
+  await new Promise((x) => setTimeout(x, 1000));
+  assert.ok(started.size > 0 && started.size < 40, `started within a quarter of the spread: ${started.size} of 40`);
+});
+
+const orderRun = async (peersAt) => {
+  let asks = 0, looks = 0; const posts = [];
+  const fetcher = async (u, o = {}) => { asks++; if (o.method === 'POST') { posts.push(String(u)); return new Response('ok', { status: 201 }); } return new Response(JSON.stringify({ stake: null, fee: null }), { status: 200 }); };
+  const r = createEntryRelay({ peersOf: () => (++looks >= peersAt ? ['http://p1'] : []), entryOf: () => new Uint8Array(4), handoutOf: () => null,
+    locksOf: () => ({ stake: { a: 1 }, fee: { a: 2 } }), fetcher, log: () => {}, afterMs: 0, spreadMs: 0, againMs: 5, orderLockAfterMs: 0, orderSpreadMs: 0, orderAgainMs: 50 });
+  const close = Date.now() - 1000;
+  r.orderTaken('r', 'aa'.repeat(32), close); await new Promise((g) => setTimeout(g, 400));
+  r.orderTaken('r', 'aa'.repeat(32), close); await new Promise((g) => setTimeout(g, 400));
+  return { asks, looks, posts: posts.length };
+};
+test('kanban #6087 control: peers known at once, both locks are posted', async () => { const x = await orderRun(1); assert.ok(x.posts >= 2); });
+test('kanban #6087: no peers known at the first look: the order is come back to', async () => { const x = await orderRun(2); assert.ok(x.posts >= 2, JSON.stringify(x)); });

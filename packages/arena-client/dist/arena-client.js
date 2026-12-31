@@ -523,6 +523,10 @@ const OBJECTION_THRESHOLD_VERSION = 43;
 const objectsAtThreshold = (v) => { const n = Number(v); return Number.isInteger(n) && n >= OBJECTION_THRESHOLD_VERSION; };
 const PLAYER_SIGNED_ENTRY_VERSION = 43;
 const signsPaidEntry = (v) => { const n = Number(v); return Number.isInteger(n) && n >= PLAYER_SIGNED_ENTRY_VERSION; };
+const RERUN_CARRIED_MARKS_VERSION = 43;
+const rerunsCarriedMarks = (v) => { const n = Number(v); return Number.isInteger(n) && n >= RERUN_CARRIED_MARKS_VERSION; };
+const LOCK_OUTLIVES_ROUND_VERSION = 43;
+const locksOutliveRound = (v) => { const n = Number(v); return Number.isInteger(n) && n >= LOCK_OUTLIVES_ROUND_VERSION; };
 const SLASH_HELD_VERSION = 44;
 const runsSlashHeld = (v) => Number.isInteger(v) && v >= SLASH_HELD_VERSION;
 const CENSUS_KEY_VERSION = 25;
@@ -17219,7 +17223,12 @@ const SERVED_LONE_FINALS_MAX = 360;   // kept exported for older imports; no lon
 const SERVED_FAILED_MAX = 64;
 const SERVED_CHECKS_MAX = 1024;
 const SERVED_ANSWER_BYTES_MAX = 32 * 1024 * 1024;
-function mergeServedRounds(held, { own = true, bonded = null, drawn = null } = {}) {
+const contractThreshold = (bytes) => {
+  if (!(bytes instanceof Uint8Array)) return null;
+  try { const c = decodeRoundContract(bytes); const t = Math.min(receiptsNeeded(c.gameVerifySlots), receiptsNeeded(c.settlementSlots)); return Number.isInteger(t) ? t : null; }
+  catch { return null; }
+};
+function mergeServedRounds(held, { own = true, bonded = null, drawn = null, strict = false } = {}) {
   const hx = (b) => toHex(b);
   const rounds = new Map(), conflicts = new Set(), need = new Map();
   (held || []).forEach((seat, at) => {
@@ -17231,11 +17240,15 @@ function mergeServedRounds(held, { own = true, bonded = null, drawn = null } = {
       if (seen.has(k)) continue;                              // kanban #2239: one answer names a round once
       seen.add(k);
       if (bonded && !r.committee.every((k) => bonded.has(hx(k)))) continue;   // kanban #1896: only bonded nodes are a committee
-      if (typeof drawn === 'function' && !(own && at === 0)) {   // kanban #3147: the committee is the census draw, or the copy does not count
-        let set = null;
+      const mine = own && at === 0;
+      if (typeof drawn === 'function' && (!mine || strict)) {   // kanban #3147: the committee is the census draw, or the copy does not count
+        let set = null, min = null;
         try { set = drawn(r.roundId, r.contract instanceof Uint8Array ? r.contract : null); } catch { set = null; }
-        if (set && !(set instanceof Set) && set.keys instanceof Set) { if (Number.isInteger(set.threshold)) need.set(hx(r.roundId), Math.max(need.get(hx(r.roundId)) || 0, set.threshold)); set = set.keys; }
-        if (!(set instanceof Set) || !r.committee.every((k) => set.has(hx(k)))) continue;
+        if (set && !(set instanceof Set) && set.keys instanceof Set) { if (Number.isInteger(set.threshold)) min = set.threshold; set = set.keys; }
+        if (mine && !(set instanceof Set)) min = contractThreshold(r.contract);
+        const passes = set instanceof Set ? r.committee.every((k) => set.has(hx(k))) : mine && min !== null;
+        if (min !== null && (passes || !strict)) need.set(hx(r.roundId), Math.max(need.get(hx(r.roundId)) || 0, min));
+        if (!passes) continue;
       }
       const committee = [...new Set(r.committee.map(hx))].sort().join();
       if (!rounds.has(k)) rounds.set(k, { roundId: r.roundId, copies: new Map(), finals: new Map(), sources: new Map(), own: false });
@@ -19261,7 +19274,7 @@ function verifyFederationRecord(bytes, { census, verify, inviteFederationId, net
   }
   const need = wanted ? thresholdOf(Math.max(r.nominal, wanted.size)) : thresholdOf(r.nominal);
   if (signers.size < need)
-    return { ok: false, why: `${signers.size} of its bonded guardians signed it, and a record needs ${need}${need > r.threshold ? ` (the federation's config names ${wanted.size} guardians, the record ${r.nominal})` : ''}` };
+    return { ok: false, short: true, why: `${signers.size} of its bonded guardians signed it, and a record needs ${need}${need > r.threshold ? ` (the federation's config names ${wanted.size} guardians, the record ${r.nominal})` : ''}` };
   return { ok: true, record: r, status: nameOf(FEDERATION_STATUS, r.status), signers: signers.size, id, keyed: !!wanted };
 }
 
@@ -20846,6 +20859,15 @@ const KNOWN_GOOD_FEDERATIONS = Object.freeze({
       'ba8f85d114b78e907e72f9379b49af8b841771723d849eccc33b7a0f40cf3827',
       'f4bfe620527f1b8da832e9ec2ef8cafa2bee6742a6e1189559c7f8db0bcbe17c',
       'fefa194553c5ccbd851be273a407bfd2d9d11655539f1c2c6d10c88e960be391',
+    ]),
+    configKeys: Object.freeze([
+      '027acbeac63a5e1e54cd4048b2372d9c05caa7c5ffca3d0d8b59b1fc0884cf812b',
+      '03610d2cdca659586689edc7de39aab459f21c5cc691d2cff2a4fb12446b2226df',
+      '0332875f35309d6ef7d3b1eb782d803189e42edd6f815c9a7931e99cff06e85ee8',
+      '03884c3aafcb6f2a68f4f0c2669532241dbcbb622fd5ff0c0845b758aa9894be7b',
+      '02f750bda3f62018f37cd45ac03ee6e539f53a8b145cf26cf5ef2bbe9e8090375e',
+      '03d5131f38a6105f69b08a393fefddec929eb16056a790647d18406035486526a8',
+      '03c864c9b73c4d9b7878798a25a52b5fd695b2ff707d994c5c9a5fc3baca5eb023',
     ]) }),
   'b18947f085d40df3ce4bc8ac64df9c45256223e88fe7fdbdebf3eae13fb10b73': Object.freeze({ name: 'Arena testnet4 B', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true,
     guardianNodes: Object.freeze([
@@ -20856,6 +20878,15 @@ const KNOWN_GOOD_FEDERATIONS = Object.freeze({
       'd5faf2946cc032c329438131c3266e9c5fe6c2ecee5df853c3a854265ad7022a',
       'dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c',
       'ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986',
+    ]),
+    configKeys: Object.freeze([
+      '020c1548922b6613cab43f15389aedb929bd82d639efadcabf92a94e2bcba8c1f0',
+      '022471a7207a644456b24f3fdeb46f5e8e3152d4c5b2f9cf70f0d3775fd45af2a1',
+      '023e91d0fba12fb648f06d1ed8b3c007e58767478b0f65e658472769adda925bbb',
+      '03d446be3eb279df4dbfa5372839899e7440180ef598debc916b1bdaf6c3a6ad75',
+      '03debc8eb5b4b40dd2901dd8d125aa3da0c11a78d3a556632bc70b1a3ee7d98201',
+      '02de4a995238260202f012f83c723f7399828a59ad8a48e89fc2cc7e9f6588519f',
+      '03356d3d4a29da40be1584c15f5d26288f064038f66f4cd65328cdc7503b73ea65',
     ]) }),
   '4dc88be70830d3619fd8742eaf639ab297774850cc68a203aad5b10a21e1fe98': Object.freeze({ name: 'Arena testnet4 B2', network: 'testnet4', nominal: 7, threshold: 5, noNewDeposits: true, noNewRounds: true,
     guardianNodes: Object.freeze([
@@ -20866,6 +20897,15 @@ const KNOWN_GOOD_FEDERATIONS = Object.freeze({
       'c6d5d34b071f72323dc6dd7df5aee33833602a17f8dbd41e3920b14e37817bfa',
       'dc5194be7f23613c391e6572e84d4688d11dbe3320c9f602e91fa762e4ae4c5c',
       'ef11d0993785740958c540fcd946a12af3e330432348e6bf8d63c74e8e001986',
+    ]),
+    configKeys: Object.freeze([
+      '03f2a8d71441619e8a573a1ae51bacf5024b9cbc504d18c0b2266c78da536f7708',
+      '02a6c454e2b4d76e32021144b7655fc5ae484d2aedc5c9655cce989bd132baa0c1',
+      '03c33da74b2215be8527c584970aa1b97127427b3677e24e2951e99eed96c0dff7',
+      '033d8c8a8fab23cabd6be82950bea9bec00487f64fd90520d04417703d8a22d290',
+      '02de69959c4fd36bd1d33bebea4ed969c509b2d78c52af855d3c4c661a5bc99d72',
+      '02617d240c5b998f0eb7ae78de416136fa2d8c24b0d5354909f215569aae1ffcfa',
+      '03b1556402ad38ab9e1560a34a98b3bf91d47250df6169ba7dc29a4981085eba63',
     ]) }),
   [toHex(TEST_FEDERATION_ID)]: Object.freeze({ name: 'regtest test federation', network: 'regtest', nominal: 4, threshold: 3 }),
 });
@@ -20886,9 +20926,26 @@ const guardianNodesOf = (federationId) => {
   const known = knownFederation(federationId instanceof Uint8Array ? toHex(federationId) : federationId);
   return (known && known.guardianNodes) || null;
 };
+const configKeysOf = (federationId) => {
+  const known = knownFederation(federationId instanceof Uint8Array ? toHex(federationId) : federationId);
+  return (known && known.configKeys) || null;
+};
+const otherThanPinned = (pinned, keys) => Array.isArray(keys) && keys.length > 0
+  && (keys.length !== pinned.length || keys.some((k, i) => (k instanceof Uint8Array ? toHex(k) : String(k).toLowerCase()) !== pinned[i]));
 function guardianCensus(federationId, census, nodesOf = guardianNodesOf) {
   const nodes = nodesOf(federationId);
   return nodes ? (census || []).filter((e) => e && e.pubkey && nodes.includes(toHex(e.pubkey))) : census;
+}
+function namesGuardian(entries, nodePubkey, federationId, peerKey) {
+  const hex = (x) => (typeof x === 'string' ? x.toLowerCase() : x ? toHex(x) : '');
+  return (entries || []).some((b) => b && hex(b.pubkey || (b.advert && b.advert.nodePubkey)) === hex(nodePubkey)
+    && ((b.advert && b.advert.guardianOf) || []).some((g) => hex(g.federationId) === hex(federationId) && hex(g.guardianKey) === hex(peerKey)));
+}
+function pinnedThreshold(federationId, nodesOf = guardianNodesOf) {
+  const nodes = nodesOf(federationId);
+  if (!nodes) return null;
+  const known = knownFederation(federationId instanceof Uint8Array ? toHex(federationId) : federationId);
+  return known && known.guardianNodes ? known.threshold : thresholdOf(nodes.length);
 }
 const knownFederation = (hex) => KNOWN_GOOD_FEDERATIONS[String(hex || '').toLowerCase()] || null;
 

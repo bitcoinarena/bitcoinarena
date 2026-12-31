@@ -18,7 +18,7 @@ import { scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { SLASH_PAYOUT_BATCH_BLOCKS, slashClaimDigest } from '../../arena-protocol/src/served-file.js';   // spec ruling #5239 R3
-import { gatherCensusSignature } from './census-sign.js';
+import { gatherCensusSignature, signingGeneration } from './census-sign.js';
 import { closingWait } from './served-file-claims.js';
 
 /** Blocks read at a time for what spent an escrow, for how long at one ask, and payments of a missed payout asked for at once. */
@@ -50,7 +50,7 @@ const ALREADY = /txn-same-nonwitness-data-in-mempool|already in (the )?(mempool|
  * `relayFloor()` the least sat/vB this seat's own node relays now (null: not known).
  * `payoutOf`'s `before` is what `beside` reads, its `feeSats` what a spend costs. Everything else as slash-release-run hands its runs.
  */
-export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx = async () => null, spenderOf = null, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
+export function createServedFilePayout({ generationAt = () => null, asker = null, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx = async () => null, spenderOf = null, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
   fetchFn = fetch, send, confirmedOf, payoutOf, claims = null, now = Date.now, log = () => {}, chainTimeAt = null, relayFloor = null }) {
   db.exec(`CREATE TABLE IF NOT EXISTS sf_payouts (start TEXT NOT NULL, seq INTEGER NOT NULL, escrow_in TEXT NOT NULL, txid TEXT NOT NULL, paid TEXT NOT NULL, change_vout INTEGER, change_value INTEGER, closing INTEGER NOT NULL,
     sent TEXT, PRIMARY KEY (start, seq))`);
@@ -181,7 +181,9 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
    * one block (spec ruling 21339 point 3): of the holders of two payouts at least one honest one is in both. `leg` the escrow the payout spends, still unspent. It holds
    * SLASH_PAYOUT_BATCH_BLOCKS blocks from the first payout of that leg with the ticket: one that never lands keeps nobody waiting.
    */
-  const asking = new Map();   // start -> { leg, tickets, request }
+  const asking = new Map();   // start -> { leg, tickets }
+  // THIS SEAT'S OWN ASK, KNOWN IN THE COPIES THE GATHER HANDS ON (kanban #6184): a spread keeps a Symbol, JSON sends none, so no ask from another seat carries it
+  const OWN_ASK = Symbol('own served-file payout ask');
   const signedOf = (start, leg, tip) => {
     const first = new Map(), now = asking.get(start);
     for (const r of rowsOf(start)) if (r.escrow_in === leg && r.signed_at !== null) for (const p of JSON.parse(r.paid)) if (!first.has(p.ticket)) first.set(p.ticket, r.signed_at);
@@ -332,11 +334,11 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
       const holders = (await holdersOf(toHex(ctx.censusKey), ctx.h.height)).map((x) => x.key);
       const threshold = thresholdOf(toHex(ctx.censusKey));
       if (!threshold) continue;
-      const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId, atHeight: tip, ...(b.claims && { claims: b.claims }), ...(telling.has(ctx.start) && { missed: telling.get(ctx.start) }) };
+      const request = { kind: 'served-file-payout', start: ctx.start, escrow: w.cur.name, outputsId: b.outputsId, atHeight: tip, ...(b.claims && { claims: b.claims }), ...(telling.has(ctx.start) && { missed: telling.get(ctx.start) }), [OWN_ASK]: true };
       if (signedBeside(b, before.list, tip)) { log(`[served-file] the payout of ${ctx.start.slice(0, 16)} waits: ${SIGNED_BESIDE}`); continue; }
-      asking.set(ctx.start, { leg: w.cur.name, tickets: b.paid.map(String), request });
+      asking.set(ctx.start, { leg: w.cur.name, tickets: b.paid.map(String) });
       let txid = null;
-      const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own: heldKey(ctx.censusKey) ? signer() : null, fetchFn })
+      const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: ctx.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), generation: await signingGeneration({ keyHex: toHex(ctx.censusKey), generationAt, holdersOf, urlOf, me }), own: heldKey(ctx.censusKey) ? signer() : null, fetchFn })
         .then((x) => { if (x.ok) txid = keep(ctx, w, b, tip); return x; }).finally(() => asking.delete(ctx.start));
       tellNext(ctx.start, got.refused || []);
       if (!got.ok) {
@@ -394,7 +396,7 @@ export function createServedFilePayout({ asker = null, me, clocks, db, tweakPoin
       return { ok: false, ...(refusal || { why: b.ok ? 'this seat\'s own list builds other outputs' : b.why }) };
     }
     if (signedBeside(b, before.list, tip)) return { ok: false, why: SIGNED_BESIDE };
-    if (asking.get(ctx.start)?.request !== request) keep(ctx, w, b, tip);   // its own ask is a row once enough signed: its share alone went to nobody
+    if (!request[OWN_ASK]) keep(ctx, w, b, tip);   // its own ask is a row once enough signed: its share alone went to nobody
     return { ok: true, digest: b.digest, publicKey: ctx.censusKey };
   }
   const list = (start) => rowsOf(start).map((r) => ({ seq: r.seq, txid: r.txid, sent: r.sent, paid: JSON.parse(r.paid), closing: !!r.closing }));

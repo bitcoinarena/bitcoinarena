@@ -31,7 +31,7 @@ import { carrierMarginOf, carrierPayoutFeeOf } from '../../arena-protocol/src/sl
 import { serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { fromHex, taggedHash, toHex } from '../../arena-protocol/src/hash.js';
-import { gatherCensusSignature } from './census-sign.js';
+import { gatherCensusSignature, signingGeneration } from './census-sign.js';
 import { answersUpTo } from './peer-read.js';
 import { peerAnswer, peerRows } from '../../arena-protocol/src/peer-answer.js';
 import { createSlashEscrow } from './slash-escrow-run.js';
@@ -653,7 +653,7 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
     // no key without a value: the filer signs the ask's own keys, and JSON drops an empty one
     const request = { kind: 'fallback', start: info.start, proof: toHex(info.bytes), tableId: toHex(b.tableId), ...(b.claims && { claims: b.claims }) };
     const own = heldKey(e.advert.censusKey) ? signer() : null;
-    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: e.advert.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), own, fetchFn });
+    const got = await gatherCensusSignature({ asker, request, digest: b.digest, publicKey: e.advert.censusKey, threshold, urls: holders.filter((k) => k !== me).map(urlOf).filter(Boolean), generation: await signingGeneration({ keyHex, generationAt, holdersOf, urlOf, me }), own, fetchFn });
     if (!got.ok) { if (b.claims && servedFileClaims) await servedFileClaims.learn(toHex(info.proofId), got.refused || []); return got; }
     const { raw, txid } = signedHoldSpend({ spend: b.spend, witness: fallbackWitness({ hold, signature: got.signature }) });
     let sent;
@@ -910,14 +910,14 @@ export function createSlashRelease({ servedFilePayoutOf = () => null, servedFile
   let peers = [];                                 // the census' node keys at the last pass: whom an earlier table is asked of
   // WHAT A SLASH LEFT IN ESCROW (RULED 2026-11-03, kanban #1085): slash-escrow-run.js, on this run's reads
   // WHAT A SLASH WITH NO ROUND LEFT IN ESCROW pays the liquidation's claims (kanban #1093 part 2, ruling #1111): liquidation-escrow-run.js, on this run's reads
-  const liquidation = createLiquidationEscrow({ asker, secret, me, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
+  const liquidation = createLiquidationEscrow({ generationAt, asker, secret, me, networkId, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, reserveKeyOf, claimsOf, now, stepMs, log, confirmedOf, fallbackRank, getJson, marginMsat: carrierMarginMsat,
     payoutFeeMsat: carrierPayoutFeeMsat });
   const escrow = createSlashEscrow({ asker, secret, me, clocks, db, tweakPoint, tipHeight, entriesAtTip, txOut, fetchProof, judge, panelsOf, seatsOf, holdersOf, heldKey, thresholdOf, signer, urlOf,
     fetchFn, send, portFor, scriptOf, federationsAt, retired, now, stepMs, log, confirmedOf, peers: () => peers, fallbackRank, getJson, askPeers, payOn,
     generationAt, startedAtTip: () => heldNow(), lacksStart: startRows.lacksStart, chainTimeAt, lossesOn, roundRules, ownProofs, rawTx, spenderOf });
   // A SERVED_FOREIGN_FILE ESCROW PAYS THE STAKES BACK (kanban #4894, served-file-payout-run.js), on this run's reads
-  const servedFile = createServedFilePayout({ asker, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx, spenderOf, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
+  const servedFile = createServedFilePayout({ generationAt, asker, me, clocks, db, tweakPoint, tipHeight, txOut, rawTx, spenderOf, fetchProof, judge, holdersOf, heldKey, thresholdOf, signer, urlOf, fetchFn, send, confirmedOf,
     payoutOf: servedFilePayoutOf, claims: servedFileClaims, now, log, chainTimeAt, relayFloor });
   const unhandled = new Set();                    // starts whose offence no loss rule reads: dropped once (pass)
   const unbuilt = new Set();                      // starts whose hold this seat could not rebuild, as said in its log

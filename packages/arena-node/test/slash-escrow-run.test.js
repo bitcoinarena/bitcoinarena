@@ -24,7 +24,8 @@ import { taggedHash, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { tweakPoint } from '../src/curve.js';
 import { createCensusSigner } from '../src/census-sign.js';
 import { censusKeyWork } from '../src/census-key-work.js';
-import { createSlashRelease } from '../src/slash-release-run.js';
+import { gathersOf, handedOver } from './census-sign-gathered.js';
+const { createSlashRelease } = await import('../src/slash-release-run.js');   // after the spy above
 
 // every signature check that reaches libsecp256k1 (schnorr.js asks this module each time)
 const secp = createRequire(new URL('../src/schnorr.js', import.meta.url))('tiny-secp256k1'), checkOnce = secp.verifySchnorr;
@@ -122,7 +123,7 @@ function chain(tip) {
  * A WORLD OF SEATS: `who` [{ p, shares? }] each with its own store and run on one chain. `ports()` says whether a seat has a federation client (it carries only then);
  * `federationsAt(h)` the reserves' view on the records at h; `losses` what the round's players lost.
  */
-function world({ who, holders = [], hold, tip, ports = () => true, federationsNow = () => FULL, federationsAt = () => FULL, deviant = [], losses = [[player, LOSS]], stepMs = 0, floats = new Map(), seatsNow = () => [seat.hex] }) {
+function world({ who, holders = [], hold, tip, ports = () => true, federationsNow = () => FULL, federationsAt = () => FULL, deviant = [], losses = [[player, LOSS]], stepMs = 0, floats = new Map(), seatsNow = () => [seat.hex], generationAt = undefined }) {
   const start = startOf(hold);
   const c = chain(tip);
   c.add(start.hex, 0, BOND, hold.script, START_HEIGHT);
@@ -145,7 +146,7 @@ function world({ who, holders = [], hold, tip, ports = () => true, federationsNo
     ...[seat, ...others, ...A, ...B].map((p, i) => ({ pubkey: p.key, txid: b32(10 + i), vout: 0, bondSats: String(BOND), advert }))];
   const live = { entries };
   const rawTx = async (txid) => (txid === start.hex ? start.raw : txid === display(feeCoin.txid) ? feeFunding : c.rawTx(txid));
-  const holderList = holders.map(([p, xs]) => ({ key: p.hex, shares: xs.length }));
+  const holderList = holders.map(([p, xs]) => ({ key: p.hex, shares: xs.length, ...(generationAt && { ids: xs }) }));
   for (const { p, xs = [] } of who) {
     const shares = xs.length ? { shares: new Map(xs.map((x) => [x, dealt.share(x)])) } : null;
     let made = 0;
@@ -174,7 +175,7 @@ function world({ who, holders = [], hold, tip, ports = () => true, federationsNo
       lossesFor: async () => ({ ok: true, losses: new Map(losses.map(([q, l]) => [q.hex, l])), entryIds: new Map(losses.map(([q], i) => [q.hex, b32(0x31 + i)])) }),
       federations: async () => (deviant.includes(p.hex) ? federationsNow().map((f) => ({ ...f, reserveSats: '0' })) : federationsNow()), federationsAt: async (h) => federationsAt(h),
       portFor: async (fid) => (ports(p) ? portOf(fid) : null), scriptOf: scriptOfAddress, reserveKeyOf: async (fid) => reserveKey(fid), keepReserveRow: (row) => kept.push({ carrier: p.hex, row }), urlOf,
-      heldKey: (k) => (shares && toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holderList : []),
+      heldKey: (k) => (shares && toHex(k) === census.hex ? shares : null), thresholdOf: (k) => (k === census.hex ? THRESHOLD : null), holdersOf: async (k) => (k === census.hex ? holderList : []), generationAt,
       signer: () => s.signer, send: c.send, stepMs, fetchFn });
     s.signer = createCensusSigner({ key: p.key, work: censusKeyWork, held: (k) => (shares && toHex(k) === census.hex ? shares : null), rosterOf: () => ({ total: 8, threshold: THRESHOLD }), check: (request) => s.run.checkOther(request) });
     seats.set(p.hex, s);
@@ -575,4 +576,24 @@ test('a carrier whose own table differed pays on for the table that confirmed, a
   const before = w.paid.length;
   await w.run(A[0]).carry();
   assert.equal(w.paid.length, before);
+});
+
+test('the census key\'s spend of a slash escrow is asked with the generation its holders sign with (kanban #6184)', async () => {
+  let carriersOn = false;
+  const before = gathersOf('escrow').length;   // the cases above ask too
+  const w = world({ who: LAYOUT.map(([p, xs]) => ({ p, xs })), holders: LAYOUT, hold: releaseHold, tip: START_HEIGHT + clocks.fallbackBlocks - 1, ports: () => carriersOn, generationAt: () => ({ epoch: 3, height: 1 }) });
+  await w.passAll();
+  assert.equal(w.c.mempool.length, 1, 'the fallback went out');
+  w.c.mine();
+  w.live.entries = w.live.entries.filter((e) => !e.hold);
+  const conf = w.c.tip;
+  carriersOn = true;
+  w.c.tip = conf + clocks.fallbackBlocks - 2;
+  await w.passAll(); await w.passAll();
+  w.c.tip = conf + clocks.fallbackBlocks - 1;
+  const out = await w.passAll();
+  assert.equal(w.c.mempool.length, 1, `the census key spent it: ${JSON.stringify(out.map((x) => x.why))}`);
+  const mine = gathersOf('escrow').slice(before);
+  assert.ok(mine.length, 'the spend was asked for');
+  for (const g of mine) handedOver(g, { epoch: 3, layout: LAYOUT.map(([p, xs]) => [p.hex, xs]), urlOf: (k) => `http://seat-${k}` });
 });

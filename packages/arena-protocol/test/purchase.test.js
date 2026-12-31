@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
-import { encodePurchase, decodePurchase, purchaseId, purchaseOutputs, purchaseStands, PURCHASE_SHARE_VERSION } from '../src/purchase.js';
+import { encodePurchase, decodePurchase, purchaseId, purchaseOutputs, purchaseStands, PURCHASE_SHARE_VERSION, PURCHASE_SERIES_LAYOUT, PURCHASE_DRAWN_LAYOUT_ENDS } from '../src/purchase.js';
 import { itemPriceFor, ITEM_DEV_SHARES } from '../src/items.js';
 import { ITEMS_VERSION } from '../src/constants.js';
 import { SERVED_WINDOW_MS } from '../src/served-nodes.js';
@@ -111,4 +111,21 @@ test('a purchase at a lower share stands; one naming a lower share and paying an
   assert.equal(odd[at], 30, 'the share byte follows the price');
   const bad = Uint8Array.from(odd); bad[at] = 25;
   assert.throws(() => decodePurchase(bad), /names a developers' share below 50 %/);
+});
+
+test('layout 38 (kanban #7598): the fields of 37 under its own number, so it is another record with another id', () => {
+  const terms = { devsPct: 30, gameId: b32(0x9a), reserveKey: pk33(0x31), drawn: true };
+  const old = bought(terms, 30), p = bought({ ...terms, series: true }, 30);
+  const bytes = encodePurchase(p), back = decodePurchase(bytes);
+  assert.equal(PURCHASE_SERIES_LAYOUT, 38);
+  assert.deepEqual([bytes[1], bytes[2]], [0, 38], 'the number stands in the hashed bytes');
+  assert.deepEqual([back.drawn, back.series], [true, true]);
+  assert.equal(toHex(encodePurchase(back)), toHex(bytes));
+  assert.equal(toHex(bytes.subarray(3)), toHex(encodePurchase(old).subarray(3)), 'all else as 37');
+  assert.notEqual(toHex(purchaseId(p)), toHex(purchaseId(old)));
+  assert.equal(decodePurchase(encodePurchase(old)).series, undefined);
+  assert.throws(() => encodePurchase({ ...p, drawn: false }), /layout 38/);
+  const unknown = Uint8Array.from(bytes); unknown[2] = 39;
+  assert.throws(() => decodePurchase(unknown), /an item purchase of version 39/);
+  assert.equal(PURCHASE_DRAWN_LAYOUT_ENDS, null, 'the end of layout 37 is a setting of its own');
 });

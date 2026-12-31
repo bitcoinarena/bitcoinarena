@@ -23,6 +23,9 @@ test('a purchase of a game this seat does not host is refused by name; a malform
       txid: b32(0x7a), servedFromMs: 1n, servedToMs: 86400001n, servedRoot: b32(0xab), outputs: [{ outIdx: 0, pk: Uint8Array.from([2, ...b32(1)]), msat: 500000n }], boughtAtMs: 86400002n };
     const [st, why] = await post({ purchase: toHex(encodePurchase(p)), signature: toHex(schnorr.sign(purchaseId(p), secret)) });
     assert.equal(st, 404); assert.match(why, /hosts no game "nextblock" by dededede.* selling "large-truck"/);
+    // a record of a layout this seat does not know (kanban #7598: what a seat without layout 38 answers to one) - a 400 by name, nothing kept
+    const bytes = toHex(encodePurchase(p)), unknown = await post({ purchase: `${bytes.slice(0, 2)}0063${bytes.slice(6)}`, signature: toHex(schnorr.sign(purchaseId(p), secret)) });
+    assert.deepEqual([unknown[0], /an item purchase of version 99$/.test(unknown[1])], [400, true], unknown.join(' '));
     const items = await (await fetch(`${at}/items?player=${toHex(p.playerPubkey)}`)).json();
     assert.deepEqual(items.items, []);
     assert.equal((await fetch(`${at}/items?player=xyz`)).status, 400);

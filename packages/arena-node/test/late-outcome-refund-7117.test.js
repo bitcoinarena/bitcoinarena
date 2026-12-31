@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { late7, untilTrue } from './late-outcome-fixture.js';
+import { askCommit, shareAsk } from './seat-ask.js';
 import { standing } from './lock-round-fixture.js';
 import { wait } from './window-fixture.js';
 import { decodePeerCommitment, encodeCommitments } from '../src/pool-wire.js';
@@ -23,9 +24,9 @@ test('#7117 two words take nothing; a signed refund share and a late outcome exc
     assert.deepEqual((await w.markets()).slice(4), ['VOID', 'VOID', 'VOID'], 'an outcome was taken on two words');
 
     const loser = w.played[1], q = `round=${toHex(w.rid)}&entry=${toHex(loser.eid)}`;
-    const commit = async (d) => { const r = await w.fetch(`http://127.0.0.1:${d.port}/forfeit-commit?${q}`, { method: 'POST' }); assert.equal(r.status, 200, await r.clone().text()); return decodePeerCommitment(new Uint8Array(await r.arrayBuffer())); };
-    const share = (d, list) => w.fetch(`http://127.0.0.1:${d.port}/forfeit-share?${q}`, { method: 'POST', body: encodeCommitments(list) });
-    // a list of five as the loser himself can make one: three VOID seats' commitments, and two of them again under the ids of seats that gave none
+    const commit = async (d) => { const r = await askCommit(d, w.nodes[0], w.rid, loser.eid, { fetcher: w.fetch }); assert.equal(r.status, 200, await r.clone().text()); return decodePeerCommitment(new Uint8Array(await r.arrayBuffer())); };
+    const share = (d, list) => { const body = encodeCommitments(list); return w.fetch(`http://127.0.0.1:${d.port}/forfeit-share?${q}`, { method: 'POST', body, headers: shareAsk(w.nodes[0], w.rid, loser.eid, body) }); };
+    // a list of five: three VOID seats' commitments, and two of them again under other ids
     const given = [];
     for (const d of w.nodes.slice(4)) given.push(await commit(d));
     const ids = new Set(given.map((c) => Number(c.id))), free = [1, 2, 3, 4, 5, 6, 7].filter((i) => !ids.has(i));

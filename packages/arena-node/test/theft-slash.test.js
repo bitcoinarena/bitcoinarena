@@ -18,6 +18,7 @@ import { decodeTheftProof, encodeTheftProof, theftProofId } from '../../arena-pr
 import { encodeAbandonedProof } from '../../arena-protocol/src/abandoned-slash.js';
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { broadcastKeysHash } from '../src/broadcast-keys.js';
 
 const FED = new Uint8Array(32).fill(0x37), INVITE = `fed:${toHex(FED)}`, inviteFederationId = (inv) => fromHex(String(inv).split(':')[1]);
 const HEIGHT = 306, TIP = 340;
@@ -35,14 +36,15 @@ const SIGNED = signed();
 const ALARM = { federation: toHex(FED), kind: 'inflation', height: 330, session: 4, state: 'CONFIRMED' };   // kanban #1176: only a CONFIRMED alarm files slashes
 const sessions = Array.from({ length: 5 }, (_, i) => Uint8Array.of(0xee, i));
 const EVIDENCE = { mark: { kind: 'inflation', height: 330, session: 4 }, config: Uint8Array.of(7, 7), firstSession: 0, sessions };
+const KEYS = nodes.map((n) => n.guardianKey);   // the federation's own keys, held at every seat here (kanban #8028)
 const answer = (input, over = {}) => ({ mode: 'theft-verify', federationMatches: input.federationId === toHex(FED), sessions: input.sessions.length, verified: input.sessions.length, unverified: [],
-  firstSession: input.firstSession, lastSession: input.firstSession + input.sessions.length - 1, firstInflationSession: 4, cumulativeIssuedMsat: 1000, cumulativeRedeemedMsat: 1200, signedPegOutTxids: [], ...over });
+  firstSession: input.firstSession, lastSession: input.firstSession + input.sessions.length - 1, firstInflationSession: 4, cumulativeIssuedMsat: 1000, cumulativeRedeemedMsat: 1200, signedPegOutTxids: [], broadcastKeysHash: broadcastKeysHash(KEYS), ...over });
 
 function seat({ alarm = ALARM, bonds = async () => [...census, EXTRA], verifySessions = async (input) => answer(input), evidence = async () => EVIDENCE, record = SIGNED, ...over } = {}) {
   const n = nodes[0];
   return federationRecords({ round: { pubkey: n.pubkey, identity: { secret: n.secret }, db: { prepare: () => ({ all: () => [], get: () => ({ m: 0 }) }) } }, roster: { censusFor: () => ({ ok: false, why: 'none' }) }, inviteFor: () => null, networkId: NETWORK_ID_REGTEST,
     censusAt: async () => census, chainTip: async () => TIP, bondsAt: bonds, store: { load: () => [{ federation: toHex(FED), record: toHex(record) }], save: () => {} },
-    alarmOf: (fid) => (alarm && fid === toHex(FED) ? alarm : null), theftEvidenceOf: evidence, verifySessions, ...over });
+    alarmOf: (fid) => (alarm && fid === toHex(FED) ? alarm : null), theftEvidenceOf: evidence, verifySessions, guardianKeysOf: async () => KEYS, ...over });
 }
 
 test('a standing alarm: one TheftProof per template-3 output of every seated guardian, the departed one left out; no alarm, none', async () => {
@@ -98,10 +100,10 @@ test('the judge\'s three answers, on the bytes: true where its own verifier show
   await started.restore(inviteFederationId);
   assert.equal((await started.theftVerdict(bytes, inviteFederationId)).verdict, false, 'the output read at the tip is started: read before the start, it stands');
   let readAt = null;
-  const before = seat({ bonds: async (h) => { readAt = h; return [...census, EXTRA]; } });
+  const before = seat({ bonds: async (h) => { readAt ??= h; return [...census, EXTRA]; } });
   await before.restore(inviteFederationId);
   assert.equal((await before.theftVerdict(bytes, inviteFederationId, 334)).verdict, true);
-  assert.equal(readAt, 334);
+  assert.equal(readAt, 334, 'its outputs are read at the height asked, first');
 
   const departed = encodeTheftProof({ federationId: FED, nodePubkey: nodes[3].pubkey, txid: census[3].txid, vout: 0, record: SIGNED, ...EVIDENCE });
   assert.match((await checker.theftVerdict(departed, inviteFederationId)).why, /does not seat that node/, 'a guardian who left by notice is not taken');

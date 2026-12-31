@@ -12,6 +12,7 @@ import { feldmanGroup } from '../src/curve.js';
 import { rand, b32, secretScalar, LOSER } from './window-fixture.js';
 import { skipTo, testNow } from './test-clock.js';
 import { at, heldBackPort, arenaFields, post, enter, handBack, keyPair, returnSig, askBack, keptId } from './refused-lock-fixture.js';
+import { commitAsk, shareAsk } from './seat-ask.js';
 import { encodeCommitments } from '../src/pool-wire.js';
 import { verifyStakeLock } from '../src/stake-lock-signer-node.js';
 import { pruneTranscripts, pruneUnusedRounds } from '../src/transcript-prune.js';
@@ -82,8 +83,10 @@ async function strangersAsk(w, id, l, kind = 'stake') {
   for (const sig of [null, junk, other]) for (const d of w.nodes) {
     said.push((await askBack(d, w, id, sig, kind))[0]);
     const q = `round=${toHex(w.rid)}&entry=${id}${kind === 'fee' ? '&lock=fee' : ''}${sig ? `&sig=${sig}` : ''}`;
-    said.push((await post(d, `/forfeit-commit?${q}`))[0]);
-    said.push((await post(d, `/forfeit-share?${q}`, list))[0]);
+    // the player's own signature is asked for whether a seat asks or nobody the seat knows
+    const eid = Uint8Array.from(Buffer.from(id, 'hex')), c = commitAsk(w.nodes[0], w.rid, eid, kind);
+    for (const [more, headers] of [['', undefined], [c.more, c.headers]]) said.push((await post(d, `/forfeit-commit?${q}${more}`, undefined, headers))[0]);
+    for (const headers of [undefined, shareAsk(w.nodes[0], w.rid, eid, list)]) said.push((await post(d, `/forfeit-share?${q}`, list, headers))[0]);
   }
   assert.deepEqual([...new Set(said)], [403], 'a stranger\'s ask is answered');
   assert.equal(begun(w, l), 0, 'a stranger\'s ask began a return');

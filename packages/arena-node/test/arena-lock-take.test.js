@@ -48,6 +48,18 @@ test('a protocol-27 round takes its Arena lock; every way of being another lock 
   assert.equal(asked, 'fe'.repeat(32));
 });
 
+test('#7761 a lock that names other seats than the round\'s is refused, handed as it is or as the right one: the FINALs of a claim are counted by whom its locks name', async () => {
+  const others = [...KEYS.slice(1, 6), b32(0x2a), b32(0x2b)];
+  for (const kind of ['stake', 'fee']) {
+    const naming = (seatKeys) => ({ ...lock(), ...arenaLockFor({ kind, entry, roundId: entry.roundId, seatKeys, threshold: 5, amountMsat: kind === 'stake' ? netStakeMsat(entry) : entry.feeMsat,
+      imageBytes: kind === 'stake' ? entry.stakePoint : sha256(entry.feePreimage) }) });
+    const said = (handed, held) => take({ kind, fields: naming(handed), port: portHolding(naming(held)) });
+    assert.equal((await said(KEYS, KEYS)).ok, true, kind);
+    assert.match((await said(others, others)).why, /not this round's settlement seats/);
+    assert.match((await said(KEYS, others)).why, /its id is another/);
+  }
+});
+
 test('a protocol-26 round keeps the stock path: nothing here for a stock lock, an Arena lock refused', async () => {
   assert.equal(await take({ contract: contract({ protocolVersion: 26 }), fields: { claimPk: new Uint8Array(33) } }), null);
   assert.match((await take({ contract: contract({ protocolVersion: 26 }) })).why, /locks to the stock contract/);

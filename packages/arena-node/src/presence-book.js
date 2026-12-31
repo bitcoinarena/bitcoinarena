@@ -38,8 +38,35 @@ import { publicationPayload } from '../../arena-protocol/src/publication.js';
 import { positionIn, branchIn } from '../../arena-protocol/src/partial-view.js';
 import { roundsAfter } from './rounds-paged.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
-import { warmCommitments } from './roster.js';
+import { warmCommitments, blockCommitments, commitmentsRead } from './roster.js';
 import { timed } from './slow.js';
+
+// THE DOOR'S SHARE OF PARSING (kanban #7936): the transactions of a block that carry a payload are found once per block and payload,
+// so a later ask parses nothing and asks the store only for those
+const carriersKept = new WeakMap();      // block object -> Map(payload -> indexes of the transactions that carry it)
+function carriersOf(block, want) {
+  let kept = carriersKept.get(block);
+  if (!kept) carriersKept.set(block, kept = new Map());
+  let got = kept.get(want);
+  if (!got) {
+    got = [];
+    (block.transactions || []).forEach((raw, i) => {
+      try { if (commitmentsOf(parseTransaction(raw)).some((p) => toHex(p) === want)) got.push(i); } catch { /* not a transaction */ }
+    });
+    kept.set(want, got);
+  }
+  return got;
+}
+/** Parses what a proof needs of this block and is not kept yet, one pass at a time while `pass()` allows one; false = it did not. */
+function blockReadFor(block, want, pass) {
+  if (!commitmentsRead(block) && !pass()) return false;
+  if (!blockCommitments(block).has(want)) return true;
+  if (!blockIndexKept.has(block) && !pass()) return false;
+  if (!blockIndexOf(block).txids || carriersKept.get(block)?.has(want)) return true;
+  if (!pass()) return false;
+  carriersOf(block, want);
+  return true;
+}
 
 // ONLY THE DUTY POSTINGS' ROUNDS PROVE (kanban #727, duty.js): a block's duty-marked transactions, read once per block object (the
 // blocks are shared objects, main.js blockCache) - their txids, markers and OP_RETURN payloads - and every block's txids for a merkle branch.
@@ -98,6 +125,12 @@ const WINDOWS_KEPT = 16;
 const WINDOW_PAGE = 512;
 /** kanban #6104: a single step of a sliced read longer than this is said by its name - it wants cutting. */
 export const STEP_SAID_MS = 250;
+// kanban #7936: the door's reading goes by time - at most this long at a stretch, the pause after it as long as it took and at least this long -
+// and at most this many rounds wait for it
+export const PROOF_SLICE_MS = 15;
+const PROOF_REST_MS = 5;
+export const PROOF_WAITING_MAX = 32;
+const PROOF_CLOCK = Object.freeze({ now: () => performance.now(), later: (fn, ms) => { setTimeout(fn, ms).unref(); } });
 /** kanban #6104: how long before a marker's day the rounds of its series are looked for, past the time they may be stored ahead (STORED_LEAD_MS). */
 const SERIES_BACK_MS = 2 * 86400000;
 /** kanban #6104: a caller that cannot wait reads at most this many rounds itself. */
@@ -146,7 +179,7 @@ export function seriesFirstRounds(db, { decode = decodeRoundContract } = {}) {
 /** Checked certificates kept (about 3 KB each): three times the largest 24 h window seen on a live seat (about 20,500, 2026-12-27). */
 export const PROVEN_KEPT_MAX = 60000;
 
-export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null }) {
+export function presenceBook({ round, roster, verify, log = () => {}, closeOfRound = null, rootOfRound = null, slotsOfRound = null, creatorOf = null, manifestOf = null, proofClock = PROOF_CLOCK }) {
   // `closeOfRound(rid)`: a round's seating close (bigint) or null; `rootOfRound(rid)`: its census root (hex); `slotsOfRound(rid, role)`:
   // its seats - read off its stored contract unless handed in; `creatorOf(rid, contract)`: the creator's signature this seat holds of a
   // round (a series round: the series line's, over the series id; else the round's own), for GET /absent
@@ -577,24 +610,75 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
       }
     }
   };
-  /** A round's publication (its series' for a series round) with its merkle branch, for a client to prove: { transaction, branch, position } or null. */
-  const publicationProofOf = (ridHex) => {
+  // THE DOOR READS ON BY ITSELF (kanban #7936): one reader for the whole node, working off a list of waiting rounds, in turn, one slice of
+  // PROOF_SLICE_MS each, and then the loop is free again. It rests when the list is empty; at shutdown the list is emptied.
+  const proofWaiting = new Map();      // round hex -> { rid, c, want, view, at }, the next one first
+  let proofReading = false, proofStopped = null;
+  const readSlice = () => {
+    if (proofStopped?.()) { proofWaiting.clear(); proofReading = false; return; }
+    const [hex, w] = proofWaiting.entries().next().value;
+    proofWaiting.delete(hex);
+    const from = proofClock.now();
+    try {
+      const view = viewOf(w.rid, w.c);
+      if (view) {                      // no view: the round is out
+        if (view !== w.view) { w.view = view; w.at = 0; }      // a replaced view is read anew
+        while (w.at < view.blocks.length) {
+          blockReadFor(view.blocks[w.at], w.want, () => true);
+          w.at++;
+          if (proofClock.now() - from >= PROOF_SLICE_MS) break;
+        }
+        if (w.at < view.blocks.length) proofWaiting.set(hex, w);   // behind all others
+      }
+    } catch (e) { log(`[publication] reading on stopped for round ${hex.slice(0, 16)}: ${e.message}`); }
+    if (proofWaiting.size) proofClock.later(readSlice, Math.max(PROOF_REST_MS, proofClock.now() - from));
+    else proofReading = false;
+  };
+  /** A round not read through waits for the reader, one place each; a full list takes none, the next ask tries again. */
+  const readProofLater = (rid, c, view, want, stopped, took) => {
+    const hex = toHex(rid);
+    proofStopped = stopped;
+    if (!proofWaiting.has(hex) && proofWaiting.size < PROOF_WAITING_MAX) proofWaiting.set(hex, { rid, c, want, view, at: 0 });
+    if (proofReading) return;
+    proofReading = true;
+    proofClock.later(readSlice, Math.max(PROOF_REST_MS, took));
+  };
+  /** A round's publication (its series' for a series round) with its merkle branch, for a client to prove: { transaction, branch, position } or null.
+   * `signed` (Round#seriesPublicationRule): the first one its creator signed, whoever posted a copy before it (kanban #7936); none signed = the first.
+   * `newBlocks` (the door, kanban #7936): blocks not parsed yet are parsed for at most PROOF_SLICE_MS in one call, and not at all while a round
+   * waits for the reader; what is not ready then is { reading: true } and is read on without a further call (`stopped` = the node is shutting
+   * down). Without it, all of them. */
+  const publicationProofOf = (ridHex, signed = null, { newBlocks = false, stopped = null } = {}) => {
+    let first = null;
     let rid; try { rid = fromHex(ridHex); } catch { return null; }
-    const c = contractOf(rid);
+    let c = contractOf(rid);
+    // a null kept from before the round was held is read anew (kanban #7936)
+    if (!c && round.get(rid)) { contracts.delete(toHex(rid)); c = contractOf(rid); }
     if (!c) return null;
     const view = viewOf(rid, c);
-    if (!view) return null;
+    // a view not read yet is no "not published": the door says it is still reading (kanban #7936)
+    if (!view) return newBlocks ? { reading: true } : null;
     const want = publicationPayloadOf(rid, c);
+    const from = newBlocks ? proofClock.now() : 0;
+    const busy = !!newBlocks && proofReading;      // the reader has the loop's share: this call parses nothing
+    const pass = () => !newBlocks || (!busy && proofClock.now() - from < PROOF_SLICE_MS);
     for (const block of view.blocks) {
+      // passed over by its kept payload set: only a block that holds the round's payload has its transactions parsed (kanban #7936)
+      if (!blockReadFor(block, want, pass)) { readProofLater(rid, c, view, want, stopped, proofClock.now() - from); return { reading: true }; }
+      if (!blockCommitments(block).has(want)) continue;
       const ix = blockIndexOf(block);
       if (!ix.txids) continue;
-      let i = (ix.marked.find((x) => x.payloads.has(want)) || { i: -1 }).i;
-      if (i < 0) i = (block.transactions || []).findIndex((raw) => { try { return commitmentsOf(parseTransaction(raw)).some((p) => toHex(p) === want); } catch { return false; } });
-      if (i < 0) continue;
+      const carriers = carriersOf(block, want);
       // a partial block (the seat's index, kanban #925) answers its kept position and branch
-      return { transaction: toHex(block.transactions[i]), position: positionIn(block, i), branch: branchIn(block, i, ix.txids).map(toHex) };
+      const proof = (i) => ({ transaction: toHex(block.transactions[i]), position: positionIn(block, i), branch: branchIn(block, i, ix.txids).map(toHex) });
+      const i = ix.marked.find((x) => x.payloads.has(want))?.i ?? carriers[0] ?? -1;
+      if (i < 0) continue;
+      if (!signed) return proof(i);
+      first ||= proof(i);
+      const own = carriers.find((k) => signed(toHex(ix.txids[k])));
+      if (own !== undefined) return proof(own);
     }
-    return null;
+    return first;
   };
   /** AN EMERGENCY ROUND'S DAY PRIMARY, for a client to prove (kanban #1348): { transaction, branch, position } of the first confirmed primary of the
    * day and app its publication marks, or null - no such primary in this seat's view, or not an emergency round. */

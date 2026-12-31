@@ -179,7 +179,7 @@ test('a paid protocol-22 round on seven seats with an auditor: the reserve key k
     for (const record of served) {
       const got = splitTableSlashEvidence(record);
       const advert = adverts.get(toHex(got.proof.nodePubkey));
-      const verdict = await judgeTableProof({ evidence: record, roundIdBytes: w.rid, contract, manifest: plugin.plugin.manifest, committee: ackSeats, advert, bondOutpoint: { txid: advert.bondTxid, vout: advert.bondVout }, feesOf,
+      const verdict = await judgeTableProof({ evidence: record, roundIdBytes: w.rid, contract, manifest: plugin.plugin.manifest, committee: ackSeats, seatings: () => [ackSeats], advert, bondOutpoint: { txid: advert.bondTxid, vout: advert.bondVout }, feesOf,
         txidOf: async (_t, b) => fromHex((await w.port.settle(b)).txid) });
       assert.equal(verdict.slashed, true, verdict.why);
       assert.equal(verdict.offence, TABLE_IS_NOT_F);
@@ -191,7 +191,7 @@ test('a paid protocol-22 round on seven seats with an auditor: the reserve key k
     const accusedAdvert = adverts.get(toHex(filedTable.nodePubkey));
     const census = [{ pubkey: filedTable.nodePubkey, txid: accusedAdvert.bondTxid, vout: accusedAdvert.bondVout, advert: accusedAdvert }];
     const client = { fees: async () => null, txid: async (b) => fromHex((await w.port.settle(b)).txid) };
-    const reader = (over = {}) => createProofJudge({ committeeOf: () => ({ ok: true, committee: ackSeats }), censusOf: () => ({ ok: true, entries: census }), manifestOf: () => plugin.plugin.manifest, clientOf: async () => client, coreOf: () => null, beaconOf: () => ({ ok: false }), replayRunOf: () => undefined, ...over });
+    const reader = (over = {}) => createProofJudge({ committeeOf: () => ({ ok: true, committee: ackSeats }), seatingsOf: () => [ackSeats], censusOf: () => ({ ok: true, entries: census }), manifestOf: () => plugin.plugin.manifest, clientOf: async () => client, coreOf: () => null, beaconOf: () => ({ ok: false }), replayRunOf: () => undefined, ...over });
     const said = await reader()(complete);
     assert.equal(said.verdict, true, said.why);
     assert.equal(reader().read(complete).kind, 'table');

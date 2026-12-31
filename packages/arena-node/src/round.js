@@ -1955,7 +1955,9 @@ export class Round {
     return ok && this.lowerMarkSignature(c.roundId, c.entryId, c.tick, canon);
   }
 
-  checkpoint(bytes, { live = false } = {}) {   // `live` (kanban #4275): the player's own /play frame - only its lag refusal is remembered
+  // `live` (kanban #4275): the player's own /play frame - only its lag refusal is remembered. `carried` (kanban #7271): for a re-run after the close, a mark
+  // the caller holds a threshold of verified receipts for - every check of the door but the two an honest seat's first result closed, and no receipt of its own
+  checkpoint(bytes, { live = false, carried = false, resume = false } = {}) {
     // The wire record is the checkpoint and then the 64 bytes that sign its
     // id. A message of any other length is refused before anything is parsed,
     // which is also what refuses an unsigned mark: there is no shorter form
@@ -1973,7 +1975,9 @@ export class Round {
     if (!round) throw new Error('no such round');
     // AFTER THE CLOSE ONLY THE HELD-BACK FINAL MARK ITSELF, byte for byte (ruled 2026-09-23) - never another mark.
     // Byte for byte in the canonical encoding (kanban #2446): the held copy is put in that form too before comparing.
-    if (round.state !== OPEN) {
+    if (carried && !resume && round.state === OPEN) throw new Error('the round is open: a carried mark is taken for a re-run only');
+    if (carried && resume && round.state !== OPEN) throw new Error('the round is closed: no mark is taken for a resume');
+    if (round.state !== OPEN && !carried) {
       const held = this.heldFinalAsk(c.entryId);
       let heldBytes = null;
       try { const h = splitSigned(new Uint8Array(held.mark)); heldBytes = joinSigned(encodeCheckpoint(decodeCheckpoint(h.body)), h.signature); }
@@ -2022,7 +2026,7 @@ export class Round {
       const joined = decodeEntryContract(new Uint8Array(entry.contract));
       // AFTER THE DOOR (ALL-BUT-MIN-1727): this signer node already signed the entry FORFEIT because no first mark came
       // before its start window passed. A first mark now is that same late start - refused, kept as the evidence.
-      if (this.hasResult(c.roundId, c.entryId, this.pubkey)) {
+      if (!carried && this.hasResult(c.roundId, c.entryId, this.pubkey)) {
         const why = 'this signer node signed the entry FORFEIT at the door: no first mark came before its start window passed';
         this.putStartForfeit({ entryId: c.entryId, roundId: c.roundId, markTick: c.tick, lastTick: joined.joinTick, mark: bytes, why });
         throw new Error(`FORFEIT: ${why}`);
@@ -2048,7 +2052,7 @@ export class Round {
       // ONE SIGNATURE PER MARK (kanban #4321, ruling #4400 B): Ed25519 lets a player sign one mark many times; a seat that holds two valid
       // signatures over one id keeps the lowest, bytewise, until it signs the run - so seats handed different copies converge on one
       // transcript hash. In an honest run (one signature per mark) nothing changes.
-      if (same(new Uint8Array(at.checkpoint_id), id)) { this.lowerMarkSignature(c.roundId, c.entryId, c.tick, bytes); return this.receiptFor(id); }
+      if (same(new Uint8Array(at.checkpoint_id), id)) { this.lowerMarkSignature(c.roundId, c.entryId, c.tick, bytes); return carried ? null : this.receiptFor(id); }
 
       // KEPT, THEN REFUSED. The mark does not become a checkpoint and the
       // chain the committee carries is untouched - but the two signed marks
@@ -2201,7 +2205,7 @@ export class Round {
       if (this.#lateStakeVoid(c.entryId))
         throw new Error('this signer node holds the entry ENTRY_VOID: its stake was seen held only after its start deadline on the round clock (2026.0.39)');
     }
-    if (round.state === OPEN && (rcNow && timesByRoundClock(rcNow.protocolVersion) || head.tick !== null)) {
+    if (round.state === OPEN && !carried && (rcNow && timesByRoundClock(rcNow.protocolVersion) || head.tick !== null)) {
       const lag = this.#markLag(round, entry, c.roundId, c.entryId, c.tick, this.now());
       if (lag.behind > lag.bound) {
         if (live) this.#noteLagRefused(id, c);
@@ -2217,7 +2221,7 @@ export class Round {
     // through T-1, so the same lag rule as at the live door is applied at that time: when those inputs came too far behind, the mark is not
     // taken; with no arrival on record (inputs stored before this rule) it is not taken either - fail closed.
     if (round.state !== OPEN) {
-      const late = this.lateAtClose(id, c);
+      const late = carried ? this.inputsLagged(c.roundId, c.entryId, c.tick) : this.lateAtClose(id, c);
       if (late !== false) throw new Error(`the held final mark at tick ${c.tick} is not taken after the close: ${late}`);
     }
     // A MARK REFUSED HERE FOR LAG IS NEVER TAKEN LATER (kanban #4275, audit #4138): after the close the lag check does not run, so the
@@ -2232,7 +2236,7 @@ export class Round {
       .run(c.roundId, c.entryId, c.tick, id, bytes, this.now());
     this.noteEvidenceBlock(c.roundId, c.entryId, id);
     if (round.state === OPEN && typeof this.onInputDelay === 'function') this.#tellInputDelay(rcNow, c, head.tick === null ? 0 : head.tick);
-    return this.receiptFor(id);
+    return carried ? null : this.receiptFor(id);
   }
 
   /**
@@ -4441,6 +4445,13 @@ export class Round {
     return !!(this.db.prepare('SELECT 1 FROM stake_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? LIMIT 1').get(id, e, x)
       || this.db.prepare('SELECT 1 FROM fee_locks f JOIN stake_locks s ON s.entry_id = f.entry_id WHERE f.contract_id = ? AND f.entry_id != ? AND f.entry_id != ? LIMIT 1').get(id, e, x));
   }
+  /** kanban #7903: the entries contractIdHeldByAnother answers for, under the same conditions */
+  contractIdHolders(contractId, entryIdBytes, exceptEntryId = null) {
+    const id = String(contractId), e = Buffer.from(entryIdBytes), x = exceptEntryId ? Buffer.from(exceptEntryId) : e;
+    return this.db.prepare('SELECT entry_id FROM stake_locks WHERE contract_id = ? AND entry_id != ? AND entry_id != ? '
+      + 'UNION SELECT f.entry_id FROM fee_locks f JOIN stake_locks s ON s.entry_id = f.entry_id WHERE f.contract_id = ? AND f.entry_id != ? AND f.entry_id != ?')
+      .all(id, e, x, id, e, x).map((r) => r.entry_id);
+  }
   /** kanban #4772 (gap in #4350): does a lock at another outpoint than `outpointStr` that stakes an entry here hold this contract id? The return of one is a
    *  valid Cancel of the other. A fee lock stakes its entry only beside a stake lock (kanban #7819): else anybody's copy held back a counted fee's own return. */
   contractIdStakedElsewhere(contractId, outpointStr) {
@@ -5616,13 +5627,19 @@ export class Round {
     catch { return false; }   // a store with no order book
   }
 
+  /** Is the entry's round being settled here, or did this seat sign its result? Then its locks stay (asked before a lock is let go, and as it is: kanban #7903). */
+  entryBuiltOn(entryIdBytes, roundIdBytes) {
+    const eid = Buffer.from(entryIdBytes), rid = Buffer.from(roundIdBytes);
+    return !!this.db.prepare('SELECT 1 FROM lock_settlements WHERE round_id = ?').get(rid)
+      || !!(this.identity && this.hasResult(rid, eid, Buffer.from(this.pubkey)));
+  }
+
   yieldEntryLocks(entryIdBytes, roundIdBytes, { peerStakedLower = false } = {}) {
     const eid = Buffer.from(entryIdBytes), rid = Buffer.from(roundIdBytes);
     const outs = [this.stakeLock(eid), this.feeLock(eid)].filter(Boolean).map((l) => String(l.outpoint));
     if (outs.some((o) => this.lockFate(o))) return false;
-    if (this.db.prepare('SELECT 1 FROM lock_settlements WHERE round_id = ?').get(rid)) return false;
+    if (this.entryBuiltOn(eid, rid)) return false;
     if (this.db.prepare('SELECT 1 FROM forfeits WHERE entry_id = ?').get(eid)) return false;
-    if (this.identity && this.hasResult(rid, eid, Buffer.from(this.pubkey))) return false;
     if (this.stakePlayedOn(eid, { peerStakedLower })) return false;
     if (this.orderInBatch(eid)) return false;   // kanban #3319
     transact(this.db, () => {

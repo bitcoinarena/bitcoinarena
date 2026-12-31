@@ -36,40 +36,6 @@ export function nextToAsk(rows, { asked, now, askMs, soonMs = DUP_SOON_MS }) {
   return best;
 }
 
-/**
- * THE POSTINGS A SEAT HOLDS FOR ONE GAME, FEDERATION AND DAY (kanban #742): the earliest emergency posting, the earliest primary (kept beside
- * the emergency since kanban #4419), and the earliest backup - by height, then txid - and every posting with a seated round. A ROW THIS SEAT REFUSES (kanban #3380,
- * `refused: true` - its config not one its core runs) is no posting of the day: it does not take the lead, so on 2026-11-23 the valid
- * emergency grid after three refused ones is the one held. -> Set of txids kept (refused rows are not in it, and are not dropped for it)
- */
-export function dayPostingsKept(rows, seatedTxids = new Set()) {
-  // A LATE POSTING IS NO POSTING OF THE DAY EITHER (kanban #5222, 2026-12-17: Up/Down v31's emergency grid 6cc796d0, confirmed at 166720 after
-  // its beacon block 166718, was held as the day's lead - every round of it refused, "not below its beacon block" - and every seat dropped the
-  // drawable emergency grid ffa76b01 (166732, beacon 166741) beside it; the day had no v31 round that could be seated). `late: true` - published
-  // at or after its own beacon block - does not take the lead and is not kept, so it is dropped like any other posting beside the lead.
-  const live = (rows || []).filter((r) => !r.refused && !r.late);
-  const firstOf = (role, ok = () => true) => live.filter((r) => r.role === role && ok(r)).sort((a, b) => (a.height - b.height) || (a.txid < b.txid ? -1 : a.txid > b.txid ? 1 : 0))[0];
-  // THE EARLIEST PRIMARY IS KEPT BESIDE AN EMERGENCY (kanban #4419, 2026-12-04 ~23:00Z: an RPS emergency grid posted at 20:47Z - the day not yet
-  // listed by any seat - made every seat drop the healthy primary 74419c9d before its day began, and 12-05 had no RPS round 00:00-01:54Z). An
-  // emergency grid covers only what is left of the day; it never replaces a primary that may still play. At most three postings a day.
-  // AN EMERGENCY GRID WHOSE COMMITTEES THE CENSUS CANNOT FILL (kanban #7703, `undrawn: true`, undrawnOn) does not lead: the duty pays for a second one of the
-  // same version then, and every seat dropped it for the earlier. The undrawn one is kept too - none of its rounds is ever seated, and a drop is not taken back.
-  const undrawn = live.filter((r) => r.role === 'emergency' && r.undrawn === true).map((r) => r.txid);
-  const emergency = firstOf('emergency', (r) => r.undrawn !== true) || firstOf('emergency'), primary = firstOf('primary'), back = firstOf('backup');
-  const lead = emergency || primary;
-  return { lead, back, keep: new Set([emergency && emergency.txid, ...undrawn, primary && primary.txid, back && back.txid, ...(rows || []).filter((r) => !r.refused && seatedTxids.has(r.txid)).map((r) => r.txid)].filter(Boolean)) };
-}
-
-/**
- * WHETHER A DAY'S DROPS WAIT (kanban #5222): a posting not yet known to be on time or late (its beacon block not named yet in this seat's view,
- * `late` undefined, or of two emergency grids `undrawn` null) may still turn out late; while one of the day's lead candidates is undecided, nothing of that day is dropped - a drop is
- * not taken back, and a late lead would drop the drawable grid beside it. Backups never lead, so only emergency and primary rows count.
- */
-export function dayDropWaits(rows) {
-  const live = (rows || []).filter((r) => !r.refused && !r.late), emergencies = live.filter((r) => r.role === 'emergency');
-  return live.some((r) => r.late === undefined && (r.role === 'emergency' || r.role === 'primary')) || (emergencies.length > 1 && emergencies.some((r) => r.undrawn === null));
-}
-
 /** Can a series' committees not be drawn on its census and beacon (kanban #7703), by its first round: true when a role draws fewer than `need`, false, or null: not known here yet. */
 export function undrawnOn(roster, rid, contract, need) {
   const census = roster.censusFor(rid, null, { posted: contract }), seed = census && census.ok ? roster.seedFor(rid, contract) : null;

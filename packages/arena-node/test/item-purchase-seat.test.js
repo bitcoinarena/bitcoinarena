@@ -7,6 +7,17 @@ import { createHash } from 'node:crypto';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { openStore } from '../src/store.js';
 import { keepItemPurchase, itemsOwned, purchasesSince } from '../src/item-purchase-seat.js';
+import { purchaseServed } from '../src/purchase-served.js';
+import { purchaseOutputsReserves, encodePurchase, decodePurchase } from '../../arena-protocol/src/purchase.js';
+import { RESERVES_VERSION } from '../../arena-protocol/src/constants.js';
+import { gameIdOf } from '../../arena-protocol/src/manifest.js';
+import { MANIFEST_V3 } from '../../nextblock/plugin/nextblock-v3.js';
+import { mergeServedRounds, servedNodes } from '../../arena-protocol/src/served-nodes.js';
+import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
+import { seriesId, seriesRound } from '../../arena-protocol/src/series.js';
+import { encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
+import { keyFor } from './curve.js';
+import { NODES as SEAT_NODES, LIAR, HEIGHT, roundTrip, census, TEMPLATE, SHORT, REAL, seat } from './series-draw-fixture.js';
 import { purchaseOutputs, purchaseId } from '../../arena-protocol/src/purchase.js';
 import { ITEMS_VERSION } from '../../arena-protocol/src/constants.js';
 import { SERVED_WINDOW_MS } from '../../arena-protocol/src/served-nodes.js';
@@ -113,4 +124,138 @@ test('the explorer\'s list: purchases kept after a time, oldest first, at most a
   assert.deepEqual([all[0].player, all[0].federation, all[0].outputs.length, all[0].atMs], [toHex(BUYER), 'fe'.repeat(32), p.outputs.length, Number(p.boughtAtMs)]);
   assert.deepEqual(purchasesSince(db, { since: 1000 }).map((x) => x.keptMs), [2000], 'after the time, not at it');
   assert.deepEqual(purchasesSince(db, { since: 0, limit: 1 }).map((x) => x.keptMs), [1000]);
+});
+
+// A RECORD OF LAYOUT 38 AT THE DOOR (kanban #7598): purchaseServed merges, keepItemPurchase keeps, as server.js calls them
+const templates = new Map([TEMPLATE, SHORT].map((t) => [toHex(seriesId(t)), t]));
+const template = (id) => templates.get(id) || null;
+const bondedKeys = new Set(census.entries.map((e) => toHex(e.pubkey)));
+const V4 = { ...MANIFEST_V3, version: 4, requiredProtocolVersion: RESERVES_VERSION, signature: new Uint8Array(64) };
+const RESERVE = Uint8Array.from([0x02, ...new Uint8Array(32).fill(0xc3)]);
+const genuine = (i) => roundTrip(seriesRound(TEMPLATE, i));
+const drawnKeys = (c) => [...seat().roster.servedDraw(roundId(c), encodeRoundContract(c)).keys];
+const finalBy = (rid, key) => {
+  const n = [...SEAT_NODES, LIAR].find((x) => toHex(keyFor(x)) === key);
+  return signFinalSig({ roundId: rid, entryId: b32(1), runId: b32(2), signerPubkey: keyFor(n), signedAtMs: TO - 1000n }, (m) => schnorr.sign(m, b32(n)));
+};
+// a round as GET /served hands it, signed by `signers` of its committee `keys`
+const answerRow = (c, { keys = drawnKeys(c), signers = keys } = {}) => ({ roundId: roundId(c), committee: keys.map((k) => new Uint8Array(Buffer.from(k, 'hex'))),
+  finals: signers.map((k) => finalBy(roundId(c), k)), contract: encodeRoundContract(c) });
+const record = (extra) => ({ priceSat: 500n, federationId: b32(0xfe), playerPubkey: BUYER, servedFromMs: FROM, servedToMs: TO, boughtAtMs: TO + 60000n, ...extra });
+const merge = (s, p, held, ownContract) => purchaseServed({ p, held, ownHeld: true, ownContract, ownPublished: (rows) => rows, servedDraw: (rid, c, o) => s.roster.servedDraw(rid, c, o), template,
+  fetchTemplate: async () => null, bonded: () => bondedKeys, recentKeySets: () => [], network: 'regtest', height: HEIGHT, fromMs: FROM, toMs: TO, verify });
+// the page's way: a reader with no record of its own, the same answers
+const readerRoot = (s, answers) => servedNodes({ rounds: mergeServedRounds(answers, { own: false, bonded: bondedKeys, strict: true,
+  drawn: (rid, c) => s.roster.servedDraw(rid, c, { template }) }).rounds, fromMs: FROM, toMs: TO, verify });
+
+test('a record of layout 38 is kept with the root a reader of the posted rounds gets (kanban #7598)', async () => {
+  const good = [500, 501, 502].map((i) => answerRow(genuine(i)));
+  const altered = roundTrip({ ...REAL, gameVerifySlots: 2, settlementSlots: 2 });
+  const pastShort = roundTrip({ ...seriesRound(SHORT, 99), roundIndex: 500 });
+  const held = [[], good, [answerRow(altered), answerRow(pastShort)]];
+  const want = readerRoot(seat(), [good]);
+  assert.equal(want.rounds, 3, 'fixture: three genuine rounds are credited');
+  const built = purchaseOutputsReserves({ priceSat: 500n, servedKeys: want.nodes.map((n) => n.key), networkSet: NET, gameSet: NET, devsPct: 40, reserveKey: RESERVE });
+  const rec = record({ gameDevPubkey: MANIFEST_V3.gameDevPubkey, gameName: 'nextblock', itemId: 'large-truck', devsPct: 40, gameId: gameIdOf(V4), reserveKey: RESERVE, drawn: true, series: true,
+    txid: b32(0x7e), servedRoot: new Uint8Array(Buffer.from(want.root, 'hex')), outputs: built.outputs.map((o, i) => ({ outIdx: i, pk: o.pk, msat: o.msat })) });
+  const p = { ...decodePurchase(encodePurchase(rec)), signature: schnorr.sign(purchaseId(rec), SECRET) };
+  assert.equal(p.series, true);
+  const merged = await merge(seat(), p, held);
+  assert.equal(merged.root, want.root, 'the root is the one of the posted rounds');
+  const a = await keepItemPurchase({ p, manifest: V4, networkSet: NET, gameSet: NET, served: merged, port: fedWith(heldFor(p)), db: openStore(':memory:'), verify, reserveKey: RESERVE });
+  assert.deepEqual([a.ok, a.kept], [true, 'new'], a.why);
+  const old = await merge(seat(), { ...p, series: false }, held);
+  assert.equal(old.root, servedNodes({ rounds: mergeServedRounds(held, { bonded: bondedKeys, drawn: (rid, c) => seat().roster.servedDraw(rid, c) }).rounds, fromMs: FROM, toMs: TO, verify }).root, '37 as before');
+});
+
+test('a round this seat sat on, fewer FINALs than its threshold: its root of layout 38 is the reader\'s (kanban #7598)', async () => {
+  const c = genuine(503), keys = drawnKeys(c), threshold = seat().roster.servedDraw(roundId(c), encodeRoundContract(c)).threshold;
+  assert.ok(threshold > 2, 'fixture: two FINALs are fewer than the threshold');
+  const row = answerRow(c, { keys, signers: keys.slice(0, 2) });
+  const good = answerRow(genuine(500));
+  const holding = seat(); holding.open(c);
+  const own = [{ roundId: row.roundId, finals: row.finals, committee: row.committee }];   // server.js: round.finalSigsBetween + signerNodes, no contract
+  const want = readerRoot(seat(), [[row], [good]]);
+  assert.equal(want.rounds, 1, 'the reader does not credit the round short of its threshold');
+  const p = { series: true, drawn: true, servedRoot: new Uint8Array(Buffer.from(want.root, 'hex')) };
+  const ownContract = (rid) => (toHex(rid) === toHex(row.roundId) ? row.contract : null);   // the door: the contract of the round it holds
+  const got = await merge(holding, p, [own, [good]], ownContract);
+  assert.deepEqual([got.rounds, got.root], [want.rounds, want.root]);
+  // no other answer names the series: the seat still asks for its template and keeps the threshold
+  const alone = await merge(holding, p, [own], ownContract), none = readerRoot(seat(), [[row]]);
+  assert.deepEqual([alone.rounds, alone.root], [0, none.root]);
+  assert.equal((await merge(holding, { ...p, series: false }, [own, [good]], ownContract)).rounds, 2, 'layout 37 as before');
+});
+
+// THE SEAT'S OWN COPY UNDER LAYOUT 38 IS COUNTED AS A READER OF ITS ANSWER COUNTS IT (kanban #7598)
+const ownOnly = (row) => [{ roundId: row.roundId, finals: row.finals, committee: row.committee }];   // server.js: no contract
+const contractOf = (row) => (rid) => (toHex(rid) === toHex(row.roundId) ? row.contract : null);
+const mute = { roster: { servedDraw: () => null } };   // the draw gives this seat no answer now
+const as38 = (root) => ({ series: true, drawn: true, servedRoot: new Uint8Array(Buffer.from(root, 'hex')) });
+
+test('an own round whose committee names a node outside the draw is not counted, as at a reader (kanban #7598)', async () => {
+  const c = genuine(503), keys = drawnKeys(c), out = [...bondedKeys].find((k) => !keys.includes(k));
+  const row = answerRow(c, { keys: [...keys.slice(0, -1), out] });
+  const holding = seat(); holding.open(c);
+  const want = readerRoot(seat(), [[row]]);
+  assert.equal(want.rounds, 0, 'fixture: the reader refuses that committee');
+  const got = await merge(holding, as38(want.root), [ownOnly(row)], contractOf(row));
+  assert.deepEqual([got.rounds, got.root], [want.rounds, want.root]);
+});
+
+test('an own round without a draw answer counts only with the threshold of its own contract, and not without that contract (kanban #7598)', async () => {
+  const c = genuine(503), keys = drawnKeys(c), { threshold } = seat().roster.servedDraw(roundId(c), encodeRoundContract(c));
+  for (const [signers, rounds] of [[2, 0], [threshold - 1, 0], [threshold, 1], [keys.length, 1]]) {
+    const row = answerRow(c, { keys, signers: keys.slice(0, signers) }), want = readerRoot(seat(), [[row]]);
+    assert.equal(want.rounds, rounds, `fixture: a reader with its draw, ${signers} FINALs`);
+    const got = await merge(mute, as38(want.root), [ownOnly(row)], contractOf(row));
+    assert.deepEqual([got.rounds, got.root], [want.rounds, want.root], `${signers} FINALs`);
+  }
+  const row = answerRow(c);
+  assert.equal((await merge(mute, as38('11'.repeat(32)), [ownOnly(row)], () => null)).rounds, 0, 'no contract readable');
+});
+
+// NOT STRICT IS AS BEFORE (kanban #7598): 1500 random sets of answers of the layouts before 38; the digest is what the code before this change gave
+const NOT_STRICT_DIGEST = '4ed26a707b1f30649ae3a66f4c5269c1485afe97f784f9530b7a82f7c27b2736';
+test('layouts before 38 are merged as before: root, rounds, nodes and refusals of 1500 random sets of answers (kanban #7598)', async () => {
+  let seed = 7; const rnd = (n) => { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % n; };
+  const all = [...bondedKeys], rounds = [500, 501, 502, 503, 504].map(genuine), drawn = rounds.map(drawnKeys), made = new Map(), sum = createHash('sha256');
+  const fin = (i, k, at) => { const q = `${i} ${k} ${at}`; if (!made.has(q)) made.set(q, signFinalSig({ roundId: roundId(rounds[i]), entryId: b32(1), runId: b32(2),
+    signerPubkey: new Uint8Array(Buffer.from(k, 'hex')), signedAtMs: at }, (m) => schnorr.sign(m, b32([...SEAT_NODES, LIAR].find((x) => toHex(keyFor(x)) === k))))); return made.get(q); };
+  let credited = 0;
+  for (let n = 0; n < 1500; n++) {
+    const held = Array.from({ length: 1 + rnd(4) }, () => Array.from({ length: rnd(5) }, () => {
+      const i = rnd(5), pool = rnd(4) ? drawn[i] : all, keys = pool.slice(0, 2 + rnd(pool.length - 1)).slice(0, 9);
+      return { roundId: roundId(rounds[i]), committee: keys.map((k) => new Uint8Array(Buffer.from(k, 'hex'))),
+        finals: keys.slice(0, rnd(keys.length + 1)).map((k) => fin(i, k, rnd(8) ? TO - 1000n : FROM - 1000n)), contract: rnd(6) ? encodeRoundContract(rounds[i]) : null };
+    }));
+    if (held.length > 2 && !rnd(5)) held[1] = undefined;
+    const sets = [bondedKeys, new Set(all.slice(0, 9)), new Set(all.slice(2))], bonded = sets[rnd(3)], recent = sets.filter(() => rnd(2));
+    const pubOk = rnd(3), ownPublished = (r) => r.filter((x) => pubOk || x.roundId[0] & 1), isDrawn = !!rnd(2), threshold = 2 + rnd(4);
+    const servedDraw = (rid, c) => (c ? { keys: new Set(drawn[rounds.findIndex((x) => toHex(roundId(x)) === toHex(rid))]), threshold } : null);
+    const roots = [bonded, ...recent].flatMap((b) => [servedDraw, null].map((d) => servedNodes({ rounds: mergeServedRounds(held.filter(Boolean), { bonded: b, drawn: d }).rounds,
+      fromMs: FROM, toMs: TO, verify: () => true }).root));
+    const root = rnd(6) ? roots[rnd(roots.length)] : '11'.repeat(32);
+    const got = await purchaseServed({ p: { ...(isDrawn ? { drawn: true } : {}), servedRoot: new Uint8Array(Buffer.from(root, 'hex')) }, held, ownHeld: true, ownPublished, servedDraw,
+      bonded: () => bonded, recentKeySets: () => recent, network: 'regtest', height: 5, fromMs: FROM, toMs: TO, verify: () => true });
+    sum.update(JSON.stringify([got.root, got.rounds, got.nodes, got.refused], (k, v) => (typeof v === 'bigint' ? String(v) : v instanceof Uint8Array ? toHex(v) : v)));
+    credited += got.rounds;
+  }
+  assert.ok(credited > 500, `fixture: rounds are credited (${credited})`);
+  assert.equal(sum.digest('hex'), NOT_STRICT_DIGEST);
+});
+
+test('kanban #7598: a real round with its seats written in counts at both', async () => {
+  const c = genuine(503), keys = drawnKeys(c), row = answerRow(c, { keys: keys.slice(0, 7) });
+  row.contract = encodeRoundContract({ ...c, nodes: row.committee });
+  const holding = seat(); holding.open(c);
+  const want = readerRoot(seat(), [[row]]), got = await merge(holding, as38(want.root), [ownOnly(row)], contractOf(row));
+  assert.deepEqual([want.rounds, got.rounds, got.root === want.root], [1, 1, true]);
+});
+test('kanban #7598: an own round its series does NOT derive, template at hand, is not counted, as at a reader', async () => {
+  const alt = roundTrip({ ...genuine(503), gameVerifySlots: 2, settlementSlots: 2 }), keys = drawnKeys(genuine(503));
+  const row = { ...answerRow(genuine(503), { keys, signers: keys.slice(0, 2) }), contract: encodeRoundContract(alt) };
+  const holding = seat(); holding.open(alt);
+  const want = readerRoot(seat(), [[row]]), got = await merge(holding, as38(want.root), [ownOnly(row)], contractOf(row));
+  assert.deepEqual([got.rounds, got.root], [want.rounds, want.root]);
 });

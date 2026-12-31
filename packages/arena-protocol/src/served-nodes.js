@@ -17,6 +17,8 @@
 import { Writer } from './encode.js';
 import { taggedHash, toHex, fromHex } from './hash.js';
 import { splitSignedFinalSig, decodeFinalSig, finalSigId } from './final-sig.js';
+import { decodeRoundContract } from './contracts.js';
+import { receiptsNeeded } from './threshold.js';
 
 export const SERVED_WINDOW_MS = 24 * 3600 * 1000;
 // kanban #3037: the distinct committee keys whose FINALs must verify on a round the reader holds only from answers
@@ -179,7 +181,15 @@ export const SERVED_ANSWER_BYTES_MAX = 32 * 1024 * 1024;
 // reader cannot draw it. Given, a copy of a round the reader's own record does not hold counts only when it carries its contract and every
 // key of its committee is drawn - a self-invented committee is no vote and no FINAL. Honest 2-seat (2-of-2) rounds stay: they are drawn.
 // null (a reader that draws nothing) reads as before.
-export function mergeServedRounds(held, { own = true, bonded = null, drawn = null } = {}) {
+// strict (kanban #7598, a purchase of layout 38): only a copy that passed the committee check says the threshold; the reader's own rounds are judged by the draw and need that threshold too;
+// where the draw gives no answer, by their own contract's threshold, and without a readable contract they are not counted.
+/** The signers a round needs by its own contract (the smaller threshold of its two roles), or null where it cannot be read. */
+const contractThreshold = (bytes) => {
+  if (!(bytes instanceof Uint8Array)) return null;
+  try { const c = decodeRoundContract(bytes); const t = Math.min(receiptsNeeded(c.gameVerifySlots), receiptsNeeded(c.settlementSlots)); return Number.isInteger(t) ? t : null; }
+  catch { return null; }
+};
+export function mergeServedRounds(held, { own = true, bonded = null, drawn = null, strict = false } = {}) {
   const hx = (b) => toHex(b);
   const rounds = new Map(), conflicts = new Set(), need = new Map();
   (held || []).forEach((seat, at) => {
@@ -191,12 +201,18 @@ export function mergeServedRounds(held, { own = true, bonded = null, drawn = nul
       if (seen.has(k)) continue;                              // kanban #2239: one answer names a round once
       seen.add(k);
       if (bonded && !r.committee.every((k) => bonded.has(hx(k)))) continue;   // kanban #1896: only bonded nodes are a committee
-      if (typeof drawn === 'function' && !(own && at === 0)) {   // kanban #3147: the committee is the census draw, or the copy does not count
-        let set = null;
+      const mine = own && at === 0;
+      if (typeof drawn === 'function' && (!mine || strict)) {   // kanban #3147: the committee is the census draw, or the copy does not count
+        let set = null, min = null;
         try { set = drawn(r.roundId, r.contract instanceof Uint8Array ? r.contract : null); } catch { set = null; }
         // kanban #3867: a draw may also say the threshold its committee signs by ({ keys, threshold }) - the round is credited only with that many signers
-        if (set && !(set instanceof Set) && set.keys instanceof Set) { if (Number.isInteger(set.threshold)) need.set(hx(r.roundId), Math.max(need.get(hx(r.roundId)) || 0, set.threshold)); set = set.keys; }
-        if (!(set instanceof Set) || !r.committee.every((k) => set.has(hx(k)))) continue;
+        if (set && !(set instanceof Set) && set.keys instanceof Set) { if (Number.isInteger(set.threshold)) min = set.threshold; set = set.keys; }
+        // kanban #7598: a draw that answered judges the reader's own copy (here only when strict) as any other. Without an answer the own
+        // copy still counts - a full own round is not lost - but only with the threshold of its own contract
+        if (mine && !(set instanceof Set)) min = contractThreshold(r.contract);
+        const passes = set instanceof Set ? r.committee.every((k) => set.has(hx(k))) : mine && min !== null;
+        if (min !== null && (passes || !strict)) need.set(hx(r.roundId), Math.max(need.get(hx(r.roundId)) || 0, min));
+        if (!passes) continue;
       }
       const committee = [...new Set(r.committee.map(hx))].sort().join();
       if (!rounds.has(k)) rounds.set(k, { roundId: r.roundId, copies: new Map(), finals: new Map(), sources: new Map(), own: false });

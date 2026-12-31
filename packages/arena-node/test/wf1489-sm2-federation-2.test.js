@@ -13,14 +13,13 @@ import { join } from 'node:path';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { buildFederationRecord, encodeFederationRecord, federationRecordId, joinSignedRecord, GONE } from '../../arena-protocol/src/federation-record.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
-import { readInvite } from '../src/invite.js';
+import { inviteForGuardians } from '../src/invite.js';
 import { openStore } from '../src/store.js';
 import { serve } from '../src/server.js';
 
-const STOCK = 'fed11qgqzc2nhwden5te0wdjkzapwv4uxzmtsd3jjucm0d5hkwatpwfjxjctw95cj7em4v9exg6tpdcqqzgpn0tsp450fhv6m2c504tf52lnz66wsxmh73g6telpqevcmg2ahtcr2fwl5';
-const FED = readInvite(STOCK).federationId;
-const FID = typeof FED === 'string' ? FED.toLowerCase() : toHex(FED);
-const FEDB = Uint8Array.from(Buffer.from(FID, 'hex'));
+// a federation no list names: of a listed one a seat reads back only what its own listed guardians signed (kanban #8022)
+const FEDB = new Uint8Array(32).fill(0x37), FID = toHex(FEDB);
+const STOCK = inviteForGuardians(FEDB, [{ url: 'wss://guardian.example/', peer: 0 }]);
 const NET = new Uint8Array(32).fill(0x10);
 
 const nodes = Array.from({ length: 7 }, (_, i) => { const secret = new Uint8Array(32).fill(i + 1); return { secret, pubkey: schnorr.getPublicKey(secret),

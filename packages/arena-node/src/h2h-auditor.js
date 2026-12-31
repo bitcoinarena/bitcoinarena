@@ -19,7 +19,7 @@ import { certifiesLockSet, certifiedSeats, lockSetCertificateStands } from '../.
 import { receiptsNeeded } from '../../arena-protocol/src/threshold.js';
 import { VOID } from '../../arena-protocol/src/payout.js';
 import { peerJsonUpTo } from './peer-body.js';
-import { auditRunFetch, breather, readSeats, recordsIn } from './round-auditor.js';
+import { auditRunFetch, breather, readSeats, recordsIn, waitingLine } from './round-auditor.js';
 import { H2H_REVEALS_CAP } from '../../arena-client/src/head-to-head.js';
 import { decodePlayerResult, splitSignedResult } from '../../arena-protocol/src/result.js';
 import { SALT_BYTES } from '../../arena-protocol/src/head-to-head.js';
@@ -52,6 +52,20 @@ export async function h2hCheckAsync(check) {
 /** Room kept between ending a seat read and the auditor's posting cutoff, for h2hCheckAsync (up to ASK_MS, 2 s), signing and POST /h2h-audit;
  * a fifth of the lead when that is less (regtest's 5 s window has an 833 ms lead). */
 export const H2H_AUDIT_READ_MARGIN_MS = 2000;
+/** ROUNDS SIDE BY SIDE (kanban #7957): with silent seats one round takes up to two of the seats' timeouts, so the rounds closing together are not
+ *  looked at one after the other. At most H2H_READING rounds are read at once, a place given back when the round is signed, before its post; of
+ *  those waiting the one read less often goes first, then the one that closes first. At most H2H_DECIDING games' decides are asked at once, since
+ *  each call starts a thread of its own. H2H_SOONEST of the places to read are for the round that closes first of all waiting, whatever its reads:
+ *  a round read once before its results were agreed is not left behind by ever new ones. */
+export const H2H_READING = 8, H2H_SOONEST = 2, H2H_DECIDING = 2;
+/** A round that waited for a place to decide is still decided until this long after the reading end: rounds whose reads all end there (a silent
+ *  seat) ask together, and the margin kept for signing and posting is still free. */
+export const H2H_DECIDE_GRACE_MS = 1000;
+/** An answer past this many bytes is LARGE: of all rounds looked at, one at a time reads on past it, the one that closes first before the others,
+ *  and keeps the place until it is signed or its run ends; the others' large answers wait on the connection, unread (kanban #7957). While another
+ *  round waits it is held for H2H_LARGE_TURN_MS at most: what is still read then ends as a silent seat's answer does, and the rounds that had
+ *  the place less often go first; each turn of a round is twice as long as its last. */
+export const H2H_LARGE_BYTES = 8 * 1024 * 1024, H2H_LARGE_TURN_MS = 10_000;
 
 export class H2hAuditor {
   /**
@@ -66,6 +80,17 @@ export class H2hAuditor {
     Object.assign(this, { selfKey, prove, outputOf, sign, due, eligibleFor, dataFor, post, now, log });
     this.draws = new Map();
     this.done = new Map();   // round hex -> 'not drawn' | 'audited' | 'differs' | 'late' | 'no answer' (kanban #4701)
+    this.running = new Map();   // round hex -> its run, while it is looked at
+    this.reads = new Map();   // round hex -> how often it was read
+    this.larges = new Map();   // round hex -> how often it had the place for a large answer
+    this.reading = 0; this.soonest = 0; this.deciding = 0;   // the places taken
+    this.readLine = waitingLine({ fits: () => this.reading < H2H_READING,
+      order: (a, b) => (this.soonest < H2H_SOONEST ? a.closeMs - b.closeMs || a.reads - b.reads : a.reads - b.reads || a.closeMs - b.closeMs),
+      begin: (x) => { this.reading++; if (this.soonest < H2H_SOONEST) { this.soonest++; x.soonest = true; } } });
+    this.large = null;   // the reading place of the one round that may hold a large answer
+    this.largeLine = waitingLine({ fits: (x) => !this.large || this.large === x.place, order: (a, b) => (a.place.larges || 0) - (b.place.larges || 0) || a.place.closeMs - b.place.closeMs,
+      begin: (x) => { if (this.large === x.place) return; this.large = x.place; x.place.largeAt = this.now(); this.larges.set(x.place.id, (x.place.larges || 0) + 1); } });
+    this.decideLine = waitingLine({ fits: () => this.deciding < H2H_DECIDING, order: (a, b) => a.closeMs - b.closeMs, begin: () => { this.deciding++; } });
   }
 
   drawOf(roundId) {
@@ -81,56 +106,95 @@ export class H2hAuditor {
 
   /** One pass over the rounds due: each audited once, found to differ, or left for the next pass while its results are not all agreed. */
   async pass() {
-    const did = [];
-    for (const r of this.due()) {
+    const runs = [];
+    for (const r of [...this.due()].sort((a, b) => a.closeMs - b.closeMs)) {
       const id = toHex(r.roundId);
-      if (this.done.has(id)) continue;
-      // kanban #4559: the seats take a direct H2H_AUDIT only before the close less the lead (r.leadMs, h2h-audit-desk.js) - none is posted later
-      const leadMs = r.leadMs ?? h2hAuditLeadMs(60_000);
-      const lastMs = r.closeMs - leadMs;
-      if (this.now() > lastMs) { this.done.set(id, 'late'); continue; }
-      const draw = this.drawOf(r.roundId);
-      if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
-      const marginMs = Math.min(H2H_AUDIT_READ_MARGIN_MS, Math.floor(leadMs / 5));
-      const readMs = () => lastMs - this.now() - marginMs;
-      const firstMs = readMs();
-      if (firstMs <= 0) { this.done.set(id, 'late'); continue; }
-      let data = null; try { data = await this.dataFor(r.roundId, 0, firstMs); } catch { data = null; }
-      if (!data) continue;   // not every entry agreed yet: the next pass
+      if (this.done.has(id) || this.running.has(id)) continue;
+      try {
+        // kanban #4559: the seats take a direct H2H_AUDIT only before the close less the lead (r.leadMs, h2h-audit-desk.js) - none is posted later
+        const leadMs = r.leadMs ?? h2hAuditLeadMs(60_000);
+        const lastMs = r.closeMs - leadMs;
+        if (this.now() > lastMs) { this.done.set(id, 'late'); continue; }
+        const draw = this.drawOf(r.roundId);
+        if (!draw.drawn) { this.done.set(id, 'not drawn'); continue; }
+        const run = this.#auditOne(r, id, draw, leadMs, lastMs)
+          .catch((e) => this.#failed(id, e))
+          .finally(() => this.running.delete(id));
+        this.running.set(id, run);
+        runs.push(run);
+      } catch (e) { this.#failed(id, e); }
+    }
+    const did = (await Promise.all(runs)).filter(Boolean);
+    for (const m of [this.draws, this.done, this.reads, this.larges]) for (const k of [...m.keys()].slice(0, Math.max(0, m.size - 2048))) m.delete(k);
+    return did;
+  }
+
+  /** One round's run threw: it ends alone, and a later pass takes the round up again. */
+  #failed(id, e) { this.log(`[h2h-audit] ${id.slice(0, 16)}: ${e && e.message}`); }
+
+  /** One round, read, checked, signed and posted: what it did, or undefined. */
+  async #auditOne(r, id, draw, leadMs, lastMs) {
+    const marginMs = Math.min(H2H_AUDIT_READ_MARGIN_MS, Math.floor(leadMs / 5));
+    const readMs = () => lastMs - this.now() - marginMs;
+    const reads = this.reads.get(id) || 0;
+    const place = { id, reads, larges: this.larges.get(id) || 0, closeMs: r.closeMs };
+    await this.readLine.turn(place, new AbortController().signal);
+    let placed = true;
+    const holds = () => this.large === place && !(this.now() - place.largeAt > H2H_LARGE_TURN_MS * 2 ** place.larges && [...this.largeLine.waiting.keys()].some((x) => x.place !== place));
+    const large = async (signal) => (await this.largeLine.turn({ place }, signal)) && holds;
+    const letLarge = () => { if (this.large === place) { this.large = null; this.largeLine.next(); } };
+    const giveBack = () => { if (placed) { placed = false; this.reading--; if (place.soonest) this.soonest--; this.readLine.next(); } };
+    try {
+      const firstMs = readMs();   // after the wait for a place
+      if (firstMs <= 0) { this.done.set(id, 'late'); return; }
+      this.reads.set(id, reads + 1);
+      let data = null; try { data = await this.dataFor(r.roundId, 0, firstMs, undefined, large); } catch { data = null; }
+      if (!data) return;   // not every entry agreed yet: the next pass
       let mine;
-      try { mine = await h2hCheckAsync(data.check); } catch (e) {
+      try { mine = await this.#check(data.check, r.closeMs, readMs); } catch (e) {
         // kanban #4701: a decide that failed is not asked again every pass
-        if (e instanceof DecideFailed) { this.done.set(id, 'no answer'); this.log(`[h2h-audit] ${id.slice(0, 16)}: ${e.message} - not asked again`); continue; }
-        this.log(`[h2h-audit] ${id.slice(0, 16)}: the check failed: ${e.message}`); continue;
+        if (e instanceof DecideFailed) { this.done.set(id, 'no answer'); this.log(`[h2h-audit] ${id.slice(0, 16)}: ${e.message} - not asked again`); return; }
+        this.log(`[h2h-audit] ${id.slice(0, 16)}: the check failed: ${e.message}`); return;
       }
+      if (!mine) { this.done.set(id, 'late'); return; }
       // ONE SEAT'S REVEAL TIMES DO NOT DECIDE (kanban #4512): receivedMs is the answering seat's own word - the next seats' reveals are read
       // before the round is found to differ; it differs only when no seat's reveals give the committee's results
       for (let from = data.seat; toHex(mine.resultsHash) !== toHex(data.agreedHash) && Number.isInteger(from); ) {
         const leftMs = readMs();
-        if (leftMs <= 0) { this.done.set(id, 'late'); data = null; break; }
-        let next = null; try { next = await this.dataFor(r.roundId, from + 1, leftMs, data.left); } catch { next = null; }
-        if (!next) { if (readMs() <= 0) { this.done.set(id, 'late'); data = null; } break; }
-        let m2; try { m2 = await h2hCheckAsync(next.check); } catch { from = next.seat; continue; }   // that seat only: the next is asked
+        if (leftMs <= 0) { this.done.set(id, 'late'); return; }
+        let next = null; try { next = await this.dataFor(r.roundId, from + 1, leftMs, data.left, large); } catch { next = null; }
+        if (!next) { if (readMs() <= 0) { this.done.set(id, 'late'); return; } break; }
+        let m2; try { m2 = await this.#check(next.check, r.closeMs, readMs); } catch { from = next.seat; continue; }   // that seat only: the next is asked
+        if (!m2) { this.done.set(id, 'late'); return; }
         if (toHex(m2.resultsHash) === toHex(next.agreedHash)) { data = next; mine = m2; break; }
         from = next.seat;
       }
-      if (!data) continue;
       if (toHex(mine.resultsHash) !== toHex(data.agreedHash)) {
         this.done.set(id, 'differs');
         this.log(`[h2h-audit] ${id.slice(0, 16)}: the committee's results are not what the moves give${mine.refused.length ? ` (${mine.refused.map((x) => x.why).join('; ')})` : ''} - no H2H_AUDIT; the dissent is a §13A objection`);
-        did.push({ round: id, differs: true });
-        continue;
+        return { round: id, differs: true };
       }
-      if (this.now() > lastMs) { this.done.set(id, 'late'); continue; }
+      if (this.now() > lastMs) { this.done.set(id, 'late'); return; }
       const audit = { roundId: r.roundId, resultsHash: mine.resultsHash, nodePubkey: this.selfKey, atMs: BigInt(this.now()), beta: draw.beta, vrfProof: draw.pi };
       const bytes = encodeH2hAudit(audit), signature = this.sign(h2hAuditId(audit));
+      const checked = data.check.entries.length; data = null; mine = null;   // nothing large is held over the post
+      giveBack(); letLarge();
       let n = 0; try { n = await this.post(bytes, signature, r.roundId); } catch { n = 0; }
       this.done.set(id, 'audited');
-      this.log(`[h2h-audit] ${id.slice(0, 16)}: ${data.check.entries.length} entries checked, as agreed - H2H_AUDIT taken by ${n} seat(s)`);
-      did.push({ round: id, audited: data.check.entries.length, seats: n });
+      this.log(`[h2h-audit] ${id.slice(0, 16)}: ${checked} entries checked, as agreed - H2H_AUDIT taken by ${n} seat(s)`);
+      return { round: id, audited: checked, seats: n };
+    } finally {
+      giveBack();
+      letLarge();
     }
-    for (const m of [this.draws, this.done]) for (const k of [...m.keys()].slice(0, Math.max(0, m.size - 2048))) m.delete(k);
-    return did;
+  }
+
+  /** h2hCheckAsync at its turn; null when it waited for one until H2H_DECIDE_GRACE_MS after the reading end. */
+  async #check(check, closeMs, readMs) {
+    const waits = this.deciding >= H2H_DECIDING;
+    await this.decideLine.turn({ closeMs }, new AbortController().signal);
+    try { return waits && readMs() <= -H2H_DECIDE_GRACE_MS ? null : await h2hCheckAsync(check); }
+    finally { this.deciding--; this.decideLine.next(); }
   }
 }
 
@@ -152,6 +216,26 @@ async function seatJsonUpTo(r, cap) {
   if (r.body && typeof r.body[Symbol.asyncIterator] === 'function' && r.headers) return peerJsonUpTo(r, cap);
   return typeof r.json === 'function' ? r.json() : null;
 }
+// `fetcher` whose answers are read past H2H_LARGE_BYTES only once `take(signal)` gave the round the place for a large answer, and while it holds it: until then nothing
+// more is taken off the connection, and a read whose signal ends first fails as a silent seat's does
+const largeInTurn = (fetcher, take) => async (url, init) => {
+  const r = await fetcher(url, init);
+  if (!r?.ok || !r.headers || typeof r.body?.getReader !== 'function') return r;   // a test's stub answer is no stream
+  const from = r.body.getReader();
+  let n = 0, mine = null;
+  const body = new ReadableStream({
+    async pull(c) {
+      const { done, value } = await from.read();
+      if (done) return c.close();
+      n += value.length;
+      if (!mine && n > H2H_LARGE_BYTES && !(mine = await take(init.signal))) { from.cancel().catch(() => {}); throw init.signal.reason; }
+      if (mine && !mine()) { from.cancel().catch(() => {}); throw new Error('another round waits for the place for a large answer'); }
+      c.enqueue(value);
+    },
+    cancel: (why) => from.cancel(why),
+  }, { highWaterMark: 0 });
+  return new Response(body, { status: r.status, headers: r.headers });
+};
 const HEX64 = /^[0-9a-f]{64}$/;
 // GET /reveals parsed into the only form a reveal is read in afterwards, entry id -> { move, salt, atMs }; what does not parse throws (kanban
 // #5932). A reveal the seat took names when (receivedMs); one with no time is judged at the window's start, as it stood at that seat
@@ -248,7 +332,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
   // auditor's own check, so the #4512 loop never ran and every drawn auditor signed a hash the honest seats (auditEntries: every entry) refuse.
   // Every seat is read; an entry counts when its row is bound (#4540) and the committee's results for it are agreed - a seat cannot add one the
   // committee did not sign. Only a seat whose entries are all those entries gives the answer; while none does, no answer (the next pass).
-  async function dataFor(roundId, from = 0, maxWaitMs, skip = new Set()) {
+  async function dataFor(roundId, from = 0, maxWaitMs, skip = new Set(), large = null) {
     const c = contractOf(roundId), committee = committeeFor(roundId), game = decideFor(roundId);
     if (!c || !committee || !game) return null;
     const all = seatsFor(roundId);
@@ -259,7 +343,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
       if (maxWaitMs <= 0) quit();
       else { timer = setTimeout(quit, Math.ceil(maxWaitMs)); timer.unref?.(); }
     }
-    try { ({ answers: read, left } = await readSeats(all, committee.length, timeoutMs, (seat, i, stop) => answerOf(roundId, c, committee, game, seat, i, stop, cutoff?.signal), skip)); }
+    try { ({ answers: read, left } = await readSeats(all, committee.length, timeoutMs, (seat, i, stop) => answerOf(roundId, c, committee, game, seat, i, stop, cutoff?.signal, large), skip)); }
     finally { clearTimeout(timer); }
     const answers = read.filter((a) => a?.entries);
     const recordsAt = recordsOf(answers);
@@ -275,7 +359,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
     return found ? { ...found, left } : null;
   }
   // the round as this seat lists it; {} when it listed the round and its answer gives no check (not all agreed yet); null when it is silent
-  async function answerOf(roundId, c, committee, game, seat, i, stop, cutoff) {
+  async function answerOf(roundId, c, committee, game, seat, i, stop, cutoff, large) {
     const base = String(seat).replace(/(?<!\/)\/+$/, '');
     let listed = false;
       try {
@@ -286,7 +370,7 @@ export function h2hAuditorNet({ seatsFor, committeeFor, contractOf, decodeEntry,
         const orLeave = async (read) => { try { return await read(); } catch (e) { out.abort(); throw e; } };   // a fetcher that throws at once included
         const reads = [   // capped (kanban #4621)
           orLeave(async () => {
-            const r = await auditRunFetch(fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal });
+            const r = await auditRunFetch(large ? largeInTurn(fetcher, large) : fetcher, committee.length, timeoutMs)(`${base}/audit-run?round=${toHex(roundId)}`, { signal });
             const rows = [...(r.ok ? await r.json() : null).entries];
             const entries = [], ids = new Set(), records = new Set();
             let agreed = true;

@@ -76,13 +76,14 @@ export async function decideReturn({ start, startHeight, bondMaturity, returnBlo
  * spend's proof_ref read on the chain. For an absence the record's signatures are the check. The proof carries that record (kanban #1065). `bond` { txid, vout } what the start spent; `bonds` this
  * node's census read at the block before the start, since the start's hold output is no output left; `censusAt(height)` the entries there, nothing yet: this waits, as a replay that has not answered does.
  */
-export async function abandonedProofChecks({ bytes, nodePubkey, bond, bonds, censusAt, networkId, inviteFederationId, from }) {
+export async function abandonedProofChecks({ bytes, nodePubkey, bond, bonds, censusAt, networkId, inviteFederationId, from, keysFor, nodesOf }) {
   let p; try { p = decodeAbandonedProof(bytes); } catch { return false; }
   if (!same(p.nodePubkey, nodePubkey) || !same(p.txid, bond.txid) || p.vout !== bond.vout) return false;
-  let height; try { height = splitSignedRecord(p.record).record.height; } catch { return false; }
-  const census = await censusAt(height);
+  let r; try { r = splitSignedRecord(p.record).record; } catch { return false; }
+  const census = await censusAt(r.height);
   if (!census) return undefined;
-  return judgeAbandoned({ proofBytes: bytes, census, bonds, networkId, inviteFederationId, ...(from === undefined ? {} : { from }) }).slashed;
+  const guardianKeys = keysFor ? await keysFor(toHex(r.federationId)) : null;
+  return judgeAbandoned({ proofBytes: bytes, census, bonds, networkId, inviteFederationId, guardianKeys, ...(from === undefined ? {} : { from }), ...(nodesOf === undefined ? {} : { nodesOf }) }).slashed;
 }
 
 /** One check for a start of any kind: an abandonment's proof by `abandoned(bytes)`, a theft's by `theft(bytes)` (kanban #1093 part 2; none given: undefined, the node stays), every other by `replay(bytes)`. */

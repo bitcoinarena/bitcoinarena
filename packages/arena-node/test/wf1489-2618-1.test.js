@@ -7,6 +7,7 @@
 // Safe: an invite that fails the id check is evicted at once and remembered failed; a record's invite is charged to the node keys whose
 // signatures over the record verify (TGK_PER_SIGNER each); trusted invites and one that led to agreed keys are asked first; once keys are
 // agreed nothing more is asked until the hit expires.
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';
@@ -21,7 +22,7 @@ import { inviteForGuardians, readInvite } from '../src/invite.js';
 import { federationStatuses, inviteFederationId } from '../../arena-client/src/federations.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
-const NET = new Uint8Array(32).fill(0x10);
+const NET = NETWORK_ID_REGTEST;
 const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
 const URLS = Array.from({ length: 7 }, (_, i) => `wss://g${i}.example/guardian`);
 const configOf = (urls, keys) => ({ global: {
@@ -215,7 +216,7 @@ test('#047 arbiter: learning keys from the seats\' listings as arbiter.mjs does 
   for (const b of listings) { const src = recordInviteSource(b, verifyS); if (src && !invites.has(src.invite)) invites.set(src.invite, src); }
   const hex = await trustedKeys.of(FID, [...invites.values()]);
   assert.equal(hex && hex.length, 7);
-  const v = verifyHaltRecord(w.halted5, { fid: FID, keys: hex.map(fromHex), census: w.census.entries, tip: w.genuine.height + 100, inviteFederationId });
+  const v = verifyHaltRecord(w.halted5, { fid: FID, keys: hex.map(fromHex), census: w.census.entries, tip: w.genuine.height + 100, inviteFederationId, networkId: NET });
   console.log(`#2618 arbiter: junk asked ${counts.junk}, genuine ${counts.genuine}; halt record ${v.ok ? 'checks' : v.why}`);
   assert.equal(v.ok, true);
 });

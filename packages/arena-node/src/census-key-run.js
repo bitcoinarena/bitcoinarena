@@ -35,6 +35,7 @@ import { feldmanGroup } from './curve.js';
 import { slicer } from './dkg.js';
 import { censusKeyInWorker } from './census-key-work.js';
 import { capAnswer, PEER_ANSWER_BYTES } from './peer-read.js';   // kanban #4725
+import { transact } from './store.js';
 
 /** From the record's completion, how many blocks each next rank waits (kanban #1041 answer 1). */
 export const CENSUS_KEY_POST_STEP = 6;
@@ -77,6 +78,37 @@ export function censusKeySigners({ holders, threshold, statements, recordId }) {
 }
 
 /**
+ * ONE SIGNATURE FOR EACH KEY AND EPOCH IN A RESHARE (kanban #7963). A reshare's run is named by its dealers, and they come from the list on this node's chain: a replaced block with
+ * another list is another run of the same epoch. Both complete, the second run's shares replaced the first's (keepHeld), though the first record may be the one that stands: the key
+ * then had too few shares and could not sign again. A record needs over two thirds of the shares, so two runs can not both complete while no holder signs in both.
+ * The record id this node signed in ANOTHER run of this epoch for this key, or null. `signedFor` is the key a reshare signed for, null a new key's. A state of older code has none:
+ * its record names the key where it was kept, else every signed run counts that is not a new key's run this process knows.
+ */
+export function reshareSignedElsewhere(store, runs, r) {
+  if (!r.target) return null;
+  const newKeys = new Set([...runs.values()].filter((x) => !x.run.reshare).map((x) => x.state.recordId));
+  const forThisKey = (x) => {
+    if (x.signedFor !== undefined) return x.signedFor === r.target.key;
+    if (x.record) return toHex(decodeCensusKeyRecord(fromHex(x.record)).publicKey) === r.target.key;
+    return !newKeys.has(x.recordId);
+  };
+  const other = store.runsNewestFirst(Infinity).find((x) => x.epoch === r.run.epoch && x.recordId && x.recordId !== r.state?.recordId && forThisKey(x));
+  return other ? other.recordId : null;
+}
+/**
+ * WHAT ANOTHER PROCESS SIGNED STAYS ON THE ROW (kanban #7963): two processes can share this store, and one writes its whole memory. Where the row holds a signature that `memory` does
+ * not know, its fields are taken over. A finished run keeps its own `record`: the anchor is made of the agreed one.
+ */
+export function signedOfRow(row, memory) {
+  if (!row.recordId || row.recordId === memory.recordId) return memory;
+  const state = { ...memory };
+  for (const k of ['signed', 'signedAt', 'signedFor', 'signedDealers', 'recordId', 'set', 'record']) if (row[k] !== undefined && !(k === 'record' && memory.complete)) state[k] = row[k];
+  for (const k of ['sets', 'without']) if (row[k] || memory[k]) state[k] = { ...memory[k], ...row[k] };
+  return state;
+}
+export const signedElsewhereWhy = (recordId) => `this node has signed record ${recordId.slice(0, 16)} in another reshare run of this key and epoch`;
+
+/**
  * `store` CensusKeyStore; `key`, `secret` the node's; `tipHeight()`; `blockHashAt(height)`; `censusEntriesAt(height)`; `standing()` the keys that stand, `scannedTo()` how far they
  * were read, `plan(epoch)`, `reshareList(keyHex, run)` and `generationOf(keyHex)` (census-key-chain.js); `post({ body, output })` sends an anchor from this node's wallet and answers
  * { ok, txid } or { ok: false, why }; `fetchFn`; `work` the worker's jobs; `clock` ms that only go forward. A pass does one step at a time, and a step that fails is tried again on the
@@ -92,8 +124,12 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   let running = false;
   let lastWhy = null;
   const retiredShares = new Set();
+  const keptShares = new Set();         // key:epoch whose old shares were said to be kept
 
-  const setState = (r, change) => { r.state = { ...r.state, ...change }; store.putRunState(r.run.runId, r.run.epoch, r.state); };
+  /** Over the row's signature, never without it (kanban #7963). `change` comes last. */
+  const setState = (r, change) => transact(store.db, () => { r.state = { ...signedOfRow(store.runState(r.run.runId), r.state), ...change }; store.putRunState(r.run.runId, r.run.epoch, r.state); });
+  /** True where another process has signed in this run: its signature is taken into memory, and this one signs nothing on what it knew before. */
+  const signedByAnother = (r) => { const before = r.state; r.state = signedOfRow(store.runState(r.run.runId), before); return r.state !== before; };
   /** THE ANCHOR'S ONE TRANSITION (kanban #1188): compare and set on the row, written before anything follows from it. False when `from` is not the state now. */
   function anchorMove(r, from, to, data = {}) {
     if (anchorStateOf(r.state) !== from || !ANCHOR_MOVES[from].includes(to)) return false;
@@ -153,10 +189,10 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   }
 
   /** A reshare's run once its list stands: the old holders it names deal to the new census, each to the x of its epoch's shares. Null where that census cannot make one. */
-  async function reshareRunOf(epoch, target, list, window) {
+  async function reshareRunOf(epoch, target, list, window, signed = null) {
     const census = await censusOf(epoch);
     if (!census) return null;
-    const memo = `${epoch}:${census.hash}:${target.key}`;
+    const memo = `${epoch}:${census.hash}:${target.key}${signed ? `:${signed}` : ''}`;
     if (runs.has(memo)) return runs.get(memo);
     const { censusHeight, endpoints, shares: { holders, total, threshold } } = census;
     const dealing = reshareDealers({ holders: target.holders, threshold: target.threshold, present: list.present });
@@ -169,6 +205,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
       oldCommitments: held ? held.commitments : null, groupPublicKey: Uint8Array.from([0x02, ...target.publicKey]) } };
     const r = { run, peers: run.holders.map((h) => endpoints.get(h.key)).filter((u, i) => u && run.holders[i].key !== me), order: censusKeyPostOrder({ networkId, epoch, holders }),
       window, state: store.runState(runId), heard: new Set(), kept: 0, values: new Map(), holder: holders.some((h) => h.key === me), dealer, part: dealer ? reshareConstant({ xs: dealing.xs, shares: held.shares }) : null, target };
+    if (signed && r.state.recordId !== signed) return null;   // the census of now makes another run than the one that was signed
     runs.set(memo, r);
     return r;
   }
@@ -468,12 +505,27 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   }
 
   async function signOnce(r) {
+    if (signedByAnother(r)) return;
+    const other = reshareSignedElsewhere(store, runs, r);
+    if (other) { setState(r, { signed: true, why: signedElsewhereWhy(other) }); log(`[census-key] epoch ${r.run.epoch}: nothing signed: ${signedElsewhereWhy(other)}`); return; }
     const said = await job(r, 'sign', { deals: plainDeals(r) });
     if (!said) return false;
     if (!said.ok) { setState(r, { signed: true, why: said.why }); log(`[census-key] epoch ${r.run.epoch}: nothing signed: ${said.why}`); return; }
     const recordId = toHex(said.recordId);
-    setState(r, { signed: true, recordId, set: said.set, record: toHex(said.record) });
-    store.keepStatement(r.run.runId, said);
+    const state = { ...r.state, signed: true, signedFor: r.target ? r.target.key : null, recordId, set: said.set, record: toHex(said.record),
+      ...(r.target ? { signedDealers: r.run.reshare.dealers.map((h) => h.key) } : {}) };
+    // ON THE DISK BEFORE THE STATEMENT LEAVES, with it in one commit (kanban #7963): after a power loss the node would not know it had signed, and sign in another run
+    // AND ASKED AGAIN THERE: the job can take minutes, and another process on this store may have signed meanwhile. Then nothing is written and nothing leaves
+    let late = null, theirs = false;
+    transact(store.db, () => {
+      if ((theirs = signedByAnother(r))) return;
+      late = reshareSignedElsewhere(store, runs, r);
+      if (late) return;
+      store.putRunState(r.run.runId, r.run.epoch, state); store.keepStatement(r.run.runId, said);
+    }, { durable: true });
+    if (theirs) { log(`[census-key] epoch ${r.run.epoch}: nothing sent: another process on this store has signed in this run`); return; }
+    if (late) { r.state = { ...r.state, ...store.runState(r.run.runId) }; log(`[census-key] epoch ${r.run.epoch}: nothing sent: ${signedElsewhereWhy(late)}`); return; }
+    r.state = state;
     log(`[census-key] epoch ${r.run.epoch}: signed record ${recordId.slice(0, 16)} over ${said.set.length} deals`);
     await push(r, '/census-dkg/statement', JSON.stringify({ run: toHex(r.run.runId), node: me, recordId, signature: toHex(said.signature) }));
   }
@@ -550,7 +602,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
   const namedIn = (r) => [...new Set([...(r.state.bad || []), ...store.twinDealers(r.run.runId), ...silentDealers(r)])];
 
   /** One run's steps, a keygen's or a reshare's: deals to the midpoint, the check there, the statement a block later, the record and its anchor. */
-  async function step(r, tip) {
+  async function step(r, tip, listed = true) {
     const w = r.window;
     if (tip < w.midpoint) {
       if (r.dealer && !r.state.dealt) await dealOnce(r);
@@ -562,10 +614,10 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     await gather(r, { deals: false });
     if (tip < w.end && tip >= w.midpoint + 1 && !r.state.signed && (await signOnce(r)) === false) return 'resting';
     if (!r.state.complete && (await finishOnce(r, tip)) === false) return 'resting';
-    if (r.state.complete) await anchorIfDue(r, tip);
+    if (r.state.complete) { if (listed) await anchorIfDue(r, tip); }
     else if (tip >= w.end && !r.state.failed) {
       setState(r, { failed: true, ...(r.target ? { reshareOf: generationName(r.target), named: namedIn(r) } : {}) });
-      log(`[census-key] epoch ${r.run.epoch}: no record reached the threshold by ${w.end}. ${r.target ? 'The old shares stand and the next epoch\'s window starts again' : 'The newest key stands and the next epoch tries again'}`);
+      log(`[census-key] epoch ${r.run.epoch}: no record reached the threshold at this node by ${w.end}. ${r.target ? 'The old shares stand and the next epoch\'s window starts again' : 'The newest key stands and the next epoch tries again'}`);
     }
     return r.state.complete ? 'complete' : r.state.failed ? 'failed' : 'statements';
   }
@@ -612,6 +664,26 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     log(`[census-key] epoch ${ready.epoch}: list ${sent.txid} posted, ${signatures.length} signers, ${sent.vsize} vB`);
   }
 
+  /**
+   * THE RUN THIS NODE SIGNED IN, WHEN THE LIST IS NO LONGER ITS LIST (kanban #7963). A replaced block with another list is another run, and this node signs nothing there. The record
+   * it signed may still be the one that stands, so it goes on with that run beside the list's: gathers, finishes, anchors, answers its doors. The signed state keeps the dealers, from
+   * which the run is made again after a restart. One signature for each key and epoch, so at most one such run. Null where there is none, or the state is of older code.
+   */
+  async function signedRunOf(epoch, target, current, window) {
+    if (current && current.state.recordId) return null;
+    const row = store.runsNewestFirst(Infinity).find((x) => x.epoch === epoch && x.recordId && x.signedDealers && x.signedFor === target.key);
+    if (!row) return null;
+    const kept = [...runs.values()].find((x) => x.run.reshare && x.run.epoch === epoch && x.target.key === target.key && x.state.recordId === row.recordId);
+    return kept || reshareRunOf(epoch, target, { present: row.signedDealers }, window, row.recordId);
+  }
+
+  /** One pass of a reshare's run. `listed` false: no list stands, so a record would be refused and no anchor is posted. */
+  async function goOn(r, epoch, tip, t, listed = true) {
+    const generation = generationOf(t.key);
+    if (r.state.complete) anchorFollowsChain(r, tip, !!(generation && generation.epoch === epoch));
+    return step(r, tip, listed);
+  }
+
   /** The epoch's reshare, if its plan names one. */
   async function resharePass(epoch, tip, t) {
     const window = reshareWindow(epoch, network, foundingWindow);
@@ -628,23 +700,26 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
     }
     const list = reshareList(t.key, epoch);
     if (!list) {
+      const signed = await signedRunOf(epoch, t, null, window);
+      if (signed) { active.set(toHex(signed.run.runId), signed); await goOn(signed, epoch, tip, t, false); }
       await readyPass(t, tip);
       return { phase: tip >= window.midpoint ? 'no anchor, no reshare' : 'ready', key: t.key };
     }
     const r = await reshareRunOf(epoch, t, list, window);
+    const signed = await signedRunOf(epoch, t, r, window);
+    const mine = !!r && (r.holder || r.dealer);
+    if (mine) active.set(toHex(r.run.runId), r);
+    if (signed) { active.set(toHex(signed.run.runId), signed); await goOn(signed, epoch, tip, t); }   // after the list's in `active`: the status shows the list's
     if (!r) return { phase: 'no run', key: t.key };
-    if (r.holder || r.dealer) active.set(toHex(r.run.runId), r);
-    else return { phase: 'not in it', key: t.key };
-    const generation = generationOf(t.key);
-    if (r.state.complete) anchorFollowsChain(r, tip, !!(generation && generation.epoch === epoch));
-    return { phase: await step(r, tip), key: t.key };
+    if (!mine) return { phase: 'not in it', key: t.key };
+    return { phase: await goOn(r, epoch, tip, t), key: t.key };
   }
 
   /**
    * The shares a reshare replaced go once its record stands, not before: only the chain says the run held. AND ONLY ONCE IT IS DEEP (kanban #1188): before, they went the pass the record
    * was read, and a reorg that took the record off left the holder with no share of the key that still stands. Now the record is buried deeper than the scan follows a reorg (`reorgDepth`).
    */
-  function dropReplacedShares() {
+  async function dropReplacedShares(epoch) {
     const read = scannedTo();
     if (read === null || read === undefined) return;
     for (const k of standing()) {
@@ -652,6 +727,23 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
       const g = generationOf(hex);
       if (!g || retiredShares.has(`${hex}:${g.epoch}`)) continue;
       if (g.height === null || g.height === undefined || read - g.height + 1 <= reorgDepth) continue;   // not deep yet: asked again next pass
+      // KEPT ONLY BY A HOLDER THAT CAN STILL GET THE NEW ONES: in epoch g.epoch, whose run is open. Who is no holder of the generation keeps no share of the key
+      if (!store.held(k.publicKey, g.epoch)) {
+        const older = store.held(k.publicKey);
+        if (!older || older.epoch >= g.epoch) continue;
+        if (epoch <= g.epoch) {
+          let census = null;
+          try { census = await censusOf(g.epoch); } catch (e) { lastWhy = e.message; }
+          if (!census) continue;   // the holders are not readable: asked again next pass, and the shares go when the epoch is over
+          if (census.shares.holders.some((h) => h.key === me)) {
+            if (!keptShares.has(`${hex}:${g.epoch}`)) {
+              keptShares.add(`${hex}:${g.epoch}`);
+              log(`[census-key] the old shares of ${hex.slice(0, 16)} are kept: this node does not hold its shares of epoch ${g.epoch}, whose record stands`);
+            }
+            continue;
+          }
+        }
+      }
       retiredShares.add(`${hex}:${g.epoch}`);
       if (store.dropHeldBefore(k.publicKey, g.epoch)) log(`[census-key] the old shares of ${hex.slice(0, 16)} are gone: the record of epoch ${g.epoch} stands ${read - g.height + 1} blocks deep`);
     }
@@ -668,7 +760,7 @@ export function createCensusKeyRun({ store, network, networkId, key, secret, fir
       if (window.start < firstHeight) { active.clear(); return { idle: 'before the first key height' }; }
       const read = scannedTo();
       if (read === null || read < window.start) return { idle: 'the chain scan has not reached this epoch' };
-      dropReplacedShares();
+      await dropReplacedShares(epoch);   // `running` holds off a second pass
       const r = await runOf(epoch);
       if (!r) return { idle: lastWhy || 'no run for this epoch' };
       r.window = window;

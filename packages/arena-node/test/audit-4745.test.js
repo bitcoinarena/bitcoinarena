@@ -41,7 +41,7 @@ test('a slow core of one game does not make an honest round of another game miss
       return list.find((e) => toHex(e.entryId) === toHex(eid)).runId;
     },
     object: async () => true,
-    post: async (_b, _s, rid) => { posted.push(toHex(rid)); return 7; },
+    post: async (_signed, rid) => { posted.push(toHex(rid)); return 7; },
     now: () => t,
   });
   await a.pass();
@@ -67,7 +67,7 @@ test('rounds closing together: the honest round is replayed in turns with the sl
       return list.find((e) => toHex(e.entryId) === toHex(eid)).runId;
     },
     object: async () => true,
-    post: async (_b, _s, rid) => { posted.push(toHex(rid)); return 7; },
+    post: async (_signed, rid) => { posted.push(toHex(rid)); return 7; },
     now: () => t,
   });
   await a.pass();

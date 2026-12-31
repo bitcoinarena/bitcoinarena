@@ -42,8 +42,17 @@ export const VOID_AFTER_MS = 3600000;
  *  take time) or LEAD_SKEW_MS after it (the clocks of two seats differ a little); from nobody else. */
 export const LEAD_GRACE_MS = 75000;
 export const LEAD_SKEW_MS = 15000;
+/** kanban #6107: a certificate handed over is taken this long past VOID_AFTER_MS: a certificate signed in the hour's last moment
+ *  (sign() closes LEAD_SKEW_MS past it) still needs the wait for the signatures and the POST, between clocks LEAD_SKEW_MS off on
+ *  either side. With one instant for both, the leader held a level that every other seat then refused. */
+export const HOLD_AFTER_MS = 60000;
 /** A seat without a certificate asks the committee for theirs at most this often; a failed read of the sources is tried again as often. */
 export const ASK_EVERY_MS = 30000;
+/** kanban #6107: past VOID_AFTER_MS + HOLD_AFTER_MS a seat still without a certificate asks for the one the others made in time, at
+ *  most this often. */
+export const LATE_ASK_EVERY_MS = 300000;
+/** kanban #6107: that late ask is made again after this long when it held nothing and a seat of the committee did not answer. */
+export const LATE_RETRY_MS = 60000;
 /** The most of one peer's GET /day-level answer that is read: seven readings of 48 candles are about 25 kB. */
 export const FETCH_MAX_BYTES = 256 * 1024;
 /** kanban #4599: the most of one peer's answer to POST /day-level-reading, -sign or -attested that is read: a countersignature or a
@@ -92,6 +101,7 @@ export class DayLevel {
       const put = round.db.prepare('INSERT OR IGNORE INTO day_level (round, slot, value) VALUES (?, ?, ?)');
       const swap = round.db.prepare('INSERT OR REPLACE INTO day_level (round, slot, value) VALUES (?, ?, ?)');   // kanban #4837
       this.db = { get: round.db.prepare('SELECT value FROM day_level WHERE round = ? AND slot = ?'), put: { run: (...a) => durably(round.db, () => put.run(...a)) },
+        twos: round.db.prepare("SELECT value FROM day_level WHERE round = ? AND slot LIKE 'twice:%'"),
         swap: { run: (...a) => durably(round.db, () => swap.run(...a)) } };
     } catch { this.db = null; }   // a stand-in store without SQL: kept in memory only
   }
@@ -139,11 +149,24 @@ export class DayLevel {
   #sign(id) { return { key: this.#me(), signature: toHex(schnorr.sign(id, this.round.identity.secret)) }; }
   #heardOf(rh) {
     if (!this.heard.has(rh)) {
-      this.heard.set(rh, new Map());
+      const heard = new Map();
+      this.heard.set(rh, heard);
       const mine = this.#slot(rh, 'mine', this.mine);
-      if (mine) this.heard.get(rh).set(mine.key, [{ candles: mine.candles, signature: mine.signature }]);
+      if (mine) heard.set(mine.key, [{ candles: mine.candles, signature: mine.signature }]);
+      // kanban #6107: a key read twice is on this seat's disk with both readings - after a restart it still counts for none
+      for (const { key, readings } of this.#twice(rh)) heard.set(key, readings);
+      // kanban #6229: the readings this seat signed over are on its disk with the signature - held again after a restart
+      const signed = this.#slot(rh, 'signed', this.signed);
+      for (const x of Array.isArray(signed?.readings) ? signed.readings : []) if (!heard.has(x.key)) heard.set(x.key, [{ candles: x.candles, signature: x.signature }]);
     }
     return this.heard.get(rh);
+  }
+  // the round's `twice:` rows; one that does not parse is skipped, never thrown
+  #twice(rh) {
+    let rows = []; try { rows = this.db ? this.db.twos.all(rh) : []; } catch { rows = []; }
+    return rows.flatMap((r) => {
+      try { const v = JSON.parse(r.value); return typeof v.key === 'string' && v.readings.length === 2 ? [v] : []; } catch { return []; }
+    });
   }
   /**
    * The readings that count: one a key, from keys that read once; in ascending key order. ONLY THE COMMITTEE'S OF NOW (kanban #6379):
@@ -170,7 +193,14 @@ export class DayLevel {
     if (list.some((x) => x.signature === signature || sameCandles(x.candles, body.candles))) return { ok: true, kept: false };
     if (list.length >= 2) return { ok: true, kept: false };   // a key that read twice counts for none already
     if (!verify(fromHex(signature), dayLevelReadingId({ roundId: rid, dayStartS: c.dayStartS, candles: body.candles }), fromHex(key))) return refuse('that reading does not verify');
-    heard.set(key, [...list, { candles: body.candles.map((x) => x.slice()), signature }]);
+    const next = [...list, { candles: body.candles.map((x) => x.slice()), signature }];
+    // kanban #6107: both readings of a key that read twice go to disk before they are held. Only a committee key's verified readings come
+    // this far: at most one row a key and round
+    if (next.length === 2 && this.db) {
+      try { this.db.put.run(rh, `twice:${key}`, JSON.stringify({ key, readings: next })); }
+      catch (e) { this.log(`day level of round ${rh.slice(0, 16)}: the second reading of ${key.slice(0, 16)} is held in memory only - ${e.message}`); }
+    }
+    heard.set(key, next);
     return { ok: true, kept: true };
   }
 
@@ -247,6 +277,9 @@ export class DayLevel {
     const c = this.#contract(rid); if (!c.ok) return c;
     const rh = toHex(rid), cert = body.certificate;
     if (!cert || typeof cert !== 'object') return refuse('an ask carries the certificate', 400);
+    // kanban #7953: the leader rotates for ever, so without this one crooked member got signatures for a VOID day hours later. Before
+    // anything is kept or signed.
+    if (this.now() > c.startMs + VOID_AFTER_MS + LEAD_SKEW_MS) return refuse('the day level\'s hour is over');
     // kanban #4565: the ask comes from the round's leader of now (a slot within LEAD_GRACE_MS before, LEAD_SKEW_MS after), shown by its
     // own signature of the certificate - checked below, before anything is kept. A seat that signs locks itself to that certificate
     // (#signOnce): an ask from anyone else let one committee seat lock three honest seats to the six readings it saw, post its own
@@ -284,8 +317,11 @@ export class DayLevel {
     return got;
   }
 
-  /** POST /day-level-attested: { round, certificate: { levelHash, readings, sigs } } - kept when it stands; the first one only. */
-  hold(body) {
+  /**
+   * POST /day-level-attested: { round, certificate: { levelHash, readings, sigs } } - kept when it stands; the first one only. Past the
+   * first hour and HOLD_AFTER_MS only #lateAsk brings a new one (`counted`: its own argument, nothing a request body can set).
+   */
+  hold(body, { counted = false } = {}) {
     const rid = roundOf(body);
     if (!rid) return refuse('a certificate names its round (64 hex)', 400);
     const c = this.#contract(rid); if (!c.ok) return c;
@@ -299,6 +335,8 @@ export class DayLevel {
       return named === had.levelHash ? { ok: true, kept: false, levelHash: had.levelHash }
         : refuse(`this seat holds day level ${had.levelHash.slice(0, 16)} for that round: a different level (${HEX64.test(named) ? named.slice(0, 16) : 'none named'}) is refused`);
     }
+    // kanban #6107: past the first hour and HOLD_AFTER_MS a certificate is not taken from one sender: only #lateAsk brings a new one.
+    if (!counted && this.now() > c.startMs + VOID_AFTER_MS + HOLD_AFTER_MS) return refuse('past the first hour a level is taken from several seats\' word');
     const s = dayLevelStands({ roundId: rid, dayStartS: c.dayStartS, certificate: body.certificate, committee: c.committee, threshold: c.needed, verify });
     if (!s.ok) return refuse(s.why);
     const cert = body.certificate;
@@ -394,7 +432,8 @@ export class DayLevel {
   }
 
   /** A seat without a certificate asks the committee for its readings and certificate (GET /day-level). */
-  async catchUp(rid, { all = false } = {}) {
+  async catchUp(rid, { all = false, late = false } = {}) {
+    if (late) return this.#lateAsk(rid);
     const rh = toHex(rid);
     for (const base of this.peersFor(rid)) {
       if (!all && this.#slot(rh, 'held', this.held)) break;
@@ -410,6 +449,54 @@ export class DayLevel {
   }
 
   /**
+   * kanban #6107: the ask past the first hour, when the certificate held is the one this seat keeps for the round. It asks EVERY seat at
+   * once and holds a level only when at least (committee - threshold + 1) of them name it - more than can be bad - and more seats
+   * name it than name every other level together plus the seats that did not answer: a silent seat may hold another. `asked` is how
+   * many seats were asked, `answered` how many answered at all; `need` how many must name one.
+   */
+  async #lateAsk(rid) {
+    const c = this.#contract(rid); if (!c.ok) return c;
+    const rh = toHex(rid), need = c.keys.length - c.needed + 1;
+    const got = await Promise.all([...new Set(this.peersFor(rid).map(baseOf))].map(async (base) => {
+      try {
+        const r = await this.fetcher(`${base}/day-level?round=${rh}`, { signal: AbortSignal.timeout(10000) });
+        if (!r.ok) { try { await r.body?.cancel?.(); } catch { /* gone */ } return null; }
+        const j = await cappedJson(r, FETCH_MAX_BYTES);
+        for (const x of Array.isArray(j.readings) ? j.readings.slice(0, 32) : []) this.reading({ round: rh, ...x });
+        return { certificate: j.certificate };
+      } catch { return null; }   // that seat is down or slow
+    }));
+    const answered = got.filter(Boolean).length;
+    const named = new Map();   // level hash -> the certificates that name it, one a seat
+    for (const x of got) {
+      const lh = typeof x?.certificate?.levelHash === 'string' ? x.certificate.levelHash.toLowerCase() : '';
+      if (HEX64.test(lh)) named.set(lh, [...(named.get(lh) || []), x.certificate]);
+    }
+    // each level is checked once: the first of its certificates that stands speaks for all the seats that name it
+    const standing = [];
+    for (const certificates of named.values()) {
+      const certificate = certificates.find((x) => {
+        try { return dayLevelStands({ roundId: rid, dayStartS: c.dayStartS, certificate: x, committee: c.committee, threshold: c.needed, verify }).ok; } catch { return false; }
+      });
+      if (certificate) standing.push({ certificate, seats: certificates.length });
+    }
+    // a level that counts a seat's reading where this seat holds two of that seat gives way to one that counts none such; alone it stays,
+    // or one bad seat could show a second reading afterwards and void every honest level (#6107)
+    const counts2 = (x) => x.certificate.readings.some((r) => (this.#heardOf(rh).get(String(r.key).toLowerCase()) || []).length > 1);
+    if (standing.some((x) => !counts2(x))) for (let i = standing.length - 1; i >= 0; i--) if (counts2(standing[i])) standing.splice(i, 1);
+    standing.sort((a, b) => b.seats - a.seats);
+    const [top] = standing;
+    const silent = got.length - answered, other = [...named.values()].reduce((n, x) => n + x.length, 0) - (top?.seats || 0);
+    if (top && top.seats >= need && top.seats > other + silent) this.hold({ round: rh, certificate: top.certificate }, { counted: true });
+    const held = !!this.#slot(rh, 'held', this.held);
+    if (!held && !this.asked.has(`${rh}:late-said`)) {
+      this.asked.set(`${rh}:late-said`, this.now());
+      this.log(`day level of round ${rh.slice(0, 16)}: none held past the first hour - ${top ? `${top.seats} name the level most seats name, ${other} name another and ${silent} did not answer` : `no seat names a level that stands, ${silent} did not answer`}; ${need} must name one, and more than the others and the silent together`);
+    }
+    return { ok: true, held, asked: got.length, answered, need };
+  }
+
+  /**
    * The open rounds a beat looks at, in the order they opened; a list of its own, so a round closed or opened during the beat does not
    * move it. From the store's kept ids and contracts only those whose start a beat can act on (kanban #5233: openRounds read every
    * open round, and past the 8,192 kept parses decoded each again every beat). A round's start is part of its id, so it never moves.
@@ -421,7 +508,7 @@ export class DayLevel {
         const contract = round.contractOf(rid);
         if (!contract) return false;
         const startMs = Number(contract.startTimeMs);
-        return now >= startMs && now < startMs + VOID_AFTER_MS;
+        return now >= startMs && (now < startMs + VOID_AFTER_MS || startMs % 3600000 === 0);   // kanban #6107: a day round starts on a whole hour
       });
     }
     return (round.openRounds ? round.openRounds() : []).map((r) => (r.roundId instanceof Uint8Array ? r.roundId : fromHex(String(r.roundId))));
@@ -432,18 +519,30 @@ export class DayLevel {
     const now = this.now(), me = this.#me(), out = [];
     for (const rid of this.#beatRounds(now)) {
       const c = this.#contract(rid);
-      if (!c.ok || !c.keys.includes(me) || now < c.startMs || now >= c.startMs + VOID_AFTER_MS) continue;
+      if (!c.ok || !c.keys.includes(me) || now < c.startMs) continue;
       const rh = toHex(rid);
       if (this.#slot(rh, 'held', this.held)) continue;
+      // kanban #6107: a seat away over the whole first hour never asked again and said VOID all day, while the others held the level. Past
+      // the hour it reads and leads nothing more; it only takes the certificate the committee made in time: for HOLD_AFTER_MS as in the
+      // hour, then the one most seats name (#lateAsk).
+      if (now >= c.startMs + VOID_AFTER_MS + HOLD_AFTER_MS) {
+        if (now - (this.asked.get(`${rh}:late`) || 0) < LATE_ASK_EVERY_MS) continue;
+        this.asked.set(`${rh}:late`, now);
+        const got = await this.catchUp(rid, { late: true });
+        if (got.ok && !got.held && got.answered < got.asked) this.asked.set(`${rh}:late`, now - LATE_ASK_EVERY_MS + LATE_RETRY_MS);
+        out.push(['catch-up', got]);
+        continue;
+      }
+      const inHour = now < c.startMs + VOID_AFTER_MS;
       const last = this.asked.get(rh) || 0;
-      if (!this.#slot(rh, 'mine', this.mine) && now - last >= ASK_EVERY_MS) {
+      if (inHour && !this.#slot(rh, 'mine', this.mine) && now - last >= ASK_EVERY_MS) {
         this.asked.set(rh, now);
         const mine = await this.ownReading(rid);
         out.push(['reading', mine.ok ? { ok: true } : mine]);
         if (mine.ok) { const { ok, source, ...body } = mine; await this.#post(rid, 'day-level-reading', body); }
       }
       const heard = this.#counted(rh, c.keys).length;
-      if (this.leaderAt(c, now) === me && (heard === c.keys.length || now >= c.startMs + SERVE_AFTER_MS)) out.push(['lead', await this.lead(rid)]);
+      if (inHour && this.leaderAt(c, now) === me && (heard === c.keys.length || now >= c.startMs + SERVE_AFTER_MS)) out.push(['lead', await this.lead(rid)]);
       else if (now >= c.startMs + SERVE_AFTER_MS && now - (this.asked.get(`${rh}:ask`) || 0) >= ASK_EVERY_MS) {
         this.asked.set(`${rh}:ask`, now);
         out.push(['catch-up', await this.catchUp(rid)]);

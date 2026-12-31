@@ -17,7 +17,6 @@ import { stubBitcoind } from './stub-bitcoind.js';
 import { holderDoors } from './arbiter-seats-fixture.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
-import { arbitrationCommitmentIn } from '../../arena-protocol/src/arbitration-tx.js';
 import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { bondSetFor } from '../src/curve.js';
 import { decodeRoundContract, decodeEntryContract, entryId } from '../../arena-protocol/src/contracts.js';
@@ -41,7 +40,7 @@ const toolTxid = async (build) => {
   return new Uint8Array(createHash('sha256').update([locks, payouts, toHex(build.nonce)].join('|')).digest());
 };
 
-test('the service, run whole: a transaction that does not rebuild is posted as TABLE_IS_NOT_F, the honest pair a lying seat lists is refused, and with no client the proof waits', { timeout: 170000 }, async () => {
+test('the service, run whole: a transaction that does not rebuild waits for who sat and takes no bond, the honest pair a lying seat lists is refused, and with no client the proof waits', { timeout: 170000 }, async () => {
   const peer = { events: [] };
   const stub = createServer((req, res) => {
     if (req.method === 'POST' && req.url === '/liquidations/events') { let b = ''; req.on('data', (d) => { b += d; }); return req.on('end', () => { peer.events.push(JSON.parse(b)); res.writeHead(201); res.end('kept'); }); }
@@ -111,20 +110,14 @@ test('the service, run whole: a transaction that does not rebuild is posted as T
       const ran = await run(state, { ARENA_STAKE_LOCK_BIN: bin, ARENA_ARBITER_CLIENT_DIR: dir });
       assert.equal(ran.err, null, `${ran.out}\n${ran.errOut}`);
       const handled = JSON.parse(readFileSync(state, 'utf8')).handled;
-      assert.ok(handled[guilty.id], ran.out);
-      assert.equal(handled[guilty.id].offence, 'TABLE_IS_NOT_F', ran.out);
-      assert.equal(handled[guilty.id].posted, 'cd'.repeat(32), ran.out);
-      assert.equal(handled[guilty.id].node, toHex(guilty.accused));
+      assert.match(ran.out, /by no seating certificate held here/);
+      assert.equal(handled[guilty.id], undefined, 'a proof this service cannot judge yet is not closed');
       assert.ok(handled[clean.id], ran.out);
       assert.equal(handled[clean.id].posted, undefined, 'a bond was taken on an honest pair');
       assert.match(handled[clean.id].why, /not false on anything shown/);
 
-      assert.equal(chain.sent.length, 1, ran.out);
-      const tx = parseTransaction(fromHex(chain.sent[0]));
-      const bond = bondOf.get(toHex(guilty.accused));
-      assert.equal(toHex(tx.inputs[0].previousTxid), toHex(bond.bondTxid));
-      assert.equal(toHex(arbitrationCommitmentIn(tx.outputs).proofId), guilty.id, 'OP_RETURN = H(fraud_proof) ...');
-      assert.deepEqual(peer.events.map((e) => [e.event.kind, e.event.proof, e.event.offence]), [['slash', guilty.id, 'TABLE_IS_NOT_F']], ran.out);
+      assert.equal(chain.sent.length, 0, ran.out);
+      assert.deepEqual(peer.events, [], ran.out);
     } finally { await chain.close(); await doors.close(); }
   } finally { await w.close(); await new Promise((r) => stub.close(r)); rmSync(dir, { recursive: true, force: true }); }
 });

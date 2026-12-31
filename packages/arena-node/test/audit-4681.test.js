@@ -134,6 +134,13 @@ const namesNobody = (c) => {
     for (const kind of ['dealbad-', 'dealeq-']) assert.equal(c.dkgs[i].round.dkgAttemptsOfKind(c.epoch(), kind).length, 0, `member ${i} keeps no ${kind} row`);
 };
 
+// ruling 21954 on #6273: with no complaint, four readers of five needed make no key
+test('a key that fewer than five members can read is not made: the round is VOID and nobody is named', async () => {
+  const r = await run({ mode: 'crooked', times: { seatingCloseMs: 1_000_000, voidAtMs: 1_100_000 } });
+  assert.equal(r.held, 0, `no member holds a share of a key (${r.why})`);
+  for (let i = 1; i < r.c.size; i++) assert.deepEqual([r.c.said[i].ok, r.c.said[i].void], [false, true], r.c.said[i].why);
+  namesNobody(r.c);
+});
 
 // ruling 21954 on #6273: a complaint in a peer's bundle is not read and drops no dealer
 test('a complaint in a peer\'s bundle is not read: a true one drops no dealer, the five who can read the deal make the key with it', async () => {

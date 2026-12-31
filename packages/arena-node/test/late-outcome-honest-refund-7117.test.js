@@ -6,6 +6,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { late7 } from './late-outcome-fixture.js';
+import { askCommit } from './seat-ask.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
 const url = (w, d, door, e, lock = '') => `http://127.0.0.1:${d.port}/${door}?round=${toHex(w.rid)}&entry=${toHex(e.eid)}${lock}`;
@@ -26,7 +27,7 @@ test('#7117 three seats down: "ask again", and from 6 blocks before the locks\' 
   try {
     for (const d of w.nodes.slice(4)) w.down.add(String(d.port));
     w.back();
-    const [e] = w.played, ask = async () => Promise.all(w.nodes.slice(0, 4).map(async (d) => (await w.fetch(url(w, d, 'forfeit-commit', e), { method: 'POST' })).status));
+    const [e] = w.played, ask = async () => Promise.all(w.nodes.slice(0, 4).map(async (d) => (await askCommit(d, w.nodes[0], w.rid, e.eid, { fetcher: w.fetch })).status));
     assert.deepEqual(await ask(), [503, 503, 503, 503]);
     w.port.height = Number(e.fields.expiration) - 6;
     await new Promise((r) => setTimeout(r, 1100));   // the pause between two asks for a refund
@@ -43,6 +44,6 @@ for (const [what, held] of [["naming honest seats' keys", (w, i) => ({ attestati
       for (const [i, d] of w.nodes.slice(5).entries()) w.answers.set(String(d.port), { round: toHex(w.rid), deadlineMs: String(w.deadlineMs), held: held(w, i), none: null, against: [] });
       w.back();
       const [e] = w.played;
-      assert.deepEqual(await Promise.all(w.nodes.slice(0, 5).map(async (d) => (await w.fetch(url(w, d, 'forfeit-commit', e), { method: 'POST' })).status)), [200, 200, 200, 200, 200]);
+      assert.deepEqual(await Promise.all(w.nodes.slice(0, 5).map(async (d) => (await askCommit(d, w.nodes[0], w.rid, e.eid, { fetcher: w.fetch })).status)), [200, 200, 200, 200, 200]);
     } finally { await w.close(); }
   });

@@ -2,7 +2,7 @@
  "openapi": "3.0.3",
  "info": {
   "title": "Bitcoin Arena node API",
-  "version": "2026-12-30",
+  "version": "2026-12-31",
   "description": "Every request a Bitcoin Arena node (`arena-node`) answers, generated from `packages/arena-node/src/server.js` by `src/website/docs/gen-docs.py`. Concepts and guides: https://docs.bitcoinarena.io/"
  },
  "servers": [
@@ -3593,6 +3593,46 @@
     }
    }
   },
+  "/entry-ids": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Ids of a round's entries",
+    "description": "The ids of the entries this node holds of a round. A node that was away compares them with its own and fetches the ones it missed with GET /entry. At most 4,096 ids; an answer is kept for 2 seconds.\n\nAccess: none\n\nReturns: 200 application/octet-stream: the ids, 32 bytes each; 404\n\nSource: `packages/arena-node/src/server.js` line 19373.",
+    "operationId": "get_entry_ids",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "Round id, 64 hex (32 bytes).",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "The entry ids one after another, 32 bytes each; empty for a round without entries.",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "Round not held.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/entry-void": {
    "get": {
     "tags": [
@@ -6404,6 +6444,45 @@
      }
     },
     "x-changes-state": true
+   }
+  },
+  "/item-purchase/check": {
+   "post": {
+    "tags": [
+     "Players"
+    ],
+    "summary": "Ask whether a purchase would be kept",
+    "description": "Asked before a buyer pays: would this seat keep a purchase with these values? It judges the list of served rounds the buyer brings and what the record's door asks before that list. A yes is signed with the node key and is valid at this seat's POST /item-purchase. Keeps nothing.\n\nAccess: none\n\nReturns: 200 JSON {ok, root, node, signature | why}; 400/503\n\nSource: `packages/arena-node/src/server.js` line 18426.",
+    "operationId": "post_item_purchase_check",
+    "requestBody": {
+     "required": true,
+     "description": "{gameDevPubkey, gameName, itemId, priceSat, playerPubkey, gameId, federationId, servedFromMs, servedToMs, servedRoot, drawn, series, served: [{roundId, committee, contract, finals}]}, at most 6 MiB.",
+     "content": {
+      "application/json": {
+       "schema": {}
+      }
+     }
+    },
+    "responses": {
+     "200": {
+      "description": "{ok: true, root, node, signature} or {ok: false, root, why}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not a purchase check, or a window that does not end now.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "503": {
+      "description": "This seat is judging another purchase; ask again.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
    }
   },
   "/items": {
@@ -14012,6 +14091,47 @@
     }
    }
   },
+  "/round-publication": {
+   "get": {
+    "tags": [
+     "Nodes"
+    ],
+    "summary": "Get the proof of a round's publication",
+    "description": "The proof that a round this node holds, or its series, was published in a block; a reader checks it against its own headers before it trusts the round's draw. unsigned: true = the series creator's signature counts for this round and this node knows none for the transaction handed out, so ask another node. 429 after 60 asks a minute; 503 with retry-after while the node is still reading its chain.\n\nAccess: none\n\nReturns: 200 JSON {round, publication {transaction, branch, position}, sig?, unsigned?}; 400/404/429/503\n\nSource: `packages/arena-node/src/server.js` line 21099.",
+    "operationId": "get_round_publication",
+    "parameters": [
+     {
+      "name": "round",
+      "in": "query",
+      "required": true,
+      "description": "round id, 64 hex",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "{round, publication {transaction, branch, position}, sig (the creator's signature over a series' publication, where one is kept)}.",
+      "content": {
+       "application/json": {}
+      }
+     },
+     "400": {
+      "description": "Not a round id.",
+      "content": {
+       "text/plain": {}
+      }
+     },
+     "404": {
+      "description": "Round not held, or its publication not in a block yet.",
+      "content": {
+       "text/plain": {}
+      }
+     }
+    }
+   }
+  },
   "/round-result": {
    "get": {
     "tags": [
@@ -14097,6 +14217,16 @@
        "type": "integer"
       },
       "example": 1
+     },
+     {
+      "name": "with",
+      "in": "query",
+      "required": false,
+      "description": "contracts: two fields more, contracts {round id: the contract's bytes, base64} and series {series id: its line}, of the rounds open for entry, the soonest first, at most 48 rounds and 192 KB (kanban #5990). Not signed: a contract hashes to its round's id and a line to its series' id. What is missing is read from GET /round and GET /series-template.",
+      "schema": {
+       "type": "string"
+      },
+      "example": "contracts"
      }
     ],
     "responses": {

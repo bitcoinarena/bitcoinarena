@@ -28,7 +28,7 @@ const auditorOf = (o = {}) => {
     eligibleFor: () => o.census ?? census, entriesFor: async () => o.entries ?? entries,
     replay: o.replay ?? (async (_r, eid) => entries.find((e) => toHex(e.entryId) === toHex(eid)).runId),
     object: async (_r, eid) => { sent.objections.push(toHex(eid)); return true; },
-    post: async (bytes, signature) => { sent.audits.push({ bytes, signature }); return 7; },
+    post: async (signed) => { sent.audits.push(signed()); return 7; },
     now: () => t,
   });
   return { a, sent, at: (ms) => { t = ms; } };
