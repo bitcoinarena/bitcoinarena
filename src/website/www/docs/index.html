@@ -318,7 +318,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <dt>Protocol reserves</dt><dd>The network's own fund, 2% of every paid round, paid out only to proposals the nodes vote for. See <a href="#reserves">Protocol reserves</a>.</dd>
     <dt>Objection window</dt><dd>10 minutes after a result in which anyone can prove it wrong (a head-to-head round may name 60 s). See <a href="#cheat">When a node cheats</a>.</dd>
     <dt>Protocol version</dt><dd>The rule set a round runs on, written in the round. Old and new versions run side by side; a node serves only rounds of versions it speaks. The newest is 42: 40 is the 2.0 rule set, 41 adds the rule that a node drawn for a round must be able to host its game, and 42 adds the pocket, the committee-certified price sample, the gateway's Lightning-key proof and node-signed guardian entries. See <a href="#versions">Protocol versions</a>.</dd>
-    <dt>Pocket</dt><dd>From protocol 42, and off by default: the e-cash for one paid entry, its stake and fees, that the login page hands a node's page just before you enter. Your words and your main balance then stay at the login page. See <a href="#pocket">The pocket</a>.</dd>
+    <dt>Pocket</dt><dd>From protocol 42, for wallets made in Chrome, Edge or Brave: the e-cash for one paid entry, its stake and fees, that the login page hands a node's page just before you enter. Your words and your main balance then stay at the login page. See <a href="#pocket">The pocket</a>.</dd>
     <dt>Pocket ticket</dt><dd>The round's seats' signature that a pocket at a node is covered by that node's bond. It names a claim key that only your login page holds.</dd>
     <dt>Home base</dt><dd>The node you start from: your lobby, wallet and balance. You choose it on the login page and can change it any time.</dd>
     <dt>Host</dt><dd>The node that serves a round's game. Each round is hosted by a random node; you are taken there and back automatically.</dd>
@@ -376,7 +376,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p>The committee signs the settlement together, 5 of 7. There is no pool wallet. Winnings can also go straight to a Lightning address (<code>POST /payout-address</code>).</p>
 
   <h3 id="pocket">The pocket (protocol 42)</h3>
-  <p>The pocket is <b>off by default</b>. Without it the login page hands the node's page your wallet, and your Nostr Wallet Connect link if you set one. On testnet4 you can switch it on: open the login page with <code>?pocket=1</code>. It counts for that visit only.</p>
+  <p>On testnet4 every wallet you make on the login page in Chrome, Edge or Brave, on a computer or Android, <b>runs on a pocket</b>. It opens in those browsers only; Safari and Firefox tell you to go back there. A wallet that is older, or made in another browser, runs without a pocket: the login page hands the node's page that wallet, and your Nostr Wallet Connect link if you set one.</p>
   <p>With the pocket on, in a round of protocol 42 a node's page never holds your words, your main balance or your wallet connection. They stay at the login page, which runs a small <b>wallet frame</b> inside the node's page. For each paid entry the frame sends that page a <b>pocket</b>: the stake and that round's fees (at most the stake plus 2 %, at least 20 sat), no more. The entry's round key is made and used in the frame. What the pocket still holds after the lock goes back to your main wallet at once, and the frame collects your winnings into it every minute. The balance you see is your main wallet plus what is in play.</p>
   <p>Before it sends a pocket, the frame asks the round's seats for a <b>pocket ticket</b> and pays only when a threshold of them signed it. A seat signs only while the open tickets at that node, over every round, stay within the node's bond; past it the answer is "this host is full, choose another". So a bad node can take at most what its bond pays back (<a href="#cheat">When a node cheats</a>). The ticket names a <b>claim key</b> only your login page holds.</p>
   <p>Once the stake is locked, the frame signs your entry with the round key. You do not tap for it. The frame signs only an entry of a round and key it holds a ticket for, never above the ticket's amount, and one entry per ticket; the same entry it signs again after a retry or a reload. The round's seats refuse an entry paid from a pocket without this signature. If that happens after your stake was locked, the stake comes back when its lock runs out: reload the page before you join another round.</p>
@@ -387,18 +387,18 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p>Four games run on testnet4.</p>
 
   <h3 id="nextblock">Tick Tock, Next Block</h3>
-  <p>Drive a truck through the next Bitcoin block. Load transactions, drive close to the price war front for points, and deliver before time runs out. Everyone in a round gets the same block. The best run wins.</p>
+  <p>Drive a truck through the next Bitcoin block. Load transactions, drive close to the price war front for points, and deliver before time runs out. Everyone in a round gets the same block, and the runs are ranked by score.</p>
   <ul>
     <li>The BTC price comes from a sample the committee signs every 5 seconds, so no single node picks it. From protocol 42 the committee certifies one sample per tick, built from all its members' readings, and every seat plays the run against that one.</li>
     <li>Every node replays your inputs and signs the score, so nobody can fake one.</li>
-    <li>The top quarter share the losers' stakes. Other qualified players get their stake back.</li>
+    <li>The top quarter of the qualified players share the losers' stakes; with four or fewer, the best run takes them all. Other qualified players get their stake back, less the fees.</li>
     <li>A round starts every 90 seconds and its run lasts 82 seconds. You can join late while at least 45 seconds of the run are left (until 37 seconds after the start); the run still ends with the round.</li>
   </ul>
 
   <h3 id="rps">Rock Paper Scissors</h3>
   <p>Both players pick a hidden move, then reveal. The winner takes both stakes less 10 % fees, and a draw gives each player 90 % of their stake back.</p>
   <ul>
-    <li>Rounds run every 8 seconds, back to back. A third player gets a second table.</li>
+    <li>A new table starts every minute for each stake (free or 100 sat). A third player gets a second table.</li>
     <li>If no table is open, the page asks the nodes for one. That takes a while on testnet.</li>
     <li>If you do not reveal, you lose. If nobody joins your table, you get your stake back.</li>
   </ul>
@@ -648,7 +648,7 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
   <details class="sec" open><summary><h2 id="roles">Node roles</h2></summary><div class="sec-body">
   <!-- kanban #1125 (the owner 2026-11-04: "In docs fehlt eine section welche node roles es gibt. Mach das grafisch, aehnlich wie im installer"):
        the roles as the installer's role step shows them (arena-installer state.js ROLES, arena-web WizardSteps.jsx) -->
-  <p>You pick roles in the installer and can change them on the owner page. Each earns 1 % of every paid round. <b>Game / verify</b> and <b>Settlement</b> are on by default; <b>Custody</b> and <b>Liquidity</b> need Lightning and coins.</p>
+  <p>You pick roles in the installer and can change them on the owner page. Four of them earn 1 % of every paid round each; auditors share 10 % of the node fee of the rounds they check. <b>Game / verify</b>, <b>Audit rounds</b> and <b>Settlement</b> are on by default; <b>Custody</b> and <b>Liquidity</b> need Lightning and coins.</p>
   <div class="roles" role="list">
     <div class="role" role="listitem">
       <h3>Game / verify</h3><span class="rpill">on by default · 1 % of each round</span>
@@ -656,6 +656,13 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
       <div class="chips"><span>bond</span><span>https address</span><span>2 GB</span><span>1 CPU core</span></div>
       <dl><dt>What it does</dt><dd>Replays each round it sits on and signs who won. For a market it signs the outcome.</dd>
       <dt>Earns</dt><dd>1 % of each round, shared by its 7 seated nodes.</dd></dl>
+    </div>
+    <div class="role" role="listitem">
+      <h3>Audit rounds</h3><span class="rpill">on by default · 10 % of the node fee</span>
+      <span class="rdo">Checks rounds it is not seated in</span>
+      <div class="chips"><span>bond</span><span>1 CPU core</span></div>
+      <dl><dt>What it does</dt><dd>About 3 nodes per round are drawn in secret from outside its seats. They replay every run and object if a result was signed wrong.</dd>
+      <dt>Earns</dt><dd>10 % of the node fee of each round it checks in time, shared by that round's auditors.</dd></dl>
     </div>
     <div class="role" role="listitem">
       <h3>Settlement</h3><span class="rpill">on by default · 1 % of each round</span>
@@ -1014,8 +1021,8 @@ export const GAME = { name: 'coin-count', title: 'Coin Count', manifest, gameId,
     <li><b>Pay.</b> As for any round, after the objection window. A head-to-head round may name a short window of 60 s; a replayed game's is always 10 minutes.</li>
   </ol>
   <div class="tbl"><table><thead><tr><th>What happened</th><th>Result</th><th>Money</th></tr></thead><tbody>
-    <tr><td>You won</td><td>DELIVERED, score 2</td><td>your stake plus the losers' stakes</td></tr>
-    <tr><td>A draw</td><td>DELIVERED, score 1</td><td>everyone keeps their stake</td></tr>
+    <tr><td>You won</td><td>DELIVERED, score 2</td><td>your stake plus the losers' stakes, less the 10 % fees</td></tr>
+    <tr><td>A draw</td><td>DELIVERED, score 1</td><td>everyone gets their stake back, less the 10 % fees</td></tr>
     <tr><td>You lost</td><td>FAILED</td><td>your stake goes to the winner</td></tr>
     <tr><td>You did not reveal</td><td>FORFEIT</td><td>your stake goes to the winner</td></tr>
     <tr><td>Too few players entered</td><td>VOID</td><td>every stake comes back</td></tr>

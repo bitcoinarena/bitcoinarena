@@ -639,7 +639,7 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
   <h2 id="roles">Node roles</h2>
   <!-- kanban #1125 (the owner 2026-11-04: "In docs fehlt eine section welche node roles es gibt. Mach das grafisch, aehnlich wie im installer"):
        the roles as the installer's role step shows them (arena-installer state.js ROLES, arena-web WizardSteps.jsx) -->
-  <p>You pick roles in the installer and can change them on the owner page. Each earns 1 % of every paid round. <b>Game / verify</b> and <b>Settlement</b> are on by default; <b>Custody</b> and <b>Liquidity</b> need Lightning and coins.</p>
+  <p>You pick roles in the installer and can change them on the owner page. Four of them earn 1 % of every paid round each; auditors share 10 % of the node fee of the rounds they check. <b>Game / verify</b>, <b>Audit rounds</b> and <b>Settlement</b> are on by default; <b>Custody</b> and <b>Liquidity</b> need Lightning and coins.</p>
   <div class="roles" role="list">
     <div class="role" role="listitem">
       <h3>Game / verify</h3><span class="rpill">on by default · 1 % of each round</span>
@@ -647,6 +647,13 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
       <div class="chips"><span>bond</span><span>https address</span><span>2 GB</span><span>1 CPU core</span></div>
       <dl><dt>What it does</dt><dd>Replays each round it sits on and signs who won. For a market it signs the outcome.</dd>
       <dt>Earns</dt><dd>1 % of each round, shared by its 7 seated nodes.</dd></dl>
+    </div>
+    <div class="role" role="listitem">
+      <h3>Audit rounds</h3><span class="rpill">on by default · 10 % of the node fee</span>
+      <span class="rdo">Checks rounds it is not seated in</span>
+      <div class="chips"><span>bond</span><span>1 CPU core</span></div>
+      <dl><dt>What it does</dt><dd>About 3 nodes per round are drawn in secret from outside its seats. They replay every run and object if a result was signed wrong.</dd>
+      <dt>Earns</dt><dd>10 % of the node fee of each round it checks in time, shared by that round's auditors.</dd></dl>
     </div>
     <div class="role" role="listitem">
       <h3>Settlement</h3><span class="rpill">on by default · 1 % of each round</span>
@@ -998,8 +1005,8 @@ export const GAME = { name: 'coin-count', title: 'Coin Count', manifest, gameId,
     <li><b>Pay.</b> As for any round, after the objection window. A head-to-head round may name a short window of 60 s; a replayed game's is always 10 minutes.</li>
   </ol>
   <div class="tbl"><table><thead><tr><th>What happened</th><th>Result</th><th>Money</th></tr></thead><tbody>
-    <tr><td>You won</td><td>DELIVERED, score 2</td><td>your stake plus the losers' stakes</td></tr>
-    <tr><td>A draw</td><td>DELIVERED, score 1</td><td>everyone keeps their stake</td></tr>
+    <tr><td>You won</td><td>DELIVERED, score 2</td><td>your stake plus the losers' stakes, less the 10 % fees</td></tr>
+    <tr><td>A draw</td><td>DELIVERED, score 1</td><td>everyone gets their stake back, less the 10 % fees</td></tr>
     <tr><td>You lost</td><td>FAILED</td><td>your stake goes to the winner</td></tr>
     <tr><td>You did not reveal</td><td>FORFEIT</td><td>your stake goes to the winner</td></tr>
     <tr><td>Too few players entered</td><td>VOID</td><td>every stake comes back</td></tr>
