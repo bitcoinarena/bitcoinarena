@@ -108,7 +108,9 @@ test('kanban #5381: a level seed the core\'s own count refused is not asked agai
     // RULED #5363 (kanban #5144): the seed is derived off the request thread - the first ask starts it and answers 503 "not ready"; wait until both
     // cores have answered (the seat's own log line), then ask
     const started = [await get(ridC), await get(ridF)];
-    for (const g of started) assert.equal(g.status, 503, JSON.stringify(started));
+    assert.equal(started[0].status, 503, JSON.stringify(started));
+    // the flaky core throws at once, and the seat may have asked it by itself before this ask: then its refusal is said and is the answer
+    assert.ok(started[1].status === 503 || (started[1].status === 409 && asked(ridF) === 1), JSON.stringify(started));
     while (!(asked(ridC) && asked(ridF))) await new Promise((r2) => setTimeout(r2, 50));
     const first = [await get(ridC), await get(ridF)];
     assert.equal(asked(ridC), 1, JSON.stringify({ first, said }));

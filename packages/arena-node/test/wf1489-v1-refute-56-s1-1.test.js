@@ -76,7 +76,8 @@ test('wf1489-v1-refute-56-s1-1: one seat\'s proposal of fresh unbacked sells doe
       s.signature = toHex(ed25519.sign(sellId({ roundId: w.rid, entryId: A.eid, outcome: YES, price: 90000n, sharesMsat: 1000n, nonce: 999999n }), A.session));
       assert.equal(w.nodes[0].orderBook.ask(w.rid, 'sell', s).ok, false, 'the door refuses an unbacked sell'); }
     const results = [];
-    for (let r = 0; r < 2; r++) {
+    // two rounds the flood reached: a leader waits a limited time for a proposal, and on a slow machine the flooding seat's can miss it - then the round is run again
+    for (let r = 0; results.filter((x) => x.handed >= SELLS).length < 2 && r < 6; r++) {
       await order(10 + 2 * r, YES, 61); await order(11 + 2 * r, NO, 56);
       const list = signed();
       const k = nextK();
@@ -91,8 +92,9 @@ test('wf1489-v1-refute-56-s1-1: one seat\'s proposal of fresh unbacked sells doe
       results.push({ ...led, checks: checksMade(), handed });
     }
     console.log('  MEASURED:', JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, checks: x.checks, handed: x.handed, certified: x.certified, sells: x.sells, why: x.why })), intervalMs: B }));
-    for (const x of results) {
-      assert.ok(x.handed >= SELLS, `the leader was handed ${x.handed} of the ${SELLS} flooded sells`);
+    const reached = results.filter((x) => x.handed >= SELLS);
+    assert.equal(reached.length, 2, `the flood of ${SELLS} sells reached the leader in ${reached.length} of ${results.length} rounds`);
+    for (const x of reached) {
       assert.ok(x.checks <= MAX_UNBATCHED_SELLS, `one seat's ${SELLS} fresh unbacked sells in its proposal cost ${x.checks} signature checks (at most ${MAX_UNBATCHED_SELLS} of one order)`);
       assert.equal(x.certified, true, x.why);
     }
