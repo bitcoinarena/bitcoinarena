@@ -8,7 +8,8 @@
 # node in ~/.bitcoinarena, the command bitcoinarena - a node set up before stays in ~/.arena-node and is found there, its command arenanode
 # until its update writes bitcoinarena (instance.js homeDefault, launchers.js writeCommand)
 set -u   # kanban #5046 (review 1214)
-REL=$(ls -d /opt/bitcoin-arena-node/*arena-node-* 2>/dev/null | sort | tail -1)
+OPT="${ARENA_SETUP_OPT:-/opt/bitcoin-arena-node}"   # where the .deb puts it; a test names a folder of its own
+REL=$(ls -d "$OPT"/*arena-node-* 2>/dev/null | sort | tail -1)
 holds() { [ -f "$1/state.json" ] || [ -f "$1/arena.conf" ]; }
 H="$HOME/.bitcoinarena"
 if ! holds "$H" && holds "$HOME/.arena-node"; then H="$HOME/.arena-node"; fi
