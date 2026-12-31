@@ -9,6 +9,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, statSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createHash } from 'node:crypto';
 import { ensureApps, appPins, rawUrl } from '../src/app-fetch.js';
 import { appsFiles } from '../../../tools/pin-apps.mjs';
 
@@ -59,7 +60,7 @@ test('a release without its apps gets all three from GitHub at the pins, byte fo
     assert.deepEqual(JSON.parse(readFileSync(join(r, a.copy, '.arena-app.json'), 'utf8')), { repo: a.repo, commit: a.commit, files: Object.keys(a.files).length });
     for (const p of a.exec) assert.ok(statSync(join(r, a.copy, p)).mode & 0o100, `${p} is executable`);
   }
-  assert.equal(g.calls.length, appPins(r).reduce((n, a) => n + Object.keys(a.files).length, 0), 'one request a file');
+  assert.equal(g.calls.length, appPins(r).reduce((n, a) => n + new Set(Object.values(a.files)).size, 0), 'one request for each different content of an app');
   assert.ok(g.calls.every((u) => u.startsWith('https://raw.githubusercontent.com/bitcoinarena/arena-app-')), 'only the apps\' own repositories');
   // the same release again: nothing to do; a new release beside it with the same pins: from the cache, no request
   assert.deepEqual(await ensureApps({ release: r, home: h, fetcher: g.fetcher }), { ok: true, fetched: [], kept: ['arena-app-next-block', 'arena-app-rock-paper-scissors', 'arena-app-up-or-down'] });
@@ -106,4 +107,52 @@ test('a release from before #575 (no apps.files.json) fetches nothing; a manifes
   assert.equal(out.ok, false);
   assert.match(out.why, /the manifest names "\.\.\/\.\.\/escape\.js", not a file of the app/);
   assert.equal(rawUrl('a/b', 'c', 'x y/z#.js'), 'https://raw.githubusercontent.com/a/b/c/x%20y/z%23.js');
+});
+
+// Next Block ships the same files in one folder per version (kanban #8393): a content is downloaded once, however many paths carry it
+test('two paths with one hash are one request, both files right; a broken cache file comes from its twin or is fetched again', async () => {
+  const commit = 'c'.repeat(40), content = { 'app.json': '{}', 'v1/core.js': 'the core', 'v2/core.js': 'the core' };
+  const hash = (s) => createHash('sha256').update(s).digest('hex');
+  const rel = () => {
+    const dir = mkdtempSync(join(tmpdir(), 'arena-8393-release-'));
+    writeFileSync(join(dir, 'apps.lock.json'), JSON.stringify({ apps: { twin: { repo: 'a/twin', commit, copy: 'packages/twin' } } }));
+    writeFileSync(join(dir, 'apps.files.json'), JSON.stringify({ apps: { twin: { commit, files: Object.fromEntries(Object.entries(content).map(([p, s]) => [p, hash(s)])), exec: ['v2/core.js'] } } }));
+    return dir;
+  };
+  const calls = [];
+  const serves = (bytes) => async (url) => { const p = url.slice(`https://raw.githubusercontent.com/a/twin/${commit}/`.length); calls.push(p); return new Response(bytes[p], { status: 200 }); };
+  const placed = (r) => { for (const [p, s] of Object.entries(content)) assert.equal(readFileSync(join(r, 'packages/twin', p), 'utf8'), s, p); };
+
+  const h = home(), cache = join(h, 'apps', `twin@${commit}`), r = rel();
+  assert.equal((await ensureApps({ release: r, home: h, fetcher: serves(content) })).ok, true);
+  assert.deepEqual([...calls].sort(), ['app.json', 'v1/core.js'], 'the content of two paths is asked for once');
+  placed(r);
+  assert.ok(statSync(join(r, 'packages/twin/v2/core.js')).mode & 0o100, 'the copied path keeps its own executable bit');
+  assert.ok(!(statSync(join(r, 'packages/twin/v1/core.js')).mode & 0o100), 'and its twin does not get it');
+
+  // one cache file broken, its twin good: copied; the other one gone as well
+  for (const broken of ['v1/core.js', 'v2/core.js']) {
+    writeFileSync(join(cache, broken), 'not the core');
+    calls.length = 0;
+    const again = rel();
+    assert.equal((await ensureApps({ release: again, home: h, fetcher: serves(content) })).ok, true);
+    assert.deepEqual(calls, [], `${broken} is taken from its twin in the cache`);
+    placed(again);
+  }
+  // no good copy left: fetched again, once
+  writeFileSync(join(cache, 'v1/core.js'), 'not the core');
+  writeFileSync(join(cache, 'v2/core.js'), '');
+  calls.length = 0;
+  const third = rel();
+  assert.equal((await ensureApps({ release: third, home: h, fetcher: serves(content) })).ok, true);
+  assert.deepEqual(calls, ['v1/core.js']);
+  placed(third);
+
+  // a wrong answer for the shared content is refused as ever: neither path is kept or placed
+  const bad = rel(), h2 = home();
+  const out = await ensureApps({ release: bad, home: h2, fetcher: serves({ ...content, 'v1/core.js': 'another' }) });
+  assert.equal(out.ok, false);
+  assert.match(out.why, /v1\/core\.js has SHA-256 [0-9a-f]{16}\.\.\., not the pinned [0-9a-f]{16}\.\.\.: refused/);
+  for (const p of ['v1/core.js', 'v2/core.js']) assert.ok(!existsSync(join(h2, 'apps', `twin@${commit}`, p)), `${p} is not in the cache`);
+  assert.ok(!existsSync(join(bad, 'packages/twin')), 'nothing placed');
 });
