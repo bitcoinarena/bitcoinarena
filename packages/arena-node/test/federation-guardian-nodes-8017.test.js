@@ -25,7 +25,7 @@ const inviteOf = (f) => inviteForGuardians(fromHex(f), seven.map((i) => ({ peer:
 async function base() {
   const census = { ok: true, entries: entries(real) };
   const seats = real.map((n) => federationRecords({ round: { pubkey: n.pubkey, identity: { secret: n.secret } }, newest: () => ({ rid: new Uint8Array(32).fill(9), contract: { censusHeight: 156036, networkId: NET } }),
-    roster: { censusFor: () => census }, inviteFor: () => inviteOf(A), networkId: NET, guardianKeysOf: async () => keysA, nodesOf,   // the seats' own list of guardian nodes names these ones here (kanban #8027)
+    roster: { censusFor: () => census }, inviteFor: () => inviteOf(A), networkId: NET, guardianKeysOf: async () => keysA, nodesOf, keysHeldOf: () => keysA.map(toHex),   // the seats' own lists of guardian nodes and of their keys name these ones here (kanban #8027)
     fetcher: async (url) => { const i = real.findIndex((m) => url.startsWith(m.endpoint.replace('wss:', 'https:'))); if (i < 0) return new Response('no', { status: 404 });
       const u = new URL(url), b = await seats[i].mySignature(u.searchParams.get('federation'), null, u.searchParams.get('reserve')); return new Response(JSON.stringify(b), { status: b.ok ? 200 : 404 }); } }));
   const g = await seats[1].gather(fromHex(A), inviteFederationId); assert.equal(g.ok, true, g.why);

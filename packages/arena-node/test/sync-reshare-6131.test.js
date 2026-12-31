@@ -105,8 +105,9 @@ function strangerAt(net, i, name, rev = 1000, threshold = 2, count = 3, blank = 
 // every member of the set in every state, every write of the re-share failing in every way. 2 of 3 with the same password also with a lost
 // answer and once more on what was left; the other two take the two plain failures once. 3 of 5 takes the bad state at the first and the
 // last member only, not at the second to fourth: the order of the writes goes by the kind of a record, so those are the same kind of case
-for (const [threshold, count, newPin, modes, rounds] of [[2, 3, null, ['silent', 'refused', 'lost'], 2], [2, 3, '739154', ['silent', 'refused'], 1], [3, 5, null, ['silent', 'refused'], 1]]) {
-    test(`#6131 ${threshold} of ${count}${newPin ? ', a new PIN' : ''}: any one server bad, any one write failing: the old or the new password opens`, async () => {
+// The first set has the most cases, so each way of failing is a test of its own.
+for (const [threshold, count, newPin, modes, rounds] of [[2, 3, null, ['silent'], 2], [2, 3, null, ['refused'], 2], [2, 3, null, ['lost'], 2], [2, 3, '739154', ['silent', 'refused'], 1], [3, 5, null, ['silent', 'refused'], 1]]) {
+    test(`#6131 ${threshold} of ${count}${newPin ? ', a new PIN' : ''}: any one server bad, any one write failing (${modes.join(', ')}): the old or the new password opens`, async () => {
       const lost = [];
       let cases = 0;
       // one set of servers for all cases (a name each); `blank`: the same servers having lost their data
@@ -146,7 +147,7 @@ for (const [threshold, count, newPin, modes, rounds] of [[2, 3, null, ['silent',
           }
         }
       }
-      console.log(`  MEASURED #6131 ${threshold} of ${count}: ${cases} broken re-shares, ${lost.length} without a wallet`);
+      console.log(`  MEASURED #6131 ${threshold} of ${count} (${modes.join(', ')}): ${cases} broken re-shares, ${lost.length} without a wallet`);
       assert.deepEqual(lost.slice(0, 8), [], `${lost.length} of ${cases} lost the wallet`);
     });
 }
