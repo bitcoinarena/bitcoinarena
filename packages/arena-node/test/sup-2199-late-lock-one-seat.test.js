@@ -6,8 +6,10 @@
 //    honest seat's membersKnown pull (takeEntryParts) seat it with no clock check, so the attacker is signed DELIVERED at the honest seat?
 // 3. honest path: a lock handed 400 ms before the close is still taken at both seats.
 // Ported to 1.9 by #2536: v2 (two seats) is #2483's case - a 2-of-2 seat takes one committee seat's signed word that it took the lock before
-// the close, so a colluding seat that lies about its time carries the late lock (kept here as todo: needs a ruling). With three seats the
-// other seats can reach the threshold themselves, and one seat's word no longer carries a late lock (kanban #2199 fix): v2-3.
+// the close, so a colluding seat that lies about its time carries the late lock. With three seats the other seats can reach the threshold
+// themselves, and one seat's word no longer carries a late lock (kanban #2199 fix): v2-3.
+// RULED (kanban #7838, ruling 23701 point 3): committees of 2 and 3 tolerate nobody faulty and are for test networks only. v2 states that
+// known limit of the two-seat round: when it changes, this case is red and the ruling is read again.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomBytes } from 'node:crypto';
@@ -46,7 +48,7 @@ test('#1489 a44-96 v1: a head-to-head lock new to a seat at exactly the entry cl
   } finally { await w.close(); }
 });
 
-test('#1489 a44-96 v2: one seat that took a late head-to-head lock hands it to the honest seat by GET /order-locks, and the attacker wins there', { timeout: 110000, todo: 'kanban #2199: in a 2-of-2 round #2483 takes one seat\'s signed word for the lock time - a ruling must weigh it against this' }, async () => {
+test('#1489 a44-96 v2: KNOWN LIMIT of a two-seat round (test networks only, ruling 23701 point 3 on #7838): the honest door refuses the late lock, and one lying seat\'s word still carries it there', { timeout: 110000 }, async () => {
   const w = await lockRound({ serveOpts: { plugins: [NEXTBLOCK, RPS], entryCloseGraceMs: 15000 }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 4000 });
   try {
     skipTo(Number(w.c.committeeTimeMs) + 20);
@@ -72,8 +74,8 @@ test('#1489 a44-96 v2: one seat that took a late head-to-head lock hands it to t
     console.log('  FACTS a44-96 v2:', JSON.stringify(got));
     assert.ok(atBad.startsWith('201'), `setup: the colluding seat did not take the lock: ${atBad}`);
     assert.ok(!atHonestDoor.startsWith('201'), `the honest door took a late lock: ${atHonestDoor}`);
-    assert.ok(!got.honestHoldsLock, `the honest seat pulled a lock one seat took after the reveal: ${JSON.stringify(got)}`);
-    assert.ok(!got.xAtHonest.includes('DELIVERED'), `the honest seat signed the late-locked attacker the winner: ${JSON.stringify(got)}`);
+    assert.equal(got.honestHoldsLock, true, `two of two no longer take one seat's word for the lock time: read ruling 23701 again: ${JSON.stringify(got)}`);
+    assert.ok(got.xAtHonest.includes('DELIVERED'), `the late lock is held and the late player is not signed the winner: read ruling 23701 again: ${JSON.stringify(got)}`);
   } finally { await w.close(); }
 });
 
