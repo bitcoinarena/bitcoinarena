@@ -20,7 +20,7 @@ It runs on **testnet4** today.
 | Game | Kind | What it is |
 |---|---|---|
 | **Tick Tock, Next Block** | skill, replayed | Drive a truck through the next Bitcoin block. Load mempool transactions, cross the price war front, deliver before time runs out. Every player gets the same block and seed, every node replays every run, and the top quarter of the qualified players share the losers' stakes (with four or fewer, the best run takes them all). A round every 90 seconds, free or for 100 sat. |
-| **Rock Paper Scissors** | head to head | Commit a hidden move, reveal it, and the winner takes the pot. A new table every minute for each stake (free or 100 sat), more when players are waiting. |
+| **Rock Paper Scissors** | head to head | Commit a hidden move, reveal it, and the winner takes the pot. A new table every minute, for 100 sat, more when players are waiting. |
 | **Bitcoin Up or Down** | prediction market | Will BTC be higher at the end of the 15-minute window? Seven nodes drawn for each round attest the price, 5 of 7 must agree. The market is an order book: you buy Up or Down, and the winning side is paid from the pot. 96 markets a day. |
 | **Orange Pill Run** | daily, replayed | Run the previous day's Bitcoin chart as a platformer. Free to play, 5 attempts a day; your best run counts on the daily leaderboard. No prize. |
 
