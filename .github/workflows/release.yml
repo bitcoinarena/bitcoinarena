@@ -77,6 +77,9 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020   # v4.4.0
         with:
           node-version: 24.24.0
+      # bundle-fresh builds the page's scripts, one of them from a game's source: the apps at their pins, as in the job above and in ci.yml
+      - name: apps at their pins
+        run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
       - name: money guard, licence headers, client bundle fresh
         run: |
           (cd packages/arena-protocol && npm ci --no-audit --no-fund --ignore-scripts && npm run guard)
