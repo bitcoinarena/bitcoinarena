@@ -2328,7 +2328,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const gone = kept.filter((x) => x && x.from !== 'pocket' && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
       const stay = kept.filter((x) => !gone.includes(x));
       if (pocket && !stay.some((x) => x && String(x.hex || '').toLowerCase() === cur)) stay.push({ hex: cur, from: 'pocket', at: Date.now() });
-      for (const x of stay) if (x && !x.player && (x.from === 'pocket' || (pocket && String(x.hex || '').toLowerCase() === cur))) x.out = 1;   // any pocket naming no player: nobody's until its owner's tap, no tab takes it (the seed keeper)
+      for (const x of stay) if (x && !x.player && (x.from === 'pocket' || (pocket && String(x.hex || '').toLowerCase() === cur))) x.out = 1;   // any pocket naming no player: nobody's on this page until its player's mark is known: no tab takes it (the seed keeper), no tap moves it (kanban #8238)
       let keep = pocket && unread;   // the tab keeps the pocket's seed: the list could not be read or written. An unread list is written over only once its copy stands
       if (!unread) try { logoutStore().setItem('arena.seeds', JSON.stringify(stay)); } catch (e) { if (!pocket && !damaged) throw e; keep = pocket; }
       for (const x of gone) logoutStore().removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
@@ -5041,7 +5041,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         // free ones, the one whose player wallet keeps the most in this browser; then the order they were kept in.
         const entriesOf = (hex) => { try { return (typeof ARENACLIENT !== 'undefined' && ARENACLIENT.phraseWalletEntries) ? ARENACLIENT.phraseWalletEntries(L, hex) : 0; } catch { return 0; } };
         // kanban #8232: a kept pocket becomes a tab's seed only where a wallet frame is kept (a player is signed in: without one the tab would be a plain wallet on the
-        // pocket's sats), and never one a log out left without its player's mark: that one waits for its owner's tap
+        // pocket's sats), and never one a log out left without its player's mark: that one is nobody's on this page until the mark is known
         const framed = (() => { try { return !!(L.getItem('arena.wallet.frame') && L.getItem('arena.wallet.login')); } catch { return false; } })();
         const theirs = (x) => !/^[0-9a-f]{64}$/i.test(x.player || '') || String(L.getItem('arena.pocket.player') || '').toLowerCase() === String(x.player).toLowerCase();   // kanban #8249
         const f = read().filter((x) => /^[0-9a-f]{64}$/i.test(x.hex) && free(x.hex) && (x.from !== 'pocket' || (framed && !x.out && theirs(x))))
@@ -12149,12 +12149,12 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const known = new Set([...(window.ARENA_FED_LOADS && window.ARENA_FED_LOADS.keys ? window.ARENA_FED_LOADS.keys() : [])].filter((f) => { const st = window.ARENA_FED_LOADS.get(f); return st && st.invite; }));
       const tab = sessionStorage.getItem('arena.tab.id');
       const heldElsewhere = (hex) => { try { const h = JSON.parse(L.getItem('arena.seed.held.' + hex.slice(0, 16)) || 'null'); return !!h && Date.now() - h.at <= 12000 && h.tab !== tab; } catch { return false; } };
-      const wallets = kept.filter((x) => /^[0-9a-f]{64}$/i.test(x.hex) && x.hex !== cur)
+      const wallets = kept.filter((x) => /^[0-9a-f]{64}$/i.test(x.hex) && x.hex !== cur && !(window.ARENA_OTHERS_POCKET && window.ARENA_OTHERS_POCKET(x.hex)))
         .map((x) => ({ hex: x.hex, busy: heldElsewhere(x.hex), feds: [...known].filter((f) => ARENACLIENT.phraseWalletEntries(L, x.hex, f) > 0) }))
         .filter((x) => x.feds.length);
       const onWay = [];
       for (const k of Object.keys(L).filter((x) => x.startsWith('arena.ecash.pending.'))) {
-        const rec = ARENACLIENT.readEcashTransfer ? ARENACLIENT.readEcashTransfer(L, k) : null;
+        const rec = ARENACLIENT.readEcashTransfer ? ARENACLIENT.readEcashTransfer(L, k) : null; if (rec && window.ARENA_OTHERS_STRING && window.ARENA_OTHERS_STRING(rec, cur)) continue;
         if (!rec || !rec.fed || !ARENACLIENT.ecashTransferMsatInFlight(rec)) continue;
         const f = String(rec.fed).toLowerCase(), row = onWay.find((x) => x.federation === f), sats = Math.floor(Number(ARENACLIENT.ecashTransferMsatInFlight(rec)) / 1000);
         if (row) row.sats += sats; else onWay.push({ federation: f, sats });
@@ -16242,8 +16242,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const ownPocket = (hex) => !!(window.ARENA_POCKET && window.ARENA_POCKET.owns && window.ARENA_POCKET.owns(hex));
       // without the pocket module a kept pocket that names the player of this tab's phrase is his own, not another's: it still waits for the tap (kanban #8238)
       let tabKey = ['', '']; const playerOfTab = () => { try { const s = String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase(); if (s !== tabKey[0]) tabKey = [s, ARENACLIENT.tabIdentity({ storage: sessionStorage, random: () => { throw new Error('no seed'); }, curve: window.ARENA_CURVE }).pubkeyHex]; return tabKey[1]; } catch { return null; } };
-      // kanban #8238: a kept pocket that names ANOTHER player is not opened, counted or moved, tap or not; one that names nobody waits for the tap; this tab's own phrase is never another's
-      const othersPocket = window.ARENA_OTHERS_POCKET = (hex) => { const h = String(hex || '').toLowerCase().slice(0, 16); try { return h !== String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase().slice(0, 16) && JSON.parse(vault().getItem('arena.seeds') || '[]').some((x) => !!x && x.from === 'pocket' && /^[0-9a-f]{64}$/i.test(x.player) && String(x.hex).toLowerCase().slice(0, 16) === h && (!!window.ARENA_POCKET || x.player.toLowerCase() !== playerOfTab())) && !ownPocket(h); } catch { return false; } };
+      // kanban #8238: a kept pocket that names ANOTHER player, or that a log out left without its player's mark (`out`), is not opened, counted or moved, tap or not (a kept string made for or sent by it neither); one with no mark and no `out` waits for the tap; this tab's own phrase is never another's. othersString: a kept string that names an end is this tab's only when it was made for this tab, or every end it names is this player's, or its sender is SHOWN to be this player's (this tab, its own pocket, its mark) and it is two minutes old
+      const othersPocket = window.ARENA_OTHERS_POCKET = (hex) => { const h = String(hex || '').toLowerCase().slice(0, 16); try { return h !== String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase().slice(0, 16) && JSON.parse(vault().getItem('arena.seeds') || '[]').some((x) => !!x && x.from === 'pocket' && String(x.hex).toLowerCase().slice(0, 16) === h && (/^[0-9a-f]{64}$/i.test(x.player) ? (!!window.ARENA_POCKET || x.player.toLowerCase() !== playerOfTab()) : !!x.out)) && !ownPocket(h); } catch { return false; } }; const othersString = window.ARENA_OTHERS_STRING = (rec, cur) => { const k16 = (h) => String(h || '').toLowerCase().slice(0, 16), me = k16(cur), to = k16(rec.to), from = k16(rec.fromKey); if ((!to && !from) || ARENACLIENT.ecashIsFor(rec, cur)) return false; let list = [], marked = []; try { const l = JSON.parse(vault().getItem('arena.seeds') || '[]'); if (Array.isArray(l)) { list = l.map((x) => k16(typeof x === 'string' ? x : x && x.hex)); marked = l.filter((x) => !!x && x.from === 'pocket' && /^[0-9a-f]{64}$/i.test(x.player) && !window.ARENA_POCKET && x.player.toLowerCase() === playerOfTab()).map((x) => k16(x.hex)); } } catch { list = []; marked = []; } const his = (k) => !!k && (k === me || (list.includes(k) && !othersPocket(k))); const mine = (k) => !!k && (k === me || ownPocket(k) || marked.includes(k)); const aged = Date.now() - Number(rec.at || 0) >= 120000; return !(((!to || his(to)) && (!from || his(from))) || (mine(from) && !!to && aged)); };
       function combineIn(main, fedHex, invite, { legacy, force = false, tapped = false }) {
         fedHex = String(fedHex).toLowerCase();
         const going = combiningBy.get(fedHex);
@@ -16271,7 +16271,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               if (rec.state !== 'kept') continue;
               // handed over to another tab's phrase (#615): that tab's to receive - for two minutes; then any tab's merge (the asking tab closed)
               if (rec.to && rec.to !== cur.slice(0, 16) && Date.now() - Number(rec.at || 0) < 120000) continue;
-              if (othersPocket(rec.fromKey) && !ARENACLIENT.ecashIsFor(rec, cur)) continue;   // kanban #8238
+              if (othersString(rec, cur)) continue;   // kanban #8238: made for or sent by a pocket that is not this tab's to take
               // kanban #6937: made for this wallet, or gone back to the one that sent it; any other waits for the tap
               if (!tapped && !ARENACLIENT.ecashIsFor(rec, cur) && !ownPocket(rec.fromKey)) { waits = true; continue; }
               let before = null; try { before = BigInt(await main.balanceMsat()); } catch { before = null; }
@@ -16746,7 +16746,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
               let f = null, m = 0n;
               if (k.startsWith('arena.wallet.known.')) { const seg = k.split('.'); if (!seg[5] && seg[4] === curHex) continue; if (!keptHex.has(seg[4]) || (window.ARENA_OTHERS_POCKET && window.ARENA_OTHERS_POCKET(seg[4]))) continue; f = seg[3]; try { m = BigInt(L2.getItem(k) || 0); } catch { m = 0n; } }
               // a record that still holds money (kanban #1149): an intent, a short or a refused record is not counted
-              else if (k.startsWith('arena.ecash.pending.')) { try { const r = ARENACLIENT.readEcashTransfer(L2, k); if (r && window.ARENA_OTHERS_POCKET && window.ARENA_OTHERS_POCKET(r.fromKey) && !(ARENACLIENT.ecashIsFor && ARENACLIENT.ecashIsFor(r, curHex))) continue; f = String((r && r.fed) || '').slice(0, 16) || null; m = ARENACLIENT.ecashTransferMsatInFlight(r);
+              else if (k.startsWith('arena.ecash.pending.')) { try { const r = ARENACLIENT.readEcashTransfer(L2, k); if (r && window.ARENA_OTHERS_STRING && window.ARENA_OTHERS_STRING(r, curHex)) continue; f = String((r && r.fed) || '').slice(0, 16) || null; m = ARENACLIENT.ecashTransferMsatInFlight(r);
                 // kanban #6102: a receive cut short by a reload, whose notes this wallet holds by now, is not counted beside them
                 if (r && r.receivingAtMs && (!r.to || String(r.to) === curHex)) { const p = parts.find((x) => x.federation.slice(0, 16) === f), w = p && readMsat.get(p.federation); if (w !== undefined && w !== null && ARENACLIENT.ecashTransferLanded(r, w + (issuingBy.get(p.federation) || 0n))) m = 0n; } } catch { f = null; } if (f && m > 0n) keptBy.set(f, (keptBy.get(f) || 0n) + m); }
               if (f && m > 0n) by.set(f, (by.get(f) || 0n) + m);
