@@ -16,6 +16,10 @@ import { inviteFederationId } from '../src/federations.js';
 import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { usedMarks } from '../src/wallet-point.js';
 import { pageCurve } from '../src/page-curve.js';
+import { readFileSync } from 'node:fs';
+import { newShortWallet, phraseFromSeed, seedFromPhrase } from '../src/bip39.js';
+import { derivedSeed } from '../nostr/nostr-login.js';
+import { identitySecretFor } from '../../arena-protocol/src/player-key.js';
 import { inviteForGuardians } from '../../arena-node/src/invite.js';
 
 const LOGIN = 'https://arena-verify.github.io', OTHER = 'https://elsewhere.example', NODE = 'https://seat1.example', SEED = '09'.repeat(32), SEED2 = '0a'.repeat(32);
@@ -459,4 +463,22 @@ test('#8110 old way (login tab as opener), answer without federation beside the 
   await handSealed(t); await wait(150);
   const said = await balanceSaid(t);
   assert.doesNotMatch(said, /no federation/); assert.ok(openedIn(fed), 'the wallet was opened in the sealed federation');
+});
+
+// kanban #8379: the login page names the player of a pocket (verify-page.js, `pocketPlayer`) and the wallet frame says who he is at its hello. Were they two keys, no pocket would be its own player's
+test('#8379 the player the login page names is the one the wallet frame says: a wallet made now, one opened with its 12 or 24 words, a Nostr login', async () => {
+  const PAGE = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8'), says = /pocketPlayer: (hex\(pageCurve\.pointX\(identitySecretFor\(who\)\)\))/.exec(PAGE);
+  assert.ok(says, 'verify-page.js names the player');
+  const named = new Function('who', 'pageCurve', 'identitySecretFor', 'hex', `return ${says[1]};`);
+  const made = newShortWallet(), long = seedFromPhrase(phraseFromSeed(fromHex('5c'.repeat(32))).phrase), short = seedFromPhrase(made.phrase);
+  assert.ok(long.ok && short.ok); assert.deepEqual(toHex(short.seed), toHex(made.seed));
+  const seen = new Set();
+  for (const [how, seed] of [['made now', made.seed], ['24 words', long.seed], ['Nostr', await derivedSeed(fromHex('5d'.repeat(32)))]]) {
+    const t = await open({ signedIn: toHex(seed) });
+    assert.ok(await until(() => t.paired().length === 1), `${how}: the frame paired`);
+    const hello = await t.askFrame(8379, 'hello');
+    assert.ok(hello && hello.ok, `${how}: ${JSON.stringify(hello)}`); assert.match(hello.player, /^[0-9a-f]{64}$/);
+    assert.equal(named(seed, pageCurve, identitySecretFor, toHex), hello.player, how); seen.add(hello.player);
+  }
+  assert.equal(seen.size, 3);
 });

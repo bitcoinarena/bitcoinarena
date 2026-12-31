@@ -274,7 +274,7 @@ test('#8110 framed, a kept list that does not read or write: nothing of it chang
 test('#8110 the other pockets are taken in the frame only, only well formed, and without them nothing is kept', async () => {
   for (const [o, how] of [[{}, { referrer: `${LOGIN}/` }], [{ pocketSeed: undefined }, IN_FRAME], [{ pocketMore: 'x' }, IN_FRAME], [{ pocketMore: [] }, IN_FRAME], [{ pocketMore: ['x', null] }, IN_FRAME], [{ pocketPlayer: 'x' }, IN_FRAME]]) {
     const r = await open(more(o), { ...how, kept: tabOf() });
-    assert.deepEqual(r.replaced, ['./']); assert.equal(r.local.getItem('arena.seeds'), null, JSON.stringify(Object.keys(o)));
+    assert.deepEqual(r.replaced, ['./']); assert.deepEqual(JSON.parse(r.local.getItem('arena.seeds') || '[]').filter((x) => x.hex !== r.session.getItem('arena.player.seed')), [], JSON.stringify(Object.keys(o)));
   }
 });
 

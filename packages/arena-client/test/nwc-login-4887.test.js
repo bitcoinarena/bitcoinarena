@@ -55,7 +55,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
   assert.match(js, /loggingOut \? logoutArrives\(\{ search: location\.search, kvs: \[\(\) => rememberKv, /);
   // kanban #4895, #5086: the seed and the connection go through handoverWallet - as before with the pocket flag off, neither with it on
-  assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(who\), nwc, free \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
+  assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(who\), nwc, free \}\),\n[^\n]*#8379[^\n]*\n\s+\.\.\.\(pocketOn \? \{ pocketPlayer: [^\n]*? \} : \{\}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
   assert.match(readFileSync(new URL('../src/verify-pocket.js', import.meta.url), 'utf8'), /return \{ seed: seedHex, \.\.\.\(nwc \? \{ nwc \} : \{\}\) \};/);
   assert.match(js, /#arena-logout=\$\{encodeURIComponent\(here\)\}/);
 });
@@ -253,8 +253,9 @@ for (const f of LOG_OUTS) {
   test(`#8241 CB2 ${f[0]}: another player's new tab gets no pocket noted for the player who logged out`, () => {
     const [L, T] = signedIn([entry]); out(f, L, T); signsIn(L); const b = storage(); keeper(L, b); assert.equal(b.getItem('arena.player.seed'), null);
   });
-  test(`#8241 CB3 control ${f[0]}: last week's entry without player and out, still signed in: a new tab takes it, in pocket mode`, () => {
-    const [L] = signedIn([{ hex: POCKET, from: 'pocket' }]); const b = storage(); keeper(L, b);
+  test(`#8241 CB3 control ${f[0]}: last week's entry, still signed in: a new tab takes it in pocket mode when it names the player, and not when it names nobody (kanban #8379)`, () => {
+    const player = '0a'.repeat(32), [N] = signedIn([{ hex: POCKET, from: 'pocket' }]), n = storage(); N.setItem('arena.pocket.player', player); keeper(N, n); assert.equal(n.getItem('arena.player.seed'), null);
+    const [L] = signedIn([{ hex: POCKET, from: 'pocket', player }]); L.setItem('arena.pocket.player', player); const b = storage(); keeper(L, b);
     assert.equal(b.getItem('arena.player.seed'), POCKET); assert.equal(cbMode({ session: b, local: L }), true);
   });
   test(`#8241 ${f[0]}: a log out in a tab WITHOUT a pocket marks a kept nameless pocket too, and leaves one that names its player alone`, () => {
