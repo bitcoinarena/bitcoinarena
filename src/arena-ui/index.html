@@ -6833,8 +6833,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
           return (/^[0-9a-f]{64}$/.test(now) ? !rows.some((x) => String(x.player).toLowerCase() === now) && 'another player is signed in in this browser: sign in again to use this pocket' : !now && String(sessionStorage.getItem('arena.pocket.signin') || '') !== String(L.getItem('arena.pocket.signin') || '') && 'this browser was signed in again after this tab: sign in here again') || '';   // kanban #8261: somebody signed in since this tab
         };
         const before = why(); if (before) return { ok: false, why: before };
-        if (!named) return { ok: true };
         if (say) slow = setTimeout(() => say('Waiting for your wallet to answer ...'), 1000);
+        if (!named) { const r = await pocket.ready(waitMs).catch(() => null), late = why(); return late ? { ok: false, why: late } : r && !r.ok && pocket.hosterKnown && !pocket.hosterKnown() ? r : { ok: true }; }   // kanban #8415: only a connected frame that names no node refuses here
         const r = await pocket.ready(waitMs); if (!r.ok) return { ok: false, why: r.why || 'the wallet is not connected' };  for (const end = Date.now() + sayMs; tab() === s; await new Promise((go) => setTimeout(go, 250))) { if (pocket.owns(s)) { const late = why(); return late ? { ok: false, why: late } : { ok: true }; } if (Date.now() >= end) break; }
         return { ok: false, why: 'the wallet has not said that this pocket is yours' };
       } catch (e) { return { ok: false, why: String((e && e.message) || e) }; } finally { clearTimeout(slow); }
