@@ -256,13 +256,34 @@ test('our return payment that fails says nothing about the wallet that had answe
 const PACKAGE = join(mkdtempSync(join(tmpdir(), 'compat-package-')), 'extension.crx');
 writeFileSync(PACKAGE, crx({ 'manifest.json': '{"version":"2"}' }));
 
-function stubBrowser({ noButton = null, noModule = null, afterClick = null, noClose = false }) {
-  let waits = 0;
+// The login page as the tool walks it (kanban #7854): trust this page, the suggested home base, "Login with Nostr", "Browser
+// extension", then the words of the new wallet. The page asks the extension after that last button, unless `notAsked` says why not.
+function stubBrowser({ noButton = null, notAsked = null, afterClick = null, noClose = false }) {
+  const steps = ['#trust-yes', 'li.suggested button.pick', '#nostr-go'];
+  const clicked = [];
+  let asked = false, at = null;
   const page = {
-    goto: async () => {},
-    getByRole: (role, { name }) => ({ click: async () => { if (noButton && name.test('Browser extension')) throw new Error(noButton); } }),
-    // first the wait for our module, then the waits for the login itself
-    waitForFunction: async () => { const why = waits++ ? afterClick : noModule; if (why) throw new Error(why); },
+    goto: async (u) => { at = u; }, url: () => at, close: async () => {},
+    locator: (selector) => {
+      const button = { first: () => button, click: async () => {
+        if (selector === '#nostr-ext') {
+          assert.deepEqual(clicked, steps, 'the extension button shows only after the steps before it');
+          if (noButton) throw new Error(noButton);
+          asked = !notAsked;
+        }
+        clicked.push(selector);
+      } };
+      return button;
+    },
+    waitForFunction: async () => {
+      if (!clicked.includes('#nostr-go')) { const next = steps[clicked.length]; return { jsonValue: async () => next }; }
+      assert.ok(clicked.includes('#nostr-ext'), 'no words without the extension button');
+      const why = notAsked || afterClick;
+      if (why) throw new Error(why);
+      return { jsonValue: async () => 'the words of a new wallet' };
+    },
+    // the tool's watch on the page's "confirm in your extension" words, and its read of what that saw
+    evaluate: async () => asked,
   };
   const context = { setDefaultTimeout() {}, serviceWorkers: () => [{ evaluate: async () => {} }], newPage: async () => page, close: async () => { if (noClose) throw new Error('context would not close'); } };
   return { launchPersistentContext: async () => context };
@@ -285,9 +306,9 @@ test('our page without the login button: the row stays, no issue, the report nam
 });
 
 test('our page whose own module does not load after the button never asked the extension', async () => {
-  const night = await extensionNight({ noModule: 'the Nostr login did not load' });
-  assert.deepEqual([night.results, night.issues], [[night.old], []]);
-  assert.equal(night.report.ours[0].why, 'browser: open login: the Nostr login did not load');
+  const night = await extensionNight({ notAsked: 'the Nostr login did not load' });
+  assert.deepEqual([night.results, night.issues, night.report.failed], [[night.old], [], []]);
+  assert.equal(night.report.ours[0].why, 'browser: read wallet seed: the Nostr login did not load');
 });
 
 test('a browser that does not close leaves what was measured', async () => {
