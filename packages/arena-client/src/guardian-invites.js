@@ -10,13 +10,14 @@ import { readInvite, inviteForGuardians } from '../../arena-node/src/invite.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
 
 const seen = new Map();   // federation id hex -> Map(peer id -> url), the first url named for a peer kept
+const confirmed = new Map();   // federation id hex -> { urls: the same, nominal }, from the records its listed guardians signed: what else is noted, anybody may have written (kanban #7975)
 
-export function noteInvite(invite) {
+export function noteInvite(invite, { nominal = null } = {}) {
   let r; try { r = readInvite(invite); } catch { return false; }
   if (!r.federationId) return false;
-  const m = seen.get(r.federationId) || new Map();
-  for (const g of r.guardians) if (!m.has(g.peer)) m.set(g.peer, g.url);
-  seen.set(r.federationId, m);
+  const noteIn = (m) => { for (const g of r.guardians) if (!m.has(g.peer)) m.set(g.peer, g.url); return m; };
+  seen.set(r.federationId, noteIn(seen.get(r.federationId) || new Map()));
+  if (nominal !== null) { const had = confirmed.get(r.federationId); confirmed.set(r.federationId, { urls: noteIn(had ? had.urls : new Map()), nominal: Math.max(nominal, had ? had.nominal : 0) }); }
   return true;
 }
 
@@ -24,12 +25,14 @@ export function noteInvite(invite) {
 // A RECORD NOTED ONCE (kanban #1391, the owner 2026-11-09 "Make sure it is everything fast"; profiled on stage UI 603: 1.75 s of every minute of an RPS page
 // decoded the same signed records again - each seat's, each federation's, on every read): a record already noted is not decoded again
 const NOTED_RECORDS = new Set();
-export function noteRecordInvite(recordHex) {
-  const k = String(recordHex);
+/** `listed`: this page knows the nodes of the federation's guardians, so the record stands by their signatures and no stranger's alone (kanban #7975). */
+export function noteRecordInvite(recordHex, { listed = false } = {}) {
+  const k = `${listed ? 'listed:' : ''}${recordHex}`;
   if (NOTED_RECORDS.has(k)) return true;
   try {
-    const bytes = Uint8Array.from(k.match(/../g).map((x) => parseInt(x, 16)));
-    const ok = noteInvite(splitSignedRecord(bytes).record.invite);
+    const bytes = Uint8Array.from(String(recordHex).match(/../g).map((x) => parseInt(x, 16)));
+    const { record } = splitSignedRecord(bytes);
+    const ok = noteInvite(record.invite, listed ? { nominal: Number(record.nominal) } : {});
     if (ok) { if (NOTED_RECORDS.size >= 2000) NOTED_RECORDS.clear(); NOTED_RECORDS.add(k); }
     return ok;
   } catch { return false; }
@@ -49,4 +52,10 @@ export function wholeInvite(invite) {
   try { return inviteForGuardians(id, guardians); } catch { return null; }
 }
 
-export const forgetGuardianInvites = () => { seen.clear(); NOTED_RECORDS.clear(); };   // tests
+/** The guardians' urls that records of its listed guardians name of a federation (id hex), or null where they name fewer than it has: an invite may name some only. */
+export function confirmedGuardians(federationIdHex) {
+  const c = confirmed.get(federationIdHex);
+  return c && c.nominal > 0 && c.urls.size >= c.nominal ? [...c.urls.values()].map(String) : null;
+}
+
+export const forgetGuardianInvites = () => { seen.clear(); confirmed.clear(); NOTED_RECORDS.clear(); };   // tests

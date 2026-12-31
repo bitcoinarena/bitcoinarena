@@ -94,10 +94,13 @@ test('#2035 index.html names every entry before it goes out: each submitPick cal
   const [resend, ...made] = picks;
   assert.match(PAGE.slice(PAGE.lastIndexOf('const entry = ', resend), resend), /^const entry = ARENACLIENT\.decodeEntryContract\(ARENACLIENT\.fromHex\(kept\.posting\)\)/);
   const kept = at(/posting: ARENACLIENT\.toHex\(ARENACLIENT\.encodeEntryContract\(entry\)\)/g);
-  assert.equal(kept.length, 1, 'kept in one place only');
-  assert.equal(at(/\bposting: /g).length, 1);
-  const sends = PAGE.indexOf('await client.join(entry)', kept[0]);
-  assert.ok(sends > kept[0] && sends - kept[0] < 3000, 'kept right before the join that names it');
+  // two places: the entry as it is first made, and the one made again for the clock, whose record takes its bytes (kanban #7964)
+  assert.equal(kept.length, 2, 'kept where it is made, and where it is made again');
+  assert.equal(at(/\bposting: /g).length, 2);
+  for (const k of kept) {
+    const sends = PAGE.indexOf('await client.join(entry)', k);
+    assert.ok(sends > k && sends - k < 3000, 'kept right before the join that names it');
+  }
   // between the line that makes the entry and the one that sends it, whatever else stands there (a window of characters was too small three times:
   // kanban #5412, #6086, #6149)
   for (const i of made) assert.match(PAGE.slice(PAGE.lastIndexOf('const entry = ', i), i), /window\.ARENA_MADE_ENTRY\(ARENACLIENT\.toHex\(ARENACLIENT\.entryId\(entry\)\)\)/);

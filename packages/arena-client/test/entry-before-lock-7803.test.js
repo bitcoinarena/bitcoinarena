@@ -4,15 +4,14 @@
 // entry, first built after the lock, was refused for want of one - the whole stake locked, no entry.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
 import * as F from './entry-before-lock-fixture.mjs';
 import { joinPress, entryChoice, buildChosenEntry } from '../src/entry-before-lock.js';
-import { entryFor, fillEntry, joinFromQuery, keepRoundContract, playerFor, roundPays, roundLocks, stakeOf } from '../src/join.js';
+import { entryFor, fillEntry, joinFromQuery, keepRoundContract, playerFor, stakeOf } from '../src/join.js';
 import { encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
 import { namedClaims } from '../../arena-protocol/src/arena-lock.js';
-import * as H from '../src/head-to-head.js';
-import { toHex, fromHex, sha256 } from '../../arena-protocol/src/hash.js';
+import { toHex, sha256 } from '../../arena-protocol/src/hash.js';
 import { pageFunction } from './page-script.js';
+import { join, slice, beat, PAGE, POSTS, RID } from './page-join-fixture.mjs';
 
 const zeros = '00'.repeat(32);
 /** Choice and build of one way, from a counted random source; `how` over what the build is given. */
@@ -86,77 +85,22 @@ test('#7803 a join holds one choice, the first given: one left over from another
   assert.deepEqual([held({ asked, hiding, chosen }), held({ hiding, chosen }), held({ asked, chosen }), held({ chosen }), held({})], [['asked'], ['hiding'], ['asked'], ['chosen'], []]);
 });
 
-// THE PAGE'S OWN JOIN, from the round it has read to the entry it hands out, over the real rules above; wallet, seats and federation are stubs that count.
-const PAGE = process.env.PAGE_HTML || new URL('../../../src/arena-ui/index.html', import.meta.url), TEXT = readFileSync(PAGE, 'utf8');
-const slice = (from, to) => { const a = TEXT.indexOf(from), b = TEXT.indexOf(to, a); assert.ok(a > 0 && b > a, from); return TEXT.slice(a, b); };
-// the whole join, from the press; it stops where the run's session takes the entry over
-const JOIN = slice('    async function joinTheRoundIfOneWasNamed() {', '      window.ARENA_CHAIN = named.chain;');
-const EXPIRY_AT = slice('    window.ARENA_ORDER_EXPIRY_AT = ', '\n    };') + '\n    };';
-const SOLD = {};   // what the round's game sells (its manifest): the unlocks are looked up in it
-const store = (o = {}) => { const m = new Map(Object.entries(o)); return { getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
-const POSTS = new Map([['https://seat.example', Promise.resolve()]]), RID = '07'.repeat(32), beat = () => new Promise((go) => setImmediate(go));
-const pressOf = (c) => ({ asked: c.asked ? { ...c.asked, round: RID } : null, hiding: c.hiding ? { ...c.hiding, round: RID } : null, chosen: c.chosen ? { ...c.chosen, round: RID } : null });
-
-/**
- * One join. `on`: what happens elsewhere in the page while the join waits, by the wait's name (read, core, choice, seats, handout, last, items), called with the window.
- * `read`: the join's own joinFromQuery, else a round of its own. `slow`: ms the wallet's opening and each question to the seats take.
- */
-async function join(way, { round = null, claimKey = F.claimKey, kept = null, choice = {}, pocket = false, on = {}, read = null, session = {}, build = buildChosenEntry, pocketKept = async () => null, slow = null } = {}) {
-  const w = F.WAYS[way], moved = [], sent = [], handed = [], collects = [], logs = [], locked = [], steps = [], c = { ...w.choice, ...choice }, press = pressOf(c), t0 = performance.now();
-  const named = { round: { ...(round || F.roundOf(w.game, { ...w.more, named: true })), entryCloseMs: BigInt(Date.now() + 600000) }, roundIdHex: RID, nodes: ['https://seat.example'], federation: 'fed1', chain: {} };
-  const during = async (step) => { steps.push(step); if (on[step]) { const f = on[step]; delete on[step]; return f(window); } }, seats = (ms = slow && slow.seats) => (ms ? new Promise((go) => setTimeout(go, ms)) : beat());
-  let open = null;
-  const wallet = { balanceMsat: async () => 0n, receiveEcash: async () => '{}' }, say = (...a) => { logs.push(a.join(' ')); };
-  const window = {
-    ARENA_JOIN: { round: RID, state: 'joining' }, ARENA_CURVE: F.curve, sessionStorage: store(session), ArenaText: { say() {} }, ARENA_PLACED_IDS: new Set(), ARENA_LINK_LOADS_FIRST: async () => false,
-    ARENA_STAKE_ASKED: press.asked, ARENA_HIDDEN_CHOSEN: press.hiding, ARENA_PICK_CHOSEN: press.chosen, ARENA_ORDER_SESSION_KEY: F.keys.orderKey, ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: {} }),
-    ARENA_WALLET_BALANCE: { parts: [], merging: 5 }, ARENA_MERGE_NOW: async () => { moved.push('merge'); }, ARENA_EXCHANGE_INTO: async () => { moved.push('exchange'); return { ok: false, why: 'none' }; },
-    ARENA_FED_KEYS_OF: () => null, ARENA_LOBBY_ROWS: [], ARENA_ASKED_STAKE_PROOF: async () => null, ARENA_H2H_LEAD_MS: () => 0,
-    ...(pocket ? { ARENA_POCKET: { framedKeys: async () => false, fund: async () => { moved.push('pocket'); return { ok: true, amountMsat: 1n }; }, spent: async () => ({}) } } : {}),
-  };
-  if (on.core) Object.assign(window, { ARENA_LOAD_CORE: async (hash) => { await during('core'); await beat(); steps.push('loaded ' + hash); }, ARENA_USE_CORE: (hash) => { steps.push('taken ' + hash); return { ok: true }; } });
-  if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => SOLD, ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });
-  new Function('window', EXPIRY_AT)(window);
-  const C = {
-    toHex, fromHex, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,
-    joinFromQuery: async (q) => { const n = read ? await read(q) : named; n.nodes = named.nodes; n.federation = 'fed1'; await during('read'); return n; }, inviteNamesFederation: () => true, tabSeed: () => F.seed, seedOrigin: () => 'minted', playerFor, donationNotedState: () => null,
-    holdJoin: () => {}, joinOver: () => () => true, savedLock: () => kept, keptLockUse: (k) => (k ? { use: 'reuse', kept: k, ...k.as } : { use: 'new' }), joinFundingPlan: () => ({ coveredBy: 'merge', mergeFirst: ['ab'], askEarly: false }),
-    checkedCensusFor: () => [], ledgerFederations: () => ['cd'.repeat(32)], federationStatus: async ({ federationIdHex: f }) => (f.startsWith('cd') ? { status: 'DRAINING', successorId: toHex(F.roundOf(w.game).federationId), invite: 'x' } : { status: 'ok' }),
-    migratePlayerWallet: async () => { moved.push('succession'); return { moved: 0n, state: 'moved' }; }, locksForRound: async () => ({}), oneRoundNeedMsat: () => 1n, encodeRoundContract: () => new Uint8Array(1),
-    playerWallet: () => open || (steps.push('open'), open = (slow ? seats(slow.open) : beat()).then(() => wallet)),   // one client per wallet, as page-lock.js keeps it
-    fundPlayerWallet: async () => { await C.playerWallet(); moved.push('deposit'); }, notSpendableYet: () => false, takeSeatedList: async () => {}, roundEndMs: () => Date.now() + 60000,
-    awaitAttestedClaimKey: async () => { await seats(); return claimKey; }, stakeFor: async () => F.stake, sharesNeededFor: () => 1, postHandout: async (s, n, { out }) => { out.posted = POSTS; await during('handout'); await seats(); return { ok: true, accepted: 7, refused: [] }; }, bindsIdentity: () => true,
-    marketForRound: () => null, chooseDonation: () => ({ bps: 0, donationMsat: 0n }), isLateJoinRound: () => false, lockLine: () => '', saveCollect: (s, x) => { collects.push(x); return true; }, askedEntryVerdict: () => ({ ok: true, held: 1, needed: 1 }),
-    lockStake: async (x) => { moved.push('LOCK'); locked.push(x.round); steps.push(`lock after ${Math.round(performance.now() - t0)} ms`); return { ...F.lockOf(x.round), feeGate: {} }; }, lateJoinTick: () => ({ joinTick: 40, atMs: null }), entryUnlocks: (e, sold) => (sold === SOLD ? (e.items || []).map((x) => x.itemId) : []), pickRecord: () => ({}), orderPlacedSeats: () => 1,
-    entryId: () => F.fill(9), submitPick: async (x) => { sent.push(x.entry); handed.push(x.handedOut); if (x.stakeLock.onHeld) { x.stakeLock.onHeld(1); x.stakeLock.onCommitted('09'.repeat(32)); } return { ok: true, entries: [{ status: 201 }], entryId: '09'.repeat(32) }; }, markLockCommitted: () => {}, seatClockAheadMs: () => 0, h2hLockRecheck: async () => null, fetchDonationSet: async () => { await during('seats'); return { ok: false, why: 'none' }; },
-  };
-  const nothing = () => null, params = {
-    window, ARENACLIENT: C, console: { log: say, warn: say, error: say }, vault: store, askClock: (n) => { n.clockAsked = true; }, clockWord: () => during('last'), warmTheSession: nothing,
-    donationBps: () => 200, pageFrontendPk: () => F.frontendPk, clockWrong: nothing, noHomeFor: nothing, hosterWord: async () => {}, askHosters: nothing, moreSeatsBeforeStake: async () => false,
-    prepRound: () => ({ signer: seats().then(() => ({ signerNodes: [F.fill(1)], agreed: 1 })) }), ROUND_PREP: new Map(), takeStake: async () => null, prepStake: nothing, pocketKept, pocketProof: async (a, b, e, p) => p,
-    readPicks: () => [], rememberPick: nothing, rememberHidden: nothing, forgetHidden: nothing, document: { getElementById: nothing, createElement: () => ({ style: {}, setAttribute() {} }), body: { appendChild() {} } },
-    location: { search: '?round=' + RID, hostname: 'localhost', pathname: '/' }, history: { replaceState: () => steps.push('address') }, marketNotOpen: nothing, marketClosing: nothing, clockSaid: nothing, seatsAheadMs: async () => 7000, orderAheadMs: async () => 7000,   // #7538: the seats' signed time an order with an end asks for before its lock
-    pageEd25519Verify: nothing, showDepositOffer: nothing, lockBeforeEntry: async () => ({ ok: true }),
-    // the browser's: the first bytes a join draws are drawn as its choice is settled
-    crypto: { subtle: crypto.subtle, getRandomValues: (a) => { if (on.choice) { const f = on.choice; delete on.choice; f(window); } return crypto.getRandomValues(a); } },
-    pickFor: (id) => { const x = window.ARENA_PICK_CHOSEN; return x && x.round === id ? x : null; }, hiddenFor: (id) => { const x = window.ARENA_HIDDEN_CHOSEN; return x && x.round === id ? x : null; }, confirmedMarkets: nothing,   // read by the page before kanban #7803
-    setTimeout: (f, ms) => { const t = setTimeout(f, ms); if (ms > 1000) t.unref(); return t; },
-  };
-  const run = pageFunction(PAGE, Object.keys(params), [JOIN], '\n    }\n    return joinTheRoundIfOneWasNamed();');
-  let threw = null, done; try { done = await run(...Object.values(params)); } catch (e) { threw = e; }
-  await beat();
-  return { moved, handed, collects, threw, done, logs, locked, steps, press, sent: window.ARENA_ENTRY || sent[0] || null, refused: window.ARENA_JOIN_REFUSED || null, window };
-}
-
 /** The lobby's end of that join: its own lines, from the join's answer to the state its tile shows. */
 const END = slice('          joinTheRoundIfOneWasNamed()\n            .then(', "          return answer(true, 'started');");
-async function endOf({ window, done, threw }, join = window.ARENA_JOIN) {
-  const nothing = () => {}, params = { window, join, id: RID, back: '', next: false, link: false, holdUntilMs: 0, ARENACLIENT: {}, console: { log() {}, error() {} }, location: { pathname: '/' }, history: { replaceState: nothing },
+async function endOf({ window, done, threw }, join = window.ARENA_JOIN, address = { pathname: '/', search: '?round=' + RID + '&play=1' }) {
+  const nothing = () => {}, params = { window, join, press: join.press, id: RID, back: '?lobby=1', next: false, link: false, holdUntilMs: 0, ARENACLIENT: {}, console: { log() {}, error() {} }, location: address, history: { replaceState: (a, b, to) => { address.search = to.slice(1); } },
     joinTheRoundIfOneWasNamed: async () => { if (threw) throw threw; return done; }, balanceAfterStake: nothing, readMarketOutcomes: async () => {}, moveOnIfMissed: nothing, refuse: (why) => Object.assign(join, { state: 'refused', why }) };
   pageFunction(PAGE, Object.keys(params), [END], '')(...Object.values(params)); await beat(); await beat();
   return { state: join.state, stage: join.stage, why: join.why };
 }
 const badBuild = () => ({ ...F.claimKey, ref: F.fill(0) });   // a claim key with no attestation, which only the build looks at here
+test('#7814 the lobby has its own address back once a stake is in, whichever way it went in: a reload does not join that round again', async () => {
+  for (const way of ['asked', 'move', 'pick']) {
+    const got = await join(way), at = { pathname: '/', search: '?round=' + RID + '&play=1' }; assert.equal(got.refused, null);
+    if (way === 'asked') assert.equal(got.press.done.ok, true);
+    await endOf(got, got.window.ARENA_JOIN, at); assert.equal(at.search, '?lobby=1', way);
+  }
+});
 for (const way of Object.keys(F.WAYS)) {
   test(`#7803 the page, ${way}: an entry that can be made moves the sats, locks once and goes out with the lock filled in`, async () => {
     const got = await join(way);
@@ -168,7 +112,7 @@ for (const way of Object.keys(F.WAYS)) {
     for (const pocket of [false, true]) {
       const got = await join(way, { round: F.roundOf(F.WAYS[way].game, F.WAYS[way].more), claimKey: badBuild(), pocket });
       assert.deepEqual(got.moved, []); assert.match(got.refused, /no claim key has its seats' attestation/);
-      assert.equal(got.sent, null); assert.equal(got.window.ARENA_ORDER_BUSY_UNTIL, 0); assert.equal(got.window.ARENA_STAKE_ASKED, null, 'the next tap does not take the refused stake up again');
+      assert.equal(got.sent, null); assert.equal(got.window.ARENA_ORDER_BUSY_UNTIL, 0);
     }
   });
 }
@@ -227,22 +171,17 @@ test('#7803 the page: with a kept lock and no entry kept, one that cannot be bui
   }
 });
 
-// THE HOSTED REQUEST: a join answers and clears its own, never a newer one
-const NEWER = { ...F.WAYS.asked.choice.asked, commit: '99'.repeat(32), round: RID };
-test('#7803 the page: a refused hosted entry is refused by its reason, and a newer request stands', async () => {
-  for (const wait of ['read', 'seats']) {
-    const got = await join('asked', { round: F.roundOf('rps'), claimKey: badBuild(), on: { [wait]: (window) => { window.ARENA_STAKE_ASKED = NEWER; } } });
-    assert.equal(got.window.ARENA_STAKE_ASKED, NEWER, wait); assert.match(got.refused, /no claim key has its seats' attestation/); assert.equal(got.window.ARENA_STAKE_DONE.asked, got.press.asked); assert.deepEqual(got.moved, []);
-  }
-});
-test('#7803 the page: a hosted entry goes in with its own commitment, and a newer request stands', async () => {
-  const got = await join('asked', { on: { handout: (window) => { window.ARENA_STAKE_ASKED = NEWER; } } });
-  assert.equal(toHex(got.sent.commit), F.WAYS.asked.choice.asked.commit); assert.equal(got.window.ARENA_STAKE_ASKED, NEWER); assert.deepEqual([got.window.ARENA_STAKE_DONE.why, got.window.ARENA_STAKE_DONE.ok, got.window.ARENA_STAKE_DONE.asked], [undefined, true, got.press.asked]);
+// THE HOSTED REQUEST: a join answers the press that started it, in the press's own record (kanban #7822)
+test('#7803 the page: a refused hosted entry is refused by its reason, a taken one goes in with its own commitment', async () => {
+  const no = await join('asked', { round: F.roundOf('rps'), claimKey: badBuild() });
+  assert.match(no.press.refused, /no claim key has its seats' attestation/); assert.equal(no.press.refused, no.refused); assert.equal(no.press.done.ok, false); assert.deepEqual(no.moved, []);
+  const yes = await join('asked');
+  assert.equal(toHex(yes.sent.commit), F.WAYS.asked.choice.asked.commit); assert.deepEqual([!!yes.press.refused, yes.press.done.why, yes.press.done.ok], [false, undefined, true]);
 });
 // `ARENA_JOIN` at the seats' wait: another round's join, which gives this one up, or only a refusal of a second press, beside which this join goes on
 test('#7803 the page: a join says its refusal while it goes on, also when a second press was refused meanwhile', async () => {
   const got = await join('pick', { round: F.roundOf('updown'), claimKey: badBuild(), on: { seats: (window) => { window.ARENA_JOIN = { round: RID, state: 'refused' }; window.ARENA_ORDER_BUSY_UNTIL = 5; } } });
-  assert.match(got.refused, /attestation/); assert.equal(got.window.ARENA_ORDER_BUSY_UNTIL, 0);
+  assert.match(got.press.refused, /attestation/); assert.equal(got.window.ARENA_ORDER_BUSY_UNTIL, 0);
 });
 test('#7803 the page: a join that is no longer the page\'s own says its refusal to nobody else', async () => {
   const other = { round: 'aa'.repeat(32), state: 'joining' }, got = await join('pick', { round: F.roundOf('updown'), claimKey: badBuild(), on: { handout: null, seats: (window) => { window.ARENA_JOIN.cancelled = true; window.ARENA_JOIN = other; window.ARENA_ORDER_BUSY_UNTIL = 5; } } });
@@ -266,16 +205,15 @@ test('#7803 the page: the wallet opens beside the questions to the seats, and a 
 
 // THE END OF A JOIN IS SAID FROM ITS OWN RESULT: another press, or an earlier order of the round, has its own choice and result in the page's globals
 test('#7803 the lobby: a placed order is shown by its own label, and a choice made while it went in stands', async () => {
-  for (const [way, at, stage] of [['pick', 'ARENA_PICK_CHOSEN', "picked 'Yes'"], ['move', 'ARENA_HIDDEN_CHOSEN', 'move hidden']]) {
-    const newer = { round: RID, pick: 0, label: 'No', move: 2 }, choice = way === 'pick' ? { chosen: { ...F.WAYS.pick.choice.chosen, label: 'Yes' } } : {};
-    const got = await join(way, { choice, on: { handout: (window) => { window[at] = newer; } } });
-    assert.deepEqual(await endOf(got), { state: 'picked', stage, why: undefined }); assert.equal(got.window[at], newer);
-    const alone = await join(way, { choice }); assert.equal((await endOf(alone)).stage, stage); assert.equal(alone.window[at], null);
-  }
+  const newer = { round: RID, pick: 0, label: 'No' }, choice = { chosen: { ...F.WAYS.pick.choice.chosen, label: 'Yes' } };
+  const got = await join('pick', { choice, on: { handout: (window) => { window.ARENA_PICK_CHOSEN = newer; } } });
+  assert.deepEqual(await endOf(got), { state: 'picked', stage: "picked 'Yes'", why: undefined }); assert.equal(got.window.ARENA_PICK_CHOSEN, newer);
+  const alone = await join('pick', { choice }); assert.equal((await endOf(alone)).stage, "picked 'Yes'"); assert.equal(alone.window.ARENA_PICK_CHOSEN, null);
+  assert.equal((await endOf(await join('move'))).stage, 'move hidden');
 });
 test('#7803 the lobby: a refused second order or move is said as refused, although an earlier one of the round went in', async () => {
   for (const way of ['pick', 'move']) {
-    const got = await join(way, { round: F.roundOf(F.WAYS[way].game), claimKey: badBuild(), on: { read: (window) => { window.ARENA_PICKED = { round: RID, pick: 1, state: 'placed' }; window.ARENA_HIDDEN = { round: RID, move: 1 }; } } });
+    const got = await join(way, { round: F.roundOf(F.WAYS[way].game), claimKey: badBuild(), on: { read: (window) => { window.ARENA_HIDDEN = { round: RID, move: 1 }; } } });
     const end = await endOf(got); assert.equal(end.state, 'refused', way); assert.match(end.why, /attestation/);
   }
 });

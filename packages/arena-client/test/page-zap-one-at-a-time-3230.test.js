@@ -15,7 +15,7 @@ const ARENACLIENT = { zapSatLine: (m) => String(m / 1000n) + ' sat', fromHex: (h
   zapPlayer: (o) => { sends.push(o.player); return new Promise((r) => { rel.push(() => r({ ok: false, why: "no federation of your wallet holds 21 sat" })); }); } };
 const v = {}; const box = { classList: { add() {}, remove() {}, contains: () => true }, addEventListener() {} };
 const set = (o) => Object.assign(v, o), say = (t, k = '') => set({ st: t, stKind: k }), paint = () => {};
-const CHOICES = [21000n]; const window = {};
+const CHOICES = [21000n]; const window = { ARENA_MONEY_OUT: (run) => run() };
 const itemsKey = () => ({ pubkey: 'k', sign() {} }), donateWallets = async () => [{ msat: 10n ** 9n, c: {}, fid: 'f' }], vault = () => ({}), zapSeats = () => [], nwcUri = () => '';
 const f = new Function('ARENACLIENT', 'v', 'box', 'set', 'say', 'paint', 'CHOICES', 'window', 'itemsKey', 'donateWallets', 'vault', 'zapSeats', 'nwcUri', 'RELAYS', 'sign',
   body + '\nreturn { open, send };');

@@ -167,7 +167,7 @@ test('wf1489-sm1-page-5 (kanban #2459): a lock client that cannot find the unans
   assert.equal(intent.submitting, true, 'the intent says the transaction was handed on before the lock client was asked');
   storage.setItem(intentKey, JSON.stringify({ ...intent, atMs: Date.now() - PL.LOCK_INTENT_LIVE_MS - 1000 }));
   const b = lockClient(fed, { first: 2 });
-  await assert.rejects(pageLocks(storage, b.LockClient, await dealt()), /An earlier try to pay for this round did not finish, so this browser does not pay for it again\. Nothing new was paid/);
+  await assert.rejects(pageLocks(storage, b.LockClient, await dealt()), /This page got no answer about an earlier payment for this round, so it cannot tell whether your stake went out/);
   assert.equal(fed.size, 1, 'no second stake went to the guardians');
   assert.equal(b.log.length, 0);
   assert.equal(PL.lockRecordOf(storage, who).state, 'intent', 'the intent stays where it was');

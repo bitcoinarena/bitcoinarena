@@ -19,13 +19,24 @@ const sats = (n) => `${Number(n).toLocaleString('en-US')} sat`;
 // were left out without a word). A Lightning withdraw sends from one federation only, the one holding the most (moneyContext): the panel names
 // it and says what the others hold and how to send it all in one go - move it into this federation first. `others` are [{ federation, sats }]
 // with money, `fed` the short id of the federation this withdraw sends from.
-export function othersLine({ knownSat, fed, others }) {
+export function othersLine({ knownSat, fed, others, closing, target }) {
   const rest = (others || []).filter((x) => Number(x.sats) > 0);
   if (!rest.length) return '';
   const restSat = rest.reduce((a, x) => a + Number(x.sats), 0), total = Math.max(0, Number(knownSat) || 0) + restSat;
   const where = rest.length === 1 ? `federation ${rest[0].federation}` : `${rest.length} other federations (${rest.map((x) => `${x.federation} ${sats(x.sats)}`).join(', ')})`;
+  // ONE THAT CANNOT SEND IS NAMED WITH WHY, and no advice moves or withdraws money out of it (kanban #8045)
+  const stuck = rest.filter((x) => x.why), can = rest.filter((x) => !x.why);
+  const whys = stuck.map((x) => `Federation ${x.federation} ${x.why}.`).join(' ');
+  const names = `${can.length === 1 ? 'federation' : 'federations'} ${can.map((x) => x.federation).join(', ')}`;
   return `Your wallet holds ${sats(total)} in all. One Lightning withdraw sends from one federation only${fed ? `, here federation ${fed}` : ''}; `
-    + `${sats(restSat)} ${restSat === 1 ? 'is' : 'are'} in ${where}. To withdraw everything in one go, move ${rest.length === 1 ? 'them' : 'those'} into ${fed ? `federation ${fed}` : 'this federation'} with Move first.`;
+    + `${sats(restSat)} ${restSat === 1 ? 'is' : 'are'} in ${where}. `
+    // NOBODY IS SENT INTO A FEDERATION THAT IS CLOSING OR THAT MOVE DOES NOT OFFER (kanban #8045): the page says which; with neither, no reason is guessed
+    + (stuck.length ? whys + (!can.length ? '' : closing ? ` After this, withdraw what is in ${names}: this federation is closing.`
+        : target ? ` To withdraw the rest in one go, move what is in ${names} into ${fed ? `federation ${fed}` : 'this federation'} with Move first.`
+          : ` After this, withdraw what is in ${names}.`)
+      : closing ? 'Withdraw the others one after the other: this federation is closing.'
+        : target ? `To withdraw everything in one go, move ${rest.length === 1 ? 'them' : 'those'} into ${fed ? `federation ${fed}` : 'this federation'} with Move first.`
+          : 'Withdraw the others one after the other.');
 }
 
 export class WithdrawPanel extends React.Component {
@@ -96,6 +107,7 @@ export class WithdrawPanel extends React.Component {
     return (
       <div className={'wd-panel' + (s.usable ? '' : ' empty')}>
         <div className="muted" id="arena-wd-amount">{s.amount}</div>
+        {this.props.askedNot ? <div className="muted" id="arena-wd-asked-not">Federation {this.props.askedNot} cannot pay out now; this withdraws from federation {this.props.fed}.</div> : null}
         {others ? <div className="muted" id="arena-wd-others">{others}</div> : null}
         <input id="arena-wd-invoice" type="text" autoComplete="off" placeholder="Paste an invoice from your own Lightning wallet" disabled={!s.usable}
           style={{ width: '100%', boxSizing: 'border-box', margin: '6px 0' }} value={s.invoice} onChange={(e) => this.read(e.target.value)} />

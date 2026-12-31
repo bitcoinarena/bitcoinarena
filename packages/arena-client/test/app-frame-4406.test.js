@@ -6,6 +6,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
+import { pocketFlag, walletSays, POCKET_SWITCH, POCKET_RUNS_KEY } from '../src/verify-pocket.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const FRAME = /<script id="arena-frame">([\s\S]*?)<\/script>/.exec(PAGE);
@@ -142,7 +144,7 @@ test('in the frame the app cannot move the tab, type the words or keep a deleted
   assert.equal(/location\.assign\(/.test(hand), false, 'the hosted round is still opened by location.assign');
   assert.equal((hand.match(/goHosted\(url, pick\.hoster\.origin, h\)/g) || []).length, 3);   // the third: OPR's tile join, kanban #5121b (9e1fca7157)
   // in the frame the page opens the round; outside it the lobby's own play frame (kanban #5121/#5128, a815becdb0) or, where the game does not speak it, the tab
-  assert.match(PAGE, /const goHosted = \(url, hoster, h\) => \{ const leave = [^\n]*\n\s+if \(window\.ARENA_FRAME\) leave\(\(\) => window\.ARENA_FRAME\.openRound\(hoster, h\)\);\s+else if \(C\.frameSpeaks\(\{[^}]*\}\)\) playFrame\(url, hoster, h\); else leave\(\(\) => location\.assign\(url\)\); \};/);
+  assert.match(PAGE, /const goHosted = \(url, hoster, h\) => \{ const leave = [^\n]*\n(?:\s*\/\/[^\n]*\n)*\s+const go = [^\n]*return location\.assign\(url\);[^\n]*a\.rel = 'noreferrer';[^\n]*\n\s+if \(window\.ARENA_FRAME\) leave\(\(\) => window\.ARENA_FRAME\.openRound\(hoster, h\)\);\s+else if \(C\.frameSpeaks\(\{[^}]*\}\)\) playFrame\(url, hoster, h\); else leave\(go\); \};/);
   const restore = PAGE.slice(PAGE.indexOf('window.ARENA_RESTORE_SEED = (text) => {'), PAGE.indexOf('const got = ARENACLIENT.restoreSeed('));
   assert.match(restore, /if \(window\.ARENA_FRAME\) return \{ ok: false,/);
   assert.match(PAGE, /onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);
@@ -211,4 +213,88 @@ test('#4507 a boot answered while the document is still loading rewrites it only
   assert.equal(b.doc.opened, 1);
   assert.ok(b.doc.written.at(-1).endsWith(REST), 'the rewrite did not take the whole rest of the page');
   assert.equal(b.w.ARENA_FRAME.proto, P);
+});
+
+// kanban #5414: the framed lobby (no service worker, or redirect=0). The word new-chrome makes pocket.on true at every visit of this network, so the frame's boot has to carry the seed of a wallet that runs on no pocket
+const LOGIN = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
+
+for (const word of ['asked', POCKET_SWITCH.testnet4]) test(`the framed lobby opens for a new player under ${word}`, async () => {
+  const at = LOGIN.indexOf('const fromFrame = async (m, l) => {'), end = LOGIN.indexOf("else if (m.t === 'store-get')", at);
+  const seed = Buffer.from(SEED, 'hex'), boots = [], link = { wallet: seed, send() {}, boot: (m) => boots.push(m) };   // the wallet runApp made this frame for
+  const pocket = { on: pocketFlag({ search: '?net=testnet&redirect=0', store: { get: () => null, set() {} }, testnet: true, word }) };
+  const c = vm.createContext({ link, frame: {}, seed, hex: (u) => Buffer.from(u).toString('hex'), picked: { endpoint: 'https://a.example' }, checked: null, pocket, pocketForNode: async () => ({ on: true }), getJson() {}, get() {}, confirmRound: null, window: {}, back: null });
+  await vm.runInContext(`${LOGIN.slice(at, end)}\n};\nfromFrame({ t: 'ready' }, link)`, c);
+  assert.equal(boots.length, 1);
+  const b = browser(); b.run(); b.from(JSON.parse(JSON.stringify(boots[0])));
+  b.from({ t: 'store-value', key: 'arena-frame.index', id: 'arena-frame:index', value: null });
+  assert.equal(b.doc.opened, 1, `boot.wallet = ${Object.keys(boots[0].wallet)}: the app never starts`);
+});
+
+// the login page's own code from runApp to the frame's messages, with stand-ins for the rest of the page; strict as the module is, so a name runApp does not have is an error here too.
+// A browser that says it is Chrome (a framed lobby runs no pocket in that one either), a wallet this browser notes `note` of (nothing by default), and a relay that answers `relay`
+const B = 'ef'.repeat(32);
+async function framedLobby(relay, note = null, asked = false, o = {}) {
+  const code = LOGIN.slice(LOGIN.indexOf('const runApp = async () => {'), LOGIN.indexOf("const returned = new URLSearchParams(location.search).get('returned');"));
+  const madeNow = LOGIN.slice(LOGIN.indexOf('const madeNow = '), LOGIN.indexOf('\n', LOGIN.indexOf('const madeNow = ')));   // whose mark of a create it is
+  const seen = { asked: 0, tells: 0, frames: 0, boots: [], told: [], noted: [] };
+  const link = { send() {}, boot: (m) => seen.boots.push(JSON.parse(JSON.stringify(m))), close() {}, fromWindow() {} };
+  const node = { className: '', value: '', replaceChildren() {} };
+  let onMessage = null;
+  const c = vm.createContext({ URL, TextEncoder, AbortController, location: new URL(`https://login.example/verify.html?net=testnet&redirect=0${asked ? '&pocket=1' : ''}`), window: {}, addEventListener() {},
+    show() {}, crumb() {}, say() {}, $: () => node, el: () => { seen.frames++; return { contentWindow: {} }; }, frame: null, link: null, frameLink: (win, o) => { onMessage = o.onMessage; return link; },
+    fullCheck: null, checked: { files: new Map(), verified: 1, base: 'https://a.example' }, picked: { endpoint: 'https://a.example' }, checkOwnDirectory: async () => { if (o.during && !o.done) { o.done = true; c.seed = Buffer.from(B, 'hex'); await vm.runInContext('runApp()', c); } return { ok: true, checked: 1 }; },
+    waiting: null, held: null, holdWallet: async () => ({ ok: true, release() {} }), fstore: null, frameStore: async () => ({}), confirmRound: null, confirmRelayIn: () => null, askers: null, back: null,
+    seed: Buffer.from(SEED, 'hex'), hex: (u) => Buffer.from(u).toString('hex'), sha256: async (u) => createHash('sha256').update(u).digest('hex'),
+    pocket: { on: true }, pocketForNode: async () => ({ on: true }), getJson() {}, get() {}, isChromium: () => true,
+    walletSays: (o) => walletSays({ ...o, word: 'new-chrome' }), POCKET_RUNS_KEY, newWalletMs: o.otherMade ? Date.now() : 0, seedMade: o.otherMade ? Buffer.from(B, 'hex') : null, pocketAsked: asked, pocketSaid: { says: async (s) => { seen.asked++; return Buffer.from(s).toString('hex') === B ? 'runs' : relay; }, tell: async () => { seen.tells++; return true; } },
+    store: { get: (k) => (k === RUNS_KEY ? note : null), set: (k, v) => seen.noted.push([k, v]), del() {} }, progress() {}, stateBad: (t) => seen.told.push(t) });
+  await vm.runInContext(`'use strict';\n${madeNow}\n${code}\nglobalThis.runApp = runApp; runApp()`, c);
+  if (o.before) { c.seed = Buffer.from(B, 'hex'); await vm.runInContext('runApp()', c); }
+  if (onMessage) await onMessage({ t: 'ready' });
+  return seen;
+}
+const RUNS_KEY = POCKET_RUNS_KEY + createHash('sha256').update(Buffer.from(SEED, 'hex')).digest('hex').slice(0, 16);
+
+test('framed, a wallet the relay says runs on a pocket: stopped with the words, no frame booted, no seed sent', async () => {
+  const seen = await framedLobby('runs');
+  assert.deepEqual(seen.told, ['This wallet lives in the browser where you made it (Chrome, Edge or Brave on a computer or Android). Open it there to play for sats.']);
+  assert.equal(seen.frames, 0, 'a frame was made');
+  assert.deepEqual(seen.boots, [], 'something was booted');
+  assert.equal(seen.asked, 1);
+  assert.deepEqual(seen.noted, []);
+});
+
+test('framed, a wallet the relay says never ran on one: booted with its seed, relay asked once', async () => {
+  const seen = await framedLobby('none');
+  assert.deepEqual(seen.boots.map((m) => m.wallet), [{ seed: SEED }]);
+  assert.equal(seen.asked, 1);
+  assert.deepEqual(seen.noted, [[RUNS_KEY, 'old']]);
+  assert.deepEqual(seen.told, []);
+});
+
+test('framed, a wallet this browser notes as running on a pocket (note \'1\'): stopped with the new sentence, no frame booted, no seed sent', async () => {
+  const seen = await framedLobby('none', '1');
+  assert.deepEqual(seen.told, ['This wallet lives in this browser, but this window cannot open it. Open your login page in a normal browser window.']);
+  assert.equal(seen.frames, 0, 'a frame was made');
+  assert.deepEqual(seen.boots, [], 'something was booted');
+  assert.equal(seen.asked, 0);
+  assert.deepEqual(seen.noted, [[RUNS_KEY, '1']]);
+});
+
+test('framed with ?pocket=1, a wallet the relay says never ran on a pocket: booted with its seed, nothing told to the relay', async () => {
+  const seen = await framedLobby('none', null, true);
+  assert.deepEqual(seen.boots.map((m) => m.wallet), [{ seed: SEED }]);
+  assert.deepEqual([seen.asked, seen.tells, seen.noted, seen.told], [1, 0, [[RUNS_KEY, 'old']], []]);
+});
+
+test('C4-3 the framed lobby: an old wallet is not made now by another wallet\'s create', async () => {
+  const seen = await framedLobby('none', null, false, { otherMade: true });
+  assert.deepEqual([seen.asked, seen.tells, seen.noted, seen.told], [1, 0, [[RUNS_KEY, 'old']], []]);
+  assert.deepEqual(seen.boots.map((m) => m.wallet), [{ seed: SEED }]);
+});
+
+// a second sign-in while the first one's run is still going: its seed is not booted on the first one's answer
+for (const k of ['during', 'before']) test(`#5414 framed: B (relay says runs) signs in ${k === 'during' ? "while A's own files are checked" : "before A's frame says ready"}: B's seed is not booted`, async () => {
+  const s = await framedLobby('none', null, false, { [k]: true });
+  assert.ok(!s.boots.some((m) => m.wallet.seed === B), 'the seed of a wallet that runs on a pocket was booted');
 });

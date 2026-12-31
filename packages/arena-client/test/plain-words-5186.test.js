@@ -31,7 +31,7 @@ test('#5186 every step text of the sign-in and the new wallet, and every error a
 test('#5186 the sign-in retries by the error code, not its words; the detail is logged', () => {
   const si = VP.slice(VP.indexOf("$('signin').onclick"), VP.indexOf("$('create').onclick"));
   assert.match(si, /again = code === W\.SIGNIN_CODE\.TOO_FEW \|\| code === W\.SIGNIN_CODE\.SILENT/);
-  assert.match(si, /if \(fromKept && \(again \|\| code === W\.SIGNIN_CODE\.NO_WALLET\)\) \{ W\.forgetAccountServers\(\{ name, store \}\); continue; \}/);
+  assert.match(si, /if \(fromKept && \(again \|\| code === W\.SIGNIN_CODE\.NO_WALLET \|\| code === W\.SIGNIN_CODE\.UNREAD\)\) \{ W\.forgetAccountServers\(\{ name, store \}\); if \(!e\.unheard\) continue; \}/);
   assert.ok(!/fewer sync servers than the threshold\|/.test(si), 'no match on the old words');
   assert.match(VP, /const step = \(x, detail\) => \{ if \(detail\) console\.log\(`\[arena\] #5186 \$\{detail\}`\);/);
 });
@@ -39,4 +39,27 @@ test('#5186 the sign-in retries by the error code, not its words; the detail is 
 test('#5186 the texts a player reads name a node by its short name, not its host', () => {
   assert.match(VP, /const nodeName = \(e\) => hostName\(e\)\.split\('\.'\)\[0\];/);
   for (const re of [/progress\([^\n]*\$\{hostName\(/, /stateOk\([^\n]*\$\{hostName\(/, /stateBad\([^\n]*\$\{hostName\(/, /homeFailed\([^\n]*\$\{hostName\(/]) assert.ok(!re.test(VP), String(re));
+});
+
+// kanban #6131: the page's two paths around the code 'records-unread' - the password sign-in hands the kept mark to the wallet code, and a
+// sign-in by words with a name typed keeps the mark, forgets the kept servers and unlocks the own records
+test('#6131 the page: the password sign-in knows the mark, the words unlock the records of the typed name and keep it once a server took that', async () => {
+  const si = VP.slice(VP.indexOf("$('signin').onclick"), VP.indexOf("$('create').onclick"));
+  assert.match(si, /W\.signInPortableWallet\(\{ name, pin, servers: set, ms: SIGNIN_PROBE_MS, mark: W\.keptWalletMark\(\{ name, store \}\)/);
+  const a = VP.indexOf("$('words-go').onclick"), src = VP.slice(a, VP.indexOf('\n  };', a) + 4);
+  assert.ok(a > 0);
+  const run = async (name, taken = true) => {
+    const calls = [], els = { 'words-in': { value: 'twelve words' }, name: { value: name }, pin: { value: '' } };
+    const W = { signInNameRefusal: (n) => (n.length >= 3 ? null : 'no'), keepWalletMark: (o) => calls.push(['mark', o.name, o.seed]),
+      forgetAccountServers: (o) => calls.push(['forget', o.name]), walletMarkOf: (seed) => `${seed}-mark`,
+      unlockPortableWallet: async (o) => { calls.push(['unlock', o.name, o.seed, o.servers, o.every]); if (taken) o.onOwner(); return [{ ok: taken }]; } };
+    new Function('$', 'refusal', 'seedFromPhrase', 'say', 'typedNwc', 'stateBad', 'signed', 'W', 'store', 'servers', 'let nwc = null;\n' + src)(
+      (id) => (els[id] ||= {}), null, () => ({ ok: true, seed: 'S' }), () => {}, () => ({}), () => {}, (s) => calls.push(['signed', s]), W, { del: (k) => calls.push(['del', k]) }, async () => 'SET');
+    els['words-go'].onclick();
+    await new Promise((res) => setImmediate(res));
+    return calls;
+  };
+  assert.deepEqual(await run(' Kai '), [['del', 'arena.sync.unread.S-mark'], ['signed', 'S'], ['unlock', 'kai', 'S', 'SET', true], ['mark', 'kai', 'S'], ['forget', 'kai']]);
+  assert.deepEqual(await run('kai', false), [['del', 'arena.sync.unread.S-mark'], ['signed', 'S'], ['unlock', 'kai', 'S', 'SET', true]], 'no record of this wallet under the name: no mark');
+  assert.deepEqual(await run(''), [['del', 'arena.sync.unread.S-mark'], ['signed', 'S']]);
 });

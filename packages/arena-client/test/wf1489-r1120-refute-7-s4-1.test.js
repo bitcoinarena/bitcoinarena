@@ -19,8 +19,8 @@ let depth = 0, end = -1;
 for (let i = page.indexOf('{', head); i < page.length; i++) { if (page[i] === '{') depth++; else if (page[i] === '}') { depth--; if (depth === 0) { end = i + 1; break; } } }
 const src = page.slice(from, end) + ';';
 
-const loadPage = (window, vault) => new Function('window', 'vault', 'ARENACLIENT', 'console', 'setTimeout', src + '\nreturn window.ARENA_ARRIVING_CHECK;')(
-  window, vault, { recordReceived }, { log: () => {} }, (r) => r());
+const loadPage = (window, vault) => new Function('window', 'vault', 'ARENACLIENT', 'console', 'setTimeout', 'walletSeed', src + '\nreturn window.ARENA_ARRIVING_CHECK;')(
+  window, vault, { recordReceived, phraseRowName: (seed, f16) => f16 + '.' + seed }, { log: () => {} }, (r) => r(), () => 'tag');
 
 test('#3087 refute (s4): a reissue whose row the full browser refused still gets its row on the next page', async () => {
   assert.ok(from > 0 && head > from && end > head, 'the page code');
@@ -29,10 +29,12 @@ test('#3087 refute (s4): a reissue whose row the full browser refused still gets
     setItem: (k, v) => { if (full) throw Object.assign(new Error('The quota has been exceeded.'), { name: 'QuotaExceededError' }); m.set(k, String(v)); },
     removeItem: (k) => m.delete(k) };
   const fed = 'cd'.repeat(32); const f = fed.slice(0, 16);
-  // 95 sat "arriving" for over ten minutes behind a transaction the federation does not know (#908/#910)
-  st.setItem('arena.arriving', JSON.stringify({ [f]: { why: 'x', sinceMs: Date.now() - 11 * 60000, etaMs: Date.now() - 10 * 60000, sats: 95, held: 0 } }));
+  // 95 sat "arriving" for over ten minutes behind a transaction the federation does not know (#908/#910), that transaction itself first seen
+  // as long ago (kanban #7531: only then is it ended)
+  st.setItem('arena.arriving', JSON.stringify({ [f + '.tag']: { why: 'x', sinceMs: Date.now() - 11 * 60000, etaMs: Date.now() - 10 * 60000, sats: 95, held: 0, seen: { ['ee'.repeat(32)]: Date.now() - 11 * 60000 }, counted: { ['ee'.repeat(32)]: 98 } } }));
   let reissued = false, recovers = 0;
   const wallet = {
+    warmBlockCount: async () => '100',   // kanban #7531: the federation answers, two blocks on
     issuingDetail: async () => JSON.stringify(reissued ? [{ txid: null, msat: '589000', accepted: false }] : [{ txid: 'ee'.repeat(32), msat: '95000', accepted: false }]),
     // the reissue is committed in the wallet's own db: from here it lands by itself, on this page or the next
     recoverStuck: async () => { recovers++; reissued = true; return JSON.stringify({ ended: 1, reissuingMsat: 589000 }); },

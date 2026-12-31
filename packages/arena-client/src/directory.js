@@ -34,7 +34,7 @@ import {
 } from '../../arena-protocol/src/chain.js';
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
-import { agreedChain, keepAgreedChain, agreedChainKey } from './headers.js';
+import { agreedChain, keepAgreedChain, agreedChainKey, answeredProvider, isBuiltIn } from './headers.js';
 import { askForBond } from './bond.js';
 
 const BONDS_KEPT = new WeakMap();   // proof headers -> (bond providers -> a bond that held), see discover
@@ -262,6 +262,27 @@ export function chainAnchorFor(networkId) {
   if (networkId instanceof Uint8Array && toHex(networkId) === toHex(NETWORK_ID_TESTNET4)) return TESTNET4_ANCHOR;
   return BITCOIN_MAINNET_GENESIS;
 }
+// THE CHAIN READ OF `discover`. FOR A PAGE (`pageRead`: join.js's list; kanban #7064) the nodes it was built with settle it, and what is agreed
+// here is kept for the committee's read. THE OTHER BUILT-IN NODES ARE ASKED ONCE (kanban #8019, as committee.js readChain): the sources drawn can
+// hold no built-in node that answers. When the read failed or was cut short, `moreHeaders(askedTags)` gives providers for the built-in ones not
+// asked, asked together beside the drawn ones that are not built in; never a third turn. What a built-in node answered in the first read stays in
+// `builtInSaid` and is weighed again without asking it; where its chain was not read whole, it is asked again
+// ONLY A BUILT-IN NODE CONFIRMS A JOIN'S CHAIN, in the second read too: `builtInLeft` never says none is left, or two nodes this device merely
+// kept could confirm a chain of their own while every built-in one is down
+async function readAgreedChain(providers, options, { pageRead, moreHeaders }) {
+  if (!pageRead) return agreedChain(providers, options);
+  const builtInSaid = new Map();
+  const first = await agreedChain(providers, { ...options, builtInSaid });
+  if (first.ok && !first.short) return first;
+  if (Array.isArray(options.anchor) && options.anchor.length > 1) return first;   // a regtest round's two anchors: no node of ours holds them
+  const more = moreHeaders ? moreHeaders(providers.map((p) => p.tag)) : [];
+  if (!more.length) return first;
+  const said = [...builtInSaid].map(([tag, chain]) => (chain ? answeredProvider(chain, { tag }) : providers.find((p) => p.tag === tag)));
+  const again = await agreedChain([...said, ...more, ...providers.filter((p) => !isBuiltIn(p.tag))], { ...options, builtInSaid, builtInLeft: 1 });
+  if (again.ok && (!first.ok || again.headers.length > first.headers.length)) return again;
+  return first.ok ? first : { ...first, why: `${first.why}; the other ${more.length} built-in nodes: ${again.why}` };
+}
+
 /**
  * EVERY BLOCK A ROUND'S CHAIN MAY HOLD AS ITS ANCHOR (kanban #3980): chainAnchorFor's one - and for a regtest round also regtest's genesis
  * (REGTEST_GENESIS, height 0 like mainnet's), so a page or a hosted client plays a round of a developer's own regtest devnet. Mainnet and
@@ -273,7 +294,7 @@ export function chainAnchorsFor(networkId) {
 }
 
 export async function discover({
-  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk,
+  headers, bonds, anchor, committee, signedAdvert, ask, least, timeoutMs, proved, networkId, localOk, pageRead, moreHeaders,
 }) {
   // THE RULES ARE THE CLIENT'S. THE PAGE SAYS WHERE TO ASK, AND NOTHING ELSE.
   //
@@ -374,11 +395,11 @@ export async function discover({
   const netKey = agreedChainKey(networkId);
   let reusedChain = !!chain;
   if (!chain) {
-    chain = await agreedChain(headers, {
+    chain = await readAgreedChain(headers, {
       anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
       keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
-    });
+    }, { pageRead, moreHeaders });
     if (!chain.ok) return { ok: false, why: `no chain: ${chain.why}`, refused: chain.refused };
     keepAgreedChain(netKey, chain);
   }
@@ -404,11 +425,11 @@ export async function discover({
     // proof was good enough to be asked, and replacing the reason with "no chain" would name the wrong fault.
     const bondWhy = bond.why, bondRefused = bond.refused;
     reusedChain = false;
-    const fresh = await agreedChain(headers, {
+    const fresh = await readAgreedChain(headers, {
       anchor: chainAnchorsFor(networkId), ask,
       least: PROVIDERS_NEEDED, timeoutMs: PROVIDER_WAIT_MS,
       keep: agreedChainKey(networkId),   // kanban #5378: a delta read when this client holds a chain it agreed
-    });
+    }, { pageRead, moreHeaders });
     if (!fresh.ok) return { ok: false, why: `no bond: ${bondWhy}`, refused: bondRefused };
     chain = fresh;
     keepAgreedChain(netKey, chain);

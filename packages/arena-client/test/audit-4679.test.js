@@ -47,7 +47,7 @@ test('one seat naming another player\'s stored Arena lock under the winner\'s re
   // the federation holds both: the real lock under its own id, the foreign outpoint under the FOREIGN contract's true id
   const stored = { [`${'11'.repeat(32)}:0`]: { contract_id: idOf(REAL.fields), blocks_left: 100 }, [`${'22'.repeat(32)}:0`]: { contract_id: idOf(FOREIGN_TRUE), blocks_left: 20000 } };
   const client = { async arenaLockStatus(txid, i) { return JSON.stringify({ block_count: 150000, stored: stored[`${txid}:${i}`] || null }); },
-    async lockStatus() { return JSON.stringify({ stored: null }); } };
+    async lockStatus() { return JSON.stringify({ block_count: 364, stored: null }); } };
   // the seats' MuSig forfeit is taken as verifying (its signature is not what this test is about); the stored-id check stands
   const curve = { ...pageCurve, verify: () => true };
   const look = await lookOwed({ round: ROUND, roundId, seed: SEED, curve, nodes: ['http://a.test', 'http://b.test'], fetcher, client });
@@ -71,7 +71,7 @@ test('a loser\'s expired own lock comes back by refund, not held waiting by a fo
   // the player's own lock is past its expiry; the foreign one is far from it
   const stored = { [`${'11'.repeat(32)}:0`]: { contract_id: idOf(REAL.fields), blocks_left: 0 }, [`${'22'.repeat(32)}:0`]: { contract_id: idOf(FOREIGN_TRUE), blocks_left: 20000 } };
   const client = { async arenaLockStatus(txid, i) { return JSON.stringify({ block_count: 160000, stored: stored[`${txid}:${i}`] || null }); },
-    async lockStatus() { return JSON.stringify({ stored: null }); } };
+    async lockStatus() { return JSON.stringify({ block_count: 364, stored: null }); } };
   const look = await lookOwed({ round: ROUND, roundId, seed: SEED, curve: pageCurve, nodes: ['http://a.test', 'http://b.test'], fetcher, client });
   console.log(`  FACTS: stake ${look.stake.state} ${look.stake.how || ''} ${String(look.stake.msat)}`);
   assert.equal(look.stake.state, 'owed', `the player's expired own lock reads '${look.stake.state}' because one seat named a foreign Arena lock`);

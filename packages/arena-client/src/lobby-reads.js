@@ -23,6 +23,7 @@ const LISTS_ACTIVE_MS = 5000;                     // probe and watch only for a 
 const LISTS_ROOM_MS = 35000;                      // a seat counts a round as its series' next one while it has 30 s left (server NEXT_ROOM_MS)
 export const GAMES_PER_ASK = 16;                  // a seat reads at most 16 ids from `games`
 const SEATS_KEPT = 128;
+const WITH_SEATS = 2;                             // so many seats hand the contracts along with their first list
 const NO_GAME = '0'.repeat(64);
 
 const LISTS = new WeakMap();                      // fetcher -> { seats, groups }
@@ -81,12 +82,14 @@ export function seatLists({ nodes, games, perSeries, fetcher, asked, nowMs, skew
     return s;
   };
   const seats = nodes.map(seatOf);
-  const read = async (seat, next, queries) => {
-    const got = await Promise.all(queries.map((q) => asked(`${seat.base}/rounds?next=${next}&compact=1${q}`)));
+  // THE CONTRACTS WITH THE LIST (kanban #5990: each was asked for by itself once the list was there, then its series' line, two round trips between a tap and its game): the first seats hand
+  // both along with their first list. An older seat does not know the word and answers as ever; they are checked where they are read, as if they had been asked for (fetchLobby)
+  const read = async (seat, next, queries, along = false) => {
+    const got = await Promise.all(queries.map((q) => asked(`${seat.base}/rounds?next=${next}&compact=1${q}${along ? '&with=contracts' : ''}`)));
     const bad = got.find((r) => !r || !r.ok);
     if (bad !== undefined) return { status: bad ? bad.status : 0 };
     return { bodies: (await Promise.all(got.map((r) => r.json()))).map((b) => ({ node: String(b && b.node).toLowerCase(), at: Number(b && b.nowMs),
-      rounds: b && Array.isArray(b.rounds) ? b.rounds : [], signedOk: new Set() })) };
+      rounds: b && Array.isArray(b.rounds) ? b.rounds : [], signedOk: new Set(), given: along && b && b.contracts && typeof b.contracts === 'object' ? { contracts: b.contracts, series: b.series } : null })) };
   };
   // a seat that answered before and fails now: the others are probed at once
   const lost = (seat, why) => {
@@ -96,7 +99,7 @@ export function seatLists({ nodes, games, perSeries, fetcher, asked, nowMs, skew
     return why;
   };
   const whole = (seat) => {
-    if (!seat.full) seat.full = read(seat, perSeries, parts).then((got) => {
+    if (!seat.full) seat.full = read(seat, perSeries, parts, !seat.fullAt && seats.indexOf(seat) < WITH_SEATS).then((got) => {
       if (!got.bodies) return lost(seat, got);
       // ONE SEAT, ONE KEY: a part that names another key is not this seat's word
       seat.key = got.bodies[0].node;

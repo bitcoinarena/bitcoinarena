@@ -27,16 +27,20 @@ export function moveAmountCheck(text, can) {
 export class MovePanel extends React.Component {
   constructor(props) {
     super(props);
-    const from = (props.feds || []).filter((f) => f.from).sort((a, b) => b.sats - a.sats)[0];
+    // the federation the window was opened for when it can be moved out of (kanban #8045), else the fullest
+    const froms = (props.feds || []).filter((f) => f.from).sort((a, b) => b.sats - a.sats);
+    const from = froms.find((f) => f.id === props.from) || froms[0];
     this.gone = false;
     this.state = { feds: null, from: from ? from.id : '', to: '', can: null, amount: '', edited: false, status: null, busy: false };
-    this.state.to = this.targets(this.state.from)[0] ? this.targets(this.state.from)[0].id : '';
+    this.state.to = this.filledTo(this.targets(this.state.from));
   }
   set(u) { if (!this.gone) this.setState(u); }
   componentDidMount() { if (this.state.from) this.read(this.state.from); }
   componentWillUnmount() { this.gone = true; }
   feds() { return this.state.feds || this.props.feds || []; }
   targets(from) { return this.feds().filter((f) => f.to && f.id !== from); }
+  // ONLY A LISTED FEDERATION IS FILLED IN (kanban #8045): one this browser only confirmed waits for the player's own choice
+  filledTo(tos) { const f = tos.find((t) => t.listed !== false); return f ? f.id : ''; }
   async read(from) {
     this.set({ can: null, amount: '', edited: false });
     try {
@@ -46,7 +50,7 @@ export class MovePanel extends React.Component {
     } catch (e) { this.set({ can: 0n, status: { words: `What federation ${short(from)} can send could not be read: ${e && e.message ? e.message : e}`, kind: 'bad' } }); }
   }
   pickFrom(id) {
-    const to = this.state.to && this.state.to !== id ? this.state.to : ((this.targets(id)[0] || {}).id || '');
+    const to = this.state.to && this.state.to !== id ? this.state.to : this.filledTo(this.targets(id));
     this.set({ from: id, to, status: null });
     this.read(id);
   }
@@ -75,7 +79,7 @@ export class MovePanel extends React.Component {
         const froms = fresh.filter((f) => f.from).sort((a, b) => b.sats - a.sats);
         if (!froms.some((f) => f.id === from) && froms[0]) next = froms[0].id;
         const to2 = this.state.to && this.state.to !== next && fresh.some((f) => f.to && f.id === this.state.to) ? this.state.to
-          : ((fresh.filter((f) => f.to && f.id !== next)[0] || {}).id || '');
+          : this.filledTo(fresh.filter((f) => f.to && f.id !== next));
         this.set({ feds: fresh, from: next, to: to2 });
       }
       this.read(next);
@@ -87,15 +91,24 @@ export class MovePanel extends React.Component {
     const { from, to, can, amount, status, busy } = this.state;
     const froms = (feds || []).filter((f) => f.from).sort((a, b) => b.sats - a.sats), tos = this.targets(from);
     const check = moveAmountCheck(amount, can);
-    if (!froms.length) return <div className="mv-panel"><div className="muted">No federation holds funds of this wallet yet, so there is nothing to move.</div></div>;
+    // HOLDS SATS AND CANNOT SEND (kanban #8045): named with why, never "no funds"
+    // The one the window was opened for is said first, before the choice of another
+    const held = (feds || []).filter((f) => f.sats > 0 && !f.from && f.why);
+    const line = (f) => <div key={f.id} className="mv-status bad mv-stuck">Federation {short(f.id)} {f.why}.</div>;
+    const asked = held.filter((f) => f.id === this.props.from).map(line), stuck = held.filter((f) => f.id !== this.props.from).map(line);
+    if (!froms.length) return <div className="mv-panel">{held.length ? [...asked, ...stuck] : <div className="muted">No federation holds funds of this wallet yet, so there is nothing to move.</div>}</div>;
     return (
       <div className="mv-panel">
+        {asked}
         <label className="mv-row">From
           <select id="arena-mv-from" value={from} disabled={busy} onChange={(e) => this.pickFrom(e.target.value)}>
             {froms.map((f) => <option key={f.id} value={f.id}>{f.label} · {f.sats.toLocaleString('en-US')} sat</option>)}</select></label>
         <label className="mv-row">To
           <select id="arena-mv-to" value={to} disabled={busy || !tos.length} onChange={(e) => this.set({ to: e.target.value, status: null })}>
-            {tos.length ? tos.map((f) => <option key={f.id} value={f.id}>{f.label}</option>) : <option value="">no other federation takes deposits</option>}</select></label>
+            {tos.length && !to ? <option value="">Choose a federation</option> : null}
+            {tos.length ? tos.map((f) => <option key={f.id} value={f.id}>{f.label}</option>) : <option value="">none</option>}</select></label>
+        {!tos.length ? <div className="mv-status bad" id="arena-mv-none">No other federation takes money now. You can withdraw it instead.</div> : null}
+        {stuck}
         <label className="mv-row">Amount (sat)
           <span className="mv-amt"><input id="arena-mv-amount" inputMode="numeric" value={amount} disabled={busy} placeholder={can === null ? 'reading …' : '0'}
             onChange={(e) => this.set({ amount: e.target.value, edited: true, status: null })} />

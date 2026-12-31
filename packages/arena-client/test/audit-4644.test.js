@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import { handoverSecrets, handoverWallet } from '../src/verify-pocket.js';
+import * as W from '../src/sync-wallet.js';
 
 const SRC = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 const sha = (b) => createHash('sha256').update(b).digest('hex');
@@ -24,7 +25,7 @@ function goNodeSiteSource() {
   return SRC.slice(at, end);
 }
 
-async function run(siteRegistrar) {
+async function run(siteRegistrar, { get: kept = () => null } = {}) {
   const base = 'https://evil-node.example';
   const signedGuard = Buffer.from('/* the signed verify-sw.js */');
   const signedRegistrar = Buffer.from('<!doctype html><!-- the signed verify-sw.html -->');
@@ -41,7 +42,7 @@ async function run(siteRegistrar) {
     stateOk: () => {}, stateBad: (t) => bad.push(t), get, sha256: async (b) => sha(Buffer.from(b)),
     EVIDENCE_SLACK: 65536, SERVED_FILE_NOTICE: '', reportServed: () => {},
     signedFile: async (url) => { const bytes = await get(url); const got = bytes ? sha(bytes) : null; return { bytes, got, signed: { ok: !!bytes, tuple: {} } }; },
-    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, store: { get: () => null }, POCKET_RUNS_KEY: 'k', LAST_FEDERATION_KEY: 'l.', fedHeld: null, pocketForWallet: () => false, pocketSaid: null, POCKET_PAUSED: [], isChromium: () => false, pocketAsked: false, newWalletMs: 0, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false, takeNewWallet: () => ({}),
+    fetch: async () => ({ ok: false }), federationForHandover: async () => null, handoverSecrets, handoverWallet, store: { get: kept }, W, POCKET_RUNS_KEY: 'k', LAST_FEDERATION_KEY: 'l.', fedHeld: null, pocketForWallet: () => false, pocketSaid: null, POCKET_PAUSED: [], isChromium: () => false, pocketAsked: false, newWalletMs: 0, pocket: null, verifiedAt: new Map([[base, base]]), nwc: null, justCreated: false, takeNewWallet: () => ({}),
     seed: new Uint8Array(32), hex: (u) => Buffer.from(u).toString('hex'), hostName: (e) => new URL(e).hostname, nodeName: (e) => new URL(e).hostname.split('.')[0], T: () => {},   // nodeName: kanban #5186 (2f806a498a) names the node in goNodeSite's words
     TextEncoder, document: { createElement: () => ({ click() { assigned.push(this.href); }, remove() {} }), body: { appendChild() {} } },   // kanban #6937: the move is a link's
     window: { addEventListener: (t, f) => listeners.add(f), removeEventListener: (t, f) => listeners.delete(f) },
@@ -65,4 +66,12 @@ test('#4644: with the signed registrar on /site/ the page moves exactly to the U
   const { base, assigned } = await run((s) => s);
   assert.equal(assigned.length, 1);
   assert.match(assigned[0].slice(base.length), /^\/site\/verify-sw\.html\?h=[0-9a-f]{64}#arena-handover=/, assigned[0]);
+});
+
+test('#6131: the handover carries the unread mark of its wallet, and nothing without one', async () => {
+  const id = W.walletMarkOf(new Uint8Array(32)).slice(0, 16);
+  const handed = async (get) => { const { assigned } = await run((s) => s, { get }); return JSON.parse(decodeURIComponent(assigned[0].split('#arena-handover=')[1])); };
+  assert.equal((await handed((k) => (k === `arena.sync.unread.${id}` ? '1' : null))).unread, id);
+  assert.equal('unread' in (await handed(() => null)), false);
+  assert.equal('unread' in (await handed((k) => (k.startsWith('arena.sync.unread.') && !k.endsWith(id) ? '1' : null))), false);
 });

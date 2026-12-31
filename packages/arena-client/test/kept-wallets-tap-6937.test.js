@@ -6,7 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import * as PL from '../src/page-lock.js';
 import { joinFundingPlan } from '../src/page-lock.js';
+import { readEcashTransfer, ecashTransferMsatInFlight, ecashIsFor } from '../src/ecash-transfer.js';
+import { fromHex } from '../../arena-protocol/src/hash.js';
 import { startPocketLobby, pocketMode } from '../src/pocket-lobby.js';
 import { LOGIN_ORIGINS, ourLogin, mountWalletFrame } from '../src/wallet-frame.js';
 
@@ -74,4 +77,49 @@ test('#6938 another player signs in on the same tab: the pocket before is neithe
   assert.match(session.getItem('arena.player.seed'), /^[0-9a-f]{64}$/); assert.notEqual(session.getItem('arena.player.seed'), old); assert.equal(session.getItem('arena.player.seed.from'), 'pocket');
   assert.deepEqual(JSON.parse(local.getItem('arena.seeds')), [{ hex: old, from: 'pocket', player: A }]);
   const his = open(A, tab()); await assert.rejects(his.sweep({ haveMsat: 1n }), /curve is not loaded/, 'its own player: on as before'); his.stop(); assert.equal(reloads, 1);
+});
+
+// the page's sum (ARENA_SUM_BALANCES) over one browser's kept list, with the page's own ownPocket lines before it: this tab's phrase `me` holds 100 sat,
+// each other phrase `x` has a remembered balance of x.sat
+async function sumOf(kept, { owns, pending = [], me = '11'.repeat(32), asked = 0 }) {
+  const L = {}; Object.defineProperties(L, { getItem: { value: (k) => (Object.prototype.hasOwnProperty.call(L, k) ? L[k] : null) }, setItem: { value: (k, v) => { L[k] = String(v); } }, removeItem: { value: (k) => { delete L[k]; } } });
+  L.setItem('arena.seeds', JSON.stringify(kept.map(({ sat, ...x }) => x)));
+  for (const x of kept) if (x.sat) L.setItem(`arena.wallet.known.${F.slice(0, 16)}.${x.hex.slice(0, 16)}`, String(x.sat * 1000));
+  for (const [n, rec] of pending.entries()) L.setItem(`arena.ecash.pending.${F.slice(0, 16)}.${n}.x`, JSON.stringify({ ecash: `ecash:${n}`, fed: F, from: 'x', ...rec }));
+  const window = { ARENA_WALLETS: new Map([[F, { balanceMsat: async () => '100000' }]]), ARENA_FED_LOADS: new Map(), ARENA_PHRASES_HELD_HERE: new Set(), ARENA_LOCK_WASM: async () => ({ default: async () => {} }), ARENA_MOVE_ASKED: asked };
+  if (owns) window.ARENA_POCKET = { owns: (h) => owns.some((x) => x.slice(0, 16) === String(h).slice(0, 16)) };
+  const sessionStorage = { getItem: (k) => (k === 'arena.player.seed' ? me : k === 'arena.tab.id' ? 'tab' : null) };
+  window.sessionStorage = sessionStorage;
+  const ARENACLIENT = { ...PL, readEcashTransfer, ecashTransferMsatInFlight, ecashIsFor, fromHex, ledgerFederations: () => [F], seedRecovers: () => false, issuingMsat: async () => 0n };
+  const src = lifted('      const ownPocket = ', '      function combineIn(').replace(/function combineIn\($/, '')
+    + 'let summing = null;\n' + lifted('      window.ARENA_SUM_BALANCES = () => summing || (summing = (async () => {', '      })().finally(() => { summing = null; }));');
+  new Function('window', 'ARENACLIENT', 'sessionStorage', 'walletSeed', 'vault', 'lastBalance', 'console', 'setTimeout', 'navigator', src)(
+    window, ARENACLIENT, sessionStorage, () => new Uint8Array(32), () => L, () => {}, { log() {}, warn() {} }, () => 0, { locks: { query: async () => ({ held: [], pending: [] }) } });
+  await window.ARENA_SUM_BALANCES();
+  const b = window.ARENA_WALLET_BALANCE, part = b.parts.find((x) => x.federation.slice(0, 16) === F.slice(0, 16));
+  return { sats: part.sats, merging: part.merging || 0, waiting: part.waiting || 0, movable: Number(b.movable || 0), from: [...(b.waitingFrom || [])].sort(), kept: Object.keys(L) };
+}
+const ME = '11'.repeat(32), MINE = '22'.repeat(32), HIS = '33'.repeat(32), NONE = '44'.repeat(32), PLAIN = '55'.repeat(32), A = '0a'.repeat(32), B = '0b'.repeat(32);
+const meEntry = { hex: ME, from: 'pocket', player: A }, his = { hex: HIS, from: 'pocket', player: B, sat: 5000 }, none = { hex: NONE, from: 'pocket', sat: 700 };
+
+test('#8238 a kept pocket of another player is neither shown nor offered; one that names nobody waits for the tap as before', async () => {
+  const nothing = { sats: 100, merging: 0, waiting: 0, movable: 0, from: [] };
+  const shown = async (...a) => { const { kept, ...r } = await sumOf(...a); return r; };
+  assert.deepEqual(await shown([meEntry, his], { owns: [ME] }), nothing);
+  assert.deepEqual(await shown([meEntry, his], { owns: [ME], asked: 1 }), nothing, 'while a tap runs too');
+  assert.deepEqual(await shown([meEntry, his, none], { owns: [ME] }), { sats: 800, merging: 700, waiting: 700, movable: 700, from: ['44444444'] });
+  assert.ok((await sumOf([meEntry, his], { owns: [ME] })).kept.includes(`arena.wallet.known.${F.slice(0, 16)}.${HIS.slice(0, 16)}`), 'the noted balance stays kept');
+  // no pocket module at all: an entry that names a player is not counted; a plain kept phrase is as before
+  assert.deepEqual(await shown([{ hex: ME }, his, { hex: PLAIN, sat: 40 }], {}), { sats: 140, merging: 40, waiting: 40, movable: 40, from: ['55555555'] });
+  // the player's own other pocket comes over by itself; before this tab's entry has its note it is not counted
+  const mine = { hex: MINE, from: 'pocket', player: A, sat: 900 };
+  assert.deepEqual(await shown([meEntry, mine], { owns: [ME, MINE] }), { sats: 1000, merging: 900, waiting: 0, movable: 0, from: [] });
+  assert.deepEqual(await shown([{ hex: ME, from: 'pocket' }, mine], { owns: [] }), nothing);
+});
+
+test('#8238 a kept string that another player\'s pocket sent is not shown either; one made for this wallet is', async () => {
+  const rec = (o) => ({ msat: '3000000', fromKey: HIS.slice(0, 16), to: PLAIN.slice(0, 16), at: 1, ...o });
+  const shown = async (o) => { const { sats, movable } = await sumOf([meEntry, { ...his, sat: 0 }], { owns: [ME], pending: [rec(o)] }); return [sats, movable]; };
+  assert.deepEqual(await shown({}), [100, 0]);
+  assert.deepEqual(await shown({ to: ME.slice(0, 16) }), [3100, 0]);
 });

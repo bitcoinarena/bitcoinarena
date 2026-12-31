@@ -38,8 +38,9 @@ const wait = (ms) => new Promise((r) => { setTimeout(r, ms); });
 /**
  * One join over `seats`, each { ms: its answer's time, how, till, work }: 'yes'; 'no'; 'passing' and 'busy' (5xx) end at `till`; 'out' loses every request before `till`; 'closes' takes no new
  * entry from `till` on; 'lost' loses the first post; 'deaf' takes it and its answer is lost; 'silent'; 'one' refuses a post while it works on another. `work`: the time it takes over each post, or over the first, the second ...
+ * `named`: what the page does as it names the entry on its lock, handed the number of posts so far.
  */
-async function join(seats, { atOnce, relayMs = 0, moreMs = 0 }) {
+async function join(seats, { atOnce, relayMs = 0, moreMs = 0, named = () => {} }) {
   const n = ++ids, t0 = nowMs, urls = KEYS.map((_, i) => `https://s${i}.w${n}.example`), held = new Map(), working = new Set(), posts = KEYS.map(() => 0), claims = KEYS.map(() => 0);
   let handedMs = null, failed = null;
   const holdAt = (i, bytes) => {
@@ -73,7 +74,7 @@ async function join(seats, { atOnce, relayMs = 0, moreMs = 0 }) {
   };
   const client = new Client({ base: urls[0], core: {}, sign: async () => new Uint8Array(64), verify: () => true });
   client.nodes = KEYS; client.deliverTo(urls);
-  client.stakeLock = { fields: FIELDS, needed: 5, claimFor: () => new Uint8Array(64), onNamed() {} };
+  client.stakeLock = { fields: FIELDS, needed: 5, claimFor: () => new Uint8Array(64), onNamed: () => named(() => posts.reduce((a, b) => a + b, 0)) };
   const { take } = EntryVotes.prototype;
   EntryVotes.prototype.take = function (o) { return take.call(this, { ...o, atOnce }); };
   try {
@@ -139,4 +140,14 @@ test('the join ends in refusals while a seat that had only its early post took t
   }
   const none = await join([no, no, no, no, no, no, { how: 'no', ...late }], { atOnce: true });
   assert.match(none.why, /^the node refused the entry/); assert.deepEqual([none.posts[6], none.nowhere], [1, true], 'every seat refused it');
+});
+
+test('no seat gets the entry before it is named on its lock: a page closed in between would not know which bytes are out (kanban #7814)', async () => {
+  for (const atOnce of [true, false]) {
+    let meanwhile = null; const seats = KEYS.map(() => yes);
+    const all = await join(seats, { atOnce, named: async (posted) => { await wait(5000); meanwhile = posted(); } });
+    assert.equal(meanwhile, 0, 'nothing was posted while the name was being written'); assert.ok(all.handedMs >= 5000, `${all.handedMs}`);
+    const failed = await join(seats, { atOnce, named: async () => { throw new Error('the lock is another entry\'s'); } });
+    assert.match(failed.why, /another entry's/); assert.deepEqual(failed.posts, KEYS.map(() => 0), 'nor when it cannot be named');
+  }
 });

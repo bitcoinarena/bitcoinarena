@@ -21,7 +21,7 @@ import { testInvoice } from './bolt11-fixture.js';
 import { testNow, skipTo } from './test-clock.js';
 import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS, attemptClockRules } from '../src/dkg-attempts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
-import { MIN_ENTRY_WINDOW_MS } from '../../arena-protocol/src/constants.js';
+import { MIN_ENTRY_WINDOW_MS, bindsHandout } from '../../arena-protocol/src/constants.js';
 // the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 30 s for the members' runs themselves - seven members'
 // runs took over 10 s in a full parallel run (load 39 on the test machine, h2h-lock-set-2561)
 const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000;
@@ -296,7 +296,7 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
   const feeOutpoint = feeLock ? { txid: rand(32), outIdx: 1n } : { txid: new Uint8Array(32), outIdx: 0n };
   const dealt = await dealHandout({ preimage, signerNodes: w.c.nodes, roundId: w.rid, playerPubkey: who.key,
     ephemeralSecret: e, ephemeralPubkey: feldmanGroup.pointX(e), coefficients: Array.from({ length: (w.needed || 2) - 1 }, () => scalarFrom32(rand(32)) % FIELD),
-    needed: w.needed || 2, curve: feldmanGroup });
+    needed: w.needed || 2, curve: feldmanGroup, bound: bindsHandout(w.c.protocolVersion) });
   assert.equal(dealt.ok, true, dealt.why);
   const outpoint = { txid: rand(32), outIdx: 0n };
   await warmPlay(who, w.randomness);

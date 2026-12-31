@@ -73,22 +73,25 @@ async function play({ bonds, rest = no, named: at0 = 0, pocket = false, headersH
     try { await receive('notes'); w.taken++; } catch (e) { w.back++; return { ok: false, why: `the pocket's notes were not taken here: ${e.message}`, returned: true }; }
     return { ok: true, amountMsat: 120000n }; } };
   const at = (d, o) => Client.at({ ...d, proved: window.ARENA_PROVED_CHAIN }, { ...o, verify, localOk: true }).then((c) => { window.ARENA_PROVED_CHAIN = c.provedChain; return c; });
-  const C = { toHex, fromHex, holdJoin: () => {}, joinOver: () => () => true, takeSeatedList: async () => {}, encodeRoundContract, Client: { at }, fetchRandomness: async () => {}, roundLocks: () => true, savedLock: () => null, savedLockRaw: () => null, checkedCensusFor: () => null, ledgerFederations: () => [],
+  const C = { roundPays: () => true, roundKnown: async () => ({ ok: true }), censusConfirmed: () => true,   // kanban #8013: an honest round
+    toHex, fromHex, holdJoin: () => {}, joinOver: () => () => true, takeSeatedList: async () => {}, encodeRoundContract, Client: { at }, fetchRandomness: async () => {}, roundLocks: () => true, savedLock: () => null, lockUnsure: () => false, savedLockRaw: () => null, checkedCensusFor: () => null, ledgerFederations: () => [],
     joinFundingPlan: () => ({ coveredBy: 'here', mergeFirst: [] }), playerWallet: async () => ({ balanceMsat: async () => 0n, receiveEcash: async () => { w.rowAtNotes = { ...window.ARENA_POCKET_FRAMED[`${RID}:0`] }; return '{"state":"Success"}'; } }), framedRoundOf: (f, rid, n) => (f || {})[`${rid}:${n}`] || null, locksForRound: async () => ({}), oneRoundNeedMsat: () => 100000n,
     notSpendableYet: () => false, fundPlayerWallet: async () => { if (!pocket) { free(); await settle(); } if (afterFunding) afterFunding(serve); }, isLateJoinRound: () => false, sharesNeededFor: () => 2, lockLine: () => '',
     lockStake: async () => { w.locked++; return { outpoint: { txid: b32(1), outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
-  const src = `${PAGE.includes('const noHomeFor = ') ? cut('    const noHomeFor = ', '    window.ARENA_WARM_SESSION = ') : ''}
+  const src = `const pressed = {}, refuse = (why) => { window.ARENA_JOIN_REFUSED = why; };
+${cut('    const roundKnown = (roundIdHex, round)', '    function prepRound(')}
+${PAGE.includes('const noHomeFor = ') ? cut('    const noHomeFor = ', '    window.ARENA_WARM_SESSION = ') : ''}
     ${cut('    function warmTheSession(named) {', '    // ---------------------------------------------------------------- head-to-head moves')}
     return (async () => { const pays = true, thisJoin = null, earlyDeposit = null, depositEl = null, stageEl = null, donation = { donationMsat: 0n }, donationTarget = null, marketHere = null, signerNodes = null, stake = {}, claimKey = null, seed = null;
       let stakeLock = null; const player = { pubkey: new Uint8Array(32), order: 0 }, keptUseOf = () => ({ use: 'new' }), committedTo = null, namedIn = null, reuse = null, entryBuilt = Promise.resolve();   // the entry is built (kanban #7803)
-      const prepRound = () => ({ signer: window.PREP_SIGNER() }), press = named.press, givenUp = () => false, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
+      const prepRound = () => ({ signer: window.PREP_SIGNER() }), press = named.press, back = null, byAddress = false, newStake = true, whoseLock = {}, keptPress = () => null, givenUp = () => false, vault = () => null, txStep = () => {}, federationTrusted = async () => {};   // the federation question (kanban #6937): page-federation-confirm.test.js
       warmTheSession(named);
       ${cut('      let funding = null;', '      if (pays) {\n        let signerNodes = null;')}
       if (reuse) {
       ${cut('          } else try {\n            // THE DEPOSIT ASKED AT THE START OF THE JOIN', '          // AND WHAT THE COLLECT NEEDS AFTER THE WINDOW')} })();`;
   const timer = (f, ms) => { const t = setTimeout(f, ms); if (ms > 5000) t.unref(); return t; };   // the page's sweep a minute later does not hold the test
   const quiet = { log() {}, warn() {}, error() {} }, t0 = performance.now();
-  await new Function('window', 'ARENACLIENT', 'named', 'location', 'console', 'setTimeout', src)(window, C, named, { search: '', hostname: 'localhost' }, quiet, timer);
+  await new Function('window', 'ARENACLIENT', 'named', 'location', 'console', 'setTimeout', src)(window, C, named, { search: '', hostname: 'localhost', origin: 'https://page.example' }, quiet, timer);
   w.ms = Math.round(performance.now() - t0); w.refused = window.ARENA_JOIN_REFUSED || null; w.noHome = window.ARENA_NO_HOME || new Map();
   // the entry's own proof, after the lock: the same call over the same providers (ARENA_HOSTED_GO)
   w.readsAtLock = w.bondReads;

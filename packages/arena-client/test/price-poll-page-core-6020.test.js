@@ -8,6 +8,8 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { pageFunction } from './page-script.js';
+import * as F from './entry-before-lock-fixture.mjs';
+import { join, RID } from './page-join-fixture.mjs';
 import { centsToTapeUnits } from '../../arena-protocol/src/price-sample.js';
 
 const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
@@ -39,8 +41,11 @@ test('#6020: a join of a round without a page core stops the price reads of the 
   assert.equal(P.round, null);
 });
 
-test('#6020: the join starts the price reads only for a run on the page\'s own core', () => {
-  const call = HTML.slice(HTML.indexOf('THE COMMITTEE\'S PRICE for this round\'s run'), HTML.indexOf('const roundWithId = Object.assign({}, named.round'));
-  assert.match(call, /ARENA_PAGE_CORE_ROUND === named\.roundIdHex/, 'the watch is gated on the page core of this round');
-  assert.match(HTML, /window\.ARENA_PAGE_CORE_ROUND = [^;]*named\.roundIdHex/, 'the core step names the round it took a page core for');
+test('#6020: the join starts the price reads only for a run on the page\'s own core', async () => {
+  // the page's own join over a round of protocol 39, played in this page, and one of 42, played at its nodes
+  for (const [protocolVersion, reads] of [[39, RID], [42, null]]) {
+    const watched = [], round = F.roundOf('tally', { ...F.WAYS.run.more, named: true, protocolVersion });
+    const got = await join('run', { round, on: { core: () => {}, read: (window) => { window.ARENA_PRICES = { watch: (id) => watched.push(id) }; } } });
+    assert.equal(got.threw, null); assert.deepEqual(watched, [reads], `protocol ${protocolVersion}`);
+  }
 });

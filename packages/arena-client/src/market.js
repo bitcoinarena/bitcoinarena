@@ -150,7 +150,8 @@ export function pickSheet({ market, contract = null, stakeMsat = contract ? cont
 // `placedSeats` (kanban #6087): how many seats must hold the entry and both locks before it is placed. An order: orderPlacedSeats - with one of seven it never
 // traded, and when the tab was closed then its stake waited for its lock's expiry. Fewer so far: ok false, `placing` says later whether it came to that many
 export const orderPlacedSeats = (nodes) => Math.floor((Math.max(1, nodes) - 1) / 3) + 1;   // f + 1: one of them is honest
-export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1, onHolding = null, seatKey = null }) {
+// `stopped()` (kanban #7814): was the order given up meanwhile? Asked right before each thing that is sent of it, its entry and its locks, to every seat and every time
+export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onEntries = null, onSubmitted = null, handedOut = null, proof = null, placedSeats = 1, onHolding = null, seatKey = null, stopped = () => false }) {
   const eid = entryId(entry);
   const bytes = encodeEntryContract(entry);
   // EVERY SEAT AT ONCE; what each answered kept as it comes (`entriesNow`), all of them in `entriesAll`
@@ -160,6 +161,7 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
     let x;
     try {
       if (handedOut && handedOut.get(node)) await handedOut.get(node);
+      if (stopped()) throw new Error(GIVEN_UP);
       const r = await fetcher(`${String(node).replace(/\/+$/, '')}/entry`, { method: 'POST', body: bytes, ...(proof ? { headers: { 'x-arena-entry-proof': String(proof) } } : {}), signal: AbortSignal.timeout(ENTRY_WAIT_MS) });
       x = { node, status: r.status, why: r.status === 201 ? null : (await reasonUpTo(r)).trim() };   // kanban #3946: read to a bound
       // the player's claim on the entry's locks, beside it (kanban #1897, #1938): no copy of the entry can take them
@@ -204,6 +206,7 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
   const said = {};
   let committedSaid = false;
   const handTo = async (left) => {
+    if (stopped()) return;
     await Promise.all(kinds.map(async (k) => {
       const to = left.filter((n) => !tookLock.get(k.door).has(n));
       if (!to.length) return;
@@ -212,12 +215,13 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
       said[k.door] = { committed: tookLock.get(k.door).size, needed: nodes.length, said: r.said };
     }));
     if (tookLock.get('lock').size) seatSaw();
-    // kanban #5374: how many seats hold the stake lock now, for a caller that answers "entered" only on the seats' holding it
-    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(tookLock.get('lock').size); } catch { /* the caller's own fault */ } }
-    // THE PAGE TOLD ONCE ENOUGH SEATS HOLD THE STAKE LOCK (kanban #593, playtest 2026-10-23: a market order never said so -
+    // kanban #5374: how many seats hold the locks now, the fee lock too (kanban #7814), for a caller that answers "entered" only on the seats' holding them
+    const both = nodes.filter(holds).length;
+    if (typeof stakeLock.onHeld === 'function') { try { stakeLock.onHeld(both); } catch { /* the caller's own fault */ } }
+    // THE PAGE TOLD ONCE ENOUGH SEATS HOLD THE LOCKS (kanban #593, playtest 2026-10-23: a market order never said so -
     // the game's client does (client.js) - so the page's lock record never named its entry: every order's stake row read
     // "not entered", and no pending note was kept for its winnings)
-    if (!committedSaid && typeof stakeLock.onCommitted === 'function' && tookLock.get('lock').size >= Math.max(1, Number(stakeLock.needed) || 1)) {
+    if (!committedSaid && typeof stakeLock.onCommitted === 'function' && both >= Math.max(1, Number(stakeLock.needed) || 1)) {
       committedSaid = true;
       try { stakeLock.onCommitted(eid); } catch { /* the page's bookkeeping, not the seats' */ }
     }
@@ -271,16 +275,17 @@ export async function submitPick({ entry, stakeLock, nodes, fetcher = fetch, onE
     const entries = await entriesAll;
     if (!entries.some((x) => x.status === 201)) return { ok: false, entryId: toHex(eid), entries, why: entries.map((x) => `${x.node}: ${x.why}`).join('; ') };
     return { ok: false, entryId: toHex(eid), entries, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing,
-      placing: Promise.race([enoughHeld, handing]).then(() => held() >= placedSeats, () => false),
+      placing: Promise.race([enoughHeld, handing]).then(() => held() >= placedSeats && !stopped(), () => false),
       why: `${held() || 'no'} seat${held() > 1 ? 's hold' : ' holds'} the order's locks yet: they are handed again in the background` };
   }
   return { ok: true, entryId: toHex(eid), entries: entriesNow.slice(), first, lock: said.lock || null, feeLock: said['fee-lock'] || null, handing, entriesAll };
 }
+const GIVEN_UP = 'this order was said to be not placed, and it is not sent any more';
 const LOCK_HAND_MS_PICK = 120000;
 const ACCEPT_HEAD_MS = 3000;   // the lock client's own word first; after this the seats are asked too
 const ACCEPT_ASK_MS = 1500;
 const ACCEPT_WAIT_MS = 60000;   // the federation's word on an order's lock (measured: 0.4-2.6 s; 15.5 s the slowest seen)
-const ENTRY_WAIT_MS = 20000;    // one seat's answer to the entry
+export const ENTRY_WAIT_MS = 20000;    // one seat's answer to the entry; a cancelled order that no book shows is waited for as long
 
 /**
  * THE TAB'S RECORD OF A PICK (what the lobby's market lines are made of): its round, entry and pick, its market's game, its

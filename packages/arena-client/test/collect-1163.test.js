@@ -252,6 +252,64 @@ test('#1238 an invented lock listed first is not forfeited in place of the real 
   assert.equal(alone.final, false);
 });
 
+// KANBAN #8061: a status call that FAILS is not "not stored". The look read the stake "gone" after one failed read at the guardians, final, and the
+// page dropped the round from what is owed.
+const failing = (client, at) => ({ ...client, async lockStatus(txid, outIdx, f) { if (at.includes(`${txid}:${outIdx}`)) throw new Error('the federation did not answer'); return client.lockStatus(txid, outIdx, f); } });
+const look8061 = (client, extra = {}) => PL.lookOwed({ round, roundId: rid, seed, curve: pageCurve, nodes: ['http://liar.test', 'http://honest.test'], fetcher: liarSeats(), client, ...extra });
+const keptLock = { lock: { outpoint: { txid: fromHex('cd'.repeat(32)), outIdx: 0n }, fields } };
+const paidNote = () => {
+  const mine = toHex(refundKeyOf(playerFor({ ...round, id: rid }, { seed, curve: pageCurve }).pubkey));
+  const kept = new Map([[`arena.payout.${toHex(rid)}.${mine.slice(0, 16)}`, JSON.stringify({ ok: true, txid: 'ef'.repeat(32), outIdx: 0, amountMsat: '978000' })]]);
+  return { getItem: (k) => (kept.has(k) ? kept.get(k) : null), setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } };
+};
+
+test('#8061 one failed status call and no kept lock: the stake waits, not final, and the next look finds it owed', async () => {
+  const first = await look8061(failing(realOnly(0), [REAL_AT]));
+  assert.equal(first.stake.state, 'waiting', 'a lock that could not be read was read as gone');
+  assert.equal(first.stake.why, 'the federation could not be read');
+  assert.equal(first.final, false);
+  const next = await look8061(realOnly(0));
+  assert.deepEqual([next.stake.state, next.stake.how], ['owed', 'refund']);
+});
+
+test('#8061 payout collected, a kept lock, both status calls failing: the stake waits, not final', async () => {
+  const o = await look8061(failing(realOnly(0), [REAL_AT, FAKE_AT]), { kept: keptLock, storage: paidNote() });
+  assert.equal(o.payout.state, 'collected');
+  assert.equal(o.stake.state, 'waiting', 'two locks that could not be read were read as gone');
+  assert.equal(o.final, false);
+});
+
+test('#8061 the named locks answer "not stored" and the tab\'s own lock cannot be read: not final', async () => {
+  const other = { lock: { outpoint: { txid: fromHex('bb'.repeat(32)), outIdx: 0n }, fields } };
+  const none = { ...realOnly(0), async lockStatus() { return JSON.stringify({ block_count: 464, stored: null }); } };
+  const o = await look8061(failing(none, [`${'bb'.repeat(32)}:0`]), { kept: other, storage: paidNote() });
+  assert.equal(o.stake.state, 'waiting');
+  assert.equal(o.final, false);
+});
+
+test('#8061 an answer without a block count is not read', async () => {
+  const o = await look8061({ ...realOnly(0), async lockStatus() { return '{}'; } });
+  assert.equal(o.stake.state, 'waiting');
+  assert.equal(o.final, false);
+});
+
+test('#8061 every lock answered "not stored": gone and final, as before', async () => {
+  const none = { ...realOnly(0), async lockStatus() { return JSON.stringify({ block_count: 464, stored: null }); } };
+  const o = await look8061(none, { kept: keptLock, storage: paidNote() });
+  assert.equal(o.stake.state, 'gone');
+  assert.equal(o.final, true);
+});
+
+test('#8061 the collect says the federation could not be read, not that it holds none', async () => {
+  const winnerSeats = async (url) => {
+    if (url.includes('/forfeit')) return new Response(JSON.stringify({ signature: realForfeit, contractId: STORED, claimPk: toHex(CLAIM_PK) }), { status: 200 });
+    return liarSeats()(url);
+  };
+  const Unreadable = { async join() { return failing(realOnly(100), [REAL_AT, FAKE_AT]); } };
+  await assert.rejects(() => PL.redeemStake({ round, roundId: rid, invite: 'fed11x', seed, curve: pageCurve, LockClient: Unreadable, nodes: ['http://liar.test', 'http://honest.test'], fetcher: winnerSeats }),
+    /the federation could not be read, try again/);
+});
+
 // KANBAN #1250 (audit 3 #1210 FIXES-16): with no saved lock in this browser, one seat answering [] made the stake "none" - final - while the round's own
 // seats timed out and the lock was still held
 test('#1250 no saved lock: one seat\'s empty answer while the others time out is "waiting", not the final "none"; the threshold of answers is "none"', async () => {
@@ -375,4 +433,47 @@ test('#1273 a seat listed first that answers the real outpoint with a changed cl
   console.log('  FACTS #1273:', JSON.stringify({ versionsKept: named.length, stake: `${lo.stake.state}/${lo.stake.how || ''}` }));
   assert.equal(named.length, 2, 'both seats\' versions of the outpoint are kept');
   assert.deepEqual([lo.stake.state, lo.stake.how], ['owed', 'forfeit'], 'the shadowed real lock was not found');
+});
+
+// KANBAN #7814: a player who lost, with a lock the round did not take beside the staked one. That lock keeps the look open, and its reason stood in for the run's: a wait was read, never the loss
+test('#7814 a lost round is said as lost beside another lock of the player, and what comes back is that other lock alone', async () => {
+  forgetProofs();
+  const P = proven(['a.test', 'b.test']), mineToo = { ...fields, refundPk: fromHex(P.me) }, hosts = ['http://a.test', 'http://b.test'];
+  const STAKED = { entryId: 'ee'.repeat(32), outpoint: `${'cd'.repeat(32)}:0`, fields: mineToo }, OTHER = { entryId: 'dd'.repeat(32), outpoint: `${'ba'.repeat(32)}:0`, fields: { ...mineToo, amountMsat: 90000n } };
+  const LOST = 'that run is FAILED with score 0 and this round\'s minimum is 1: not a qualifier, so its stake lock is not forfeited (its lock was claimed in the settlement)', KEPT = 'no forfeit of that lock now';
+  /** `held`: the locks the guardians hold, by transaction, with the blocks left; `says`: what the seats answer for an entry's forfeit; `payees` null: no settlement yet. */
+  const see = async ({ named = [OTHER, STAKED], held, says, payees = [], storage = null }) => {
+    const say = async (url) => {
+      const u = new URL(url), at = (e) => new Response(says[e] || 'unknown entry', { status: 409 });
+      if (u.pathname.endsWith('/stake-lock')) return new Response(JSON.stringify(named.map((l) => ({ ...l, fields: lockFieldsToJson(l.fields), contractId: STORED }))), { status: 200 });
+      if (u.pathname.endsWith('/forfeit') && says[u.searchParams.get('entry')] !== true) return at(u.searchParams.get('entry'));
+      const s = { payees: payees || [], settled: payees !== null, forfeit: realForfeit };
+      return seats({ 'a.test': s, 'b.test': s })(url);
+    };
+    const client = { ...wallet(0), async lockStatus(txid) { const left = held[txid.slice(0, 2)]; if (left === 'unread') throw new Error('timeout'); return JSON.stringify({ block_count: 400, ...(left === undefined ? {} : { stored: { contract_id: STORED, blocks_left: left } }) }); } };
+    const lo = await PL.lookOwed({ round: P.r, roundId: P.id, seed, curve: pageCurve, nodes: hosts, fetcher: P.wrap(say), client, storage });
+    return { lo, told: [lo.stake.state, lo.stake.how, String(lo.stake.msat), !!lo.stake.lostBeside], line: PL.owedToLine(lo) };
+  };
+  const lost = { ['ee'.repeat(32)]: LOST, ['dd'.repeat(32)]: KEPT };
+  for (const [name, ask] of [['both still held', { held: { cd: 64, ba: 64 }, says: lost }], ['the staked one claimed by the settlement', { held: { ba: 64 }, says: lost }], ['the staked one named first', { named: [STAKED, OTHER], held: { cd: 64, ba: 64 }, says: lost }]]) {
+    const { lo, told, line } = await see(ask);
+    assert.deepEqual(told, ['waiting', 'forfeit', '90000', true], name);
+    assert.equal(line, 'You lost this round: no payout, the stake went to the round\u2019s pool. Another stake of 90 sat, which the round did not take, comes back to your wallet, at the latest from block 464.', name);
+    assert.deepEqual([lo.final, lo.stakeLost], [false, true], `${name}: never final while a lock is held`);
+  }
+  const given = await see({ held: { ba: 64 }, says: { ...lost, ['dd'.repeat(32)]: true } });
+  assert.deepEqual([...given.told, given.lo.stakeMsat], ['owed', 'forfeit', '90000', true, 90000n], 'the seats give the other lock back: owed, and the round is still lost');
+  assert.deepEqual((await see({ held: { ba: 0 }, says: lost })).told, ['owed', 'refund', '90000', true], 'the other lock past its expiry');
+  assert.deepEqual((await see({ held: { cd: 0, ba: 0 }, says: lost })).told, ['owed', 'refund', '1070000', false], 'the staked lock past its expiry comes back too: nothing was lost');
+  const half = await see({ held: { cd: 'unread', ba: 0 }, says: lost });
+  assert.deepEqual([...half.told, half.lo.stakeLost, half.lo.final], ['owed', 'refund', '90000', false, false, false], 'the staked lock could not be read (kanban #8061): it may come back as above, so it is not called lost, and the round stays open');
+  assert.deepEqual((await see({ held: { ba: 64 }, says: { ...lost, ['ee'.repeat(32)]: true } })).told.slice(3), [false], 'a staked lock that came back before was not lost');
+  assert.deepEqual((await see({ held: { cd: 64, ba: 64 }, says: lost, payees: null })).told.slice(3), [false], 'not before the round is settled');
+  assert.deepEqual((await see({ held: { cd: 64, ba: 64 }, says: lost, payees: [P.me] })).told.slice(3), [false], 'not of a player the settlement pays');
+  assert.deepEqual((await see({ named: [STAKED], held: { cd: 64 }, says: lost })).told, ['waiting', undefined, '980000', false], 'one lock alone reads as before');
+  // and a lock the seats do not name, which only this browser kept aside
+  const m = new Map(), me16 = toHex(playerFor({ ...P.r, id: P.id }, { seed, curve: pageCurve }).pubkey).slice(0, 16);
+  m.set(`arena.lock.orphan.${toHex(P.id)}.${me16}.7`, JSON.stringify({ outpoint: { txid: 'ba'.repeat(32), outIdx: '0' }, fields: lockFieldsToJson(OTHER.fields) }));
+  const storage = { get length() { return m.size; }, key: (i) => [...m.keys()][i] ?? null, getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) };
+  assert.deepEqual((await see({ named: [STAKED], held: { ba: 64 }, says: lost, storage })).told, ['waiting', 'refund', '90000', true], 'kept aside here');
 });

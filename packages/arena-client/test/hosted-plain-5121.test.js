@@ -98,7 +98,7 @@ test('#5121 #5122 the committee of each kind\'s next round is drawn before the t
   const lobby = TEXT.slice(TEXT.indexOf('    function hostedGameLobby(game) {'), TEXT.indexOf('    window.ARENA_HOSTED_GAME_LOBBY = hostedGameLobby;'));
   assert.match(lobby, /warmed\.add\(r\.id\)/);
   assert.match(lobby, /window\.ARENA_HOSTED_COMMITTEE\(r\.id, c, nodes\)/);
-  assert.match(TEXT, /else if \(window\.ARENA_STAKE_DONE && window\.ARENA_STAKE_DONE\.round === id && window\.ARENA_STAKE_DONE\.ok\) \{ join\.held = false; join\.state = 'hosted';/);
+  assert.match(TEXT, /else if \(press\.done && press\.done\.ok\) \{ join\.held = false; join\.state = 'hosted';/);
 });
 
 test('#5121b no result card for a day run nor on a later lobby load; a day game joins from its tile with no window', () => {
@@ -111,7 +111,7 @@ test('#5121b no result card for a day run nor on a later lobby load; a day game 
   assert.match(lobby, /if \(!quiet\) drawPage\(\);/);
   const handoff = TEXT.slice(TEXT.indexOf('window.ARENA_HANDOFF = async (o) => {'), TEXT.indexOf('const text = C.handoffNotice('));
   assert.match(handoff, /const quiet = !o\.moved;/);
-  assert.match(handoff, /if \(quiet\) \{ C\.handoffPendingKeep\(tab\(\), h, \{ clients, threshold: o\.threshold \}\); [^\n]*goHosted\(url, pick\.hoster\.origin, h\);/);
+  assert.match(handoff, /if \(quiet\) \{ C\.handoffPendingKeep\(tab\(\), h, \{ clients, threshold: o\.threshold[^}]*\}\); [^\n]*goHosted\(url, pick\.hoster\.origin, h\);/);
 });
 
 test('#5121b no free rounds offered but a day game\'s', () => {

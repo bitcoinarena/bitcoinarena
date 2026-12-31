@@ -57,7 +57,7 @@ import './react.js';
   let seats = [];
   // THE SEATS FROM BOOTSTRAP HINTS, NOT daily.json (kanban #3968, spec §25A.3): the nodes this browser kept, a reached node's /bootstrap
   // (a 1.9 seat's /roles), the hints compiled into the bundle - every node they name; a request is checked by each seat itself
-  const kept = () => { const out = []; for (const k of ['arena.nodes.lobby', 'arena.nodes.testnet']) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(l)) out.push(...l); } catch { /* none */ } } return out; };
+  const kept = () => { const out = []; for (const k of ['arena.nodes.lobby.2', 'arena.nodes.testnet.2']) { try { const l = JSON.parse(localStorage.getItem(k) || '[]'); if (Array.isArray(l)) out.push(...l); } catch { /* none */ } } return out; };
   const seatsP = C.gatherHints({ kept: kept(), compiled: C.BOOTSTRAP_HINTS || [], fetcher: (u, o) => fetch(u, o), localOk: !!(C.localHostName && C.localHostName(location.hostname)) })
     .then((got) => { seats = [...new Set(got.nodes.slice(0, 32).map(base))]; }).catch(() => { seats = []; });
   // every seat at once, EVERY answer kept (kanban #4596: the first seat to answer decided which node the code names and the tip the

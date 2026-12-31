@@ -104,7 +104,7 @@ fn pay_operation_of(tag: &str) -> OperationId {
 }
 
 /// A TAGGED STAKE LOCK'S OPERATION ID (kanban #7782): as `pay_operation_of`, under its own prefix.
-fn lock_operation_of(tag: &str) -> OperationId {
+pub(crate) fn lock_operation_of(tag: &str) -> OperationId {
     let h = <sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::hash(format!("blwp-lock-submit:{tag}").as_bytes());
     OperationId(<sha256::Hash as fedimint_core::bitcoin::hashes::Hash>::to_byte_array(h))
 }
@@ -1474,31 +1474,19 @@ impl LockClient {
     /// this store's operation log holds none. IT SPEAKS FOR THIS STORE ONLY: a store emptied, recovered or restored since holds no log of
     /// what went out before it, and answers "null" too. NOT NAMED `lockSubmittedFor`: pages and frozen games kept in browsers ask that name and
     /// take "null" for "it never went out"; without the name they refuse. Any failure is an error. Spends nothing, asks no guardian.
+    /// An Arena lock's answer (`arenaLockSubmit`'s tag, kanban #7959) has `arena: true`, `claim_keys` (x-only hex, seat order) and
+    /// `threshold` at the top, and `claim_pk` is null there and at its stake and fee outputs.
     #[wasm_bindgen(js_name = lockKeptUnder)]
     pub async fn lock_submitted_for(&self, tag: String) -> Result<String, JsError> {
-        if tag.is_empty() {
-            return Err(js("no tag to look up"));
-        }
-        let Some(entry) = self.client.operation_log().get_operation(lock_operation_of(&tag)).await else {
-            return Ok("null".to_owned());
-        };
-        let meta: serde_json::Value = entry.try_meta().map_err(js)?;
-        if meta.get("blwp_lock_tag").and_then(|v| v.as_str()) != Some(tag.as_str()) {
-            return Err(js("the operation under that tag names another tag"));
-        }
-        let mut said = meta.get("submitted").cloned().ok_or_else(|| js("the operation keeps no submission"))?;
-        if said.get("txid").and_then(|v| v.as_str()).is_none() {
-            return Err(js("the operation keeps no transaction id"));
-        }
-        said["claim_pk"] = meta["claim_pk"].clone();
-        said["refund_pk"] = meta["refund_pk"].clone();
-        Ok(said.to_string())
+        self.kept_under(tag).await
     }
 
     /// THE LOCKS OF A REFUND KEY, WITH OR WITHOUT A TAG (kanban #7782): this store's lock operations whose transaction, kept by the
     /// client's own submission state, holds an outgoing contract back to `refund_pk`. A JSON list, newest first, of `{ operation, txid,
     /// outputs: [{ out_idx, role, computed_contract_id, computed_expiration, amount_msat, claim_pk }] }`; a payout contract
     /// (expiration 0) is not a lock. Whether the guardians took one is `lockStatus`'s to say. This store only, as `lockKeptUnder`.
+    /// An Arena lock's entry (kanban #7959) also has `arena: true`, `claim_keys` and `threshold`; its outputs have
+    /// `computed_fallback_after`, and `claim_pk` null. `arenaLockStatus` says whether the guardians took one.
     #[wasm_bindgen(js_name = locksByRefundKey)]
     pub async fn locks_by_refund_key(&self, refund_pk: String) -> Result<String, JsError> {
         let refund = PublicKey::from_str(&refund_pk).map_err(js)?;
@@ -1507,7 +1495,8 @@ impl LockClient {
         loop {
             let page = self.client.operation_log().paginate_operations_rev(50, last.clone()).await;
             for (key, entry) in &page {
-                if entry.operation_module_kind() != "blwp-lock-client" { continue; }
+                let kind = entry.operation_module_kind();
+                if kind != "blwp-lock-client" && !(cfg!(feature = "arena-lock") && kind == "arena-lock") { continue; }
                 let (active, inactive) = self.client.executor().get_operation_states(key.operation_id).await;
                 for state in active.iter().map(|(s, _)| s).chain(inactive.iter().map(|(s, _)| s)) {
                     let Some(TxSubmissionStatesSM { state: TxSubmissionStates::Created(tx), .. }) =
@@ -1522,6 +1511,8 @@ impl LockClient {
                     if !outputs.is_empty() {
                         found.push(serde_json::json!({ "operation": key.operation_id.fmt_full().to_string(), "txid": tx.tx_hash().to_string(), "outputs": outputs }));
                     }
+                    #[cfg(feature = "arena-lock")]
+                    found.extend(arena::kept_entry(key.operation_id, tx.tx_hash(), &tx.outputs, &refund));
                 }
             }
             if page.len() < 50 { break; }
@@ -1902,5 +1893,39 @@ impl LockClient {
         }
         let lnv2 = client.get_first_instance(&KIND).ok_or_else(|| js("this federation has no lnv2 module"))?;
         Ok(LockClient { client, lnv2, last_count: std::sync::Mutex::new(None) })
+    }
+}
+
+impl LockClient {
+    /// The one answer of `lockKeptUnder` and `arenaLockKeptUnder`.
+    pub(crate) async fn kept_under(&self, tag: String) -> Result<String, JsError> {
+        if tag.is_empty() {
+            return Err(js("no tag to look up"));
+        }
+        let Some(entry) = self.client.operation_log().get_operation(lock_operation_of(&tag)).await else {
+            return Ok("null".to_owned());
+        };
+        let meta: serde_json::Value = entry.try_meta().map_err(js)?;
+        if meta.get("blwp_lock_tag").and_then(|v| v.as_str()) != Some(tag.as_str()) {
+            return Err(js("the operation under that tag names another tag"));
+        }
+        let mut said = meta.get("submitted").cloned().ok_or_else(|| js("the operation keeps no submission"))?;
+        if said.get("txid").and_then(|v| v.as_str()).is_none() {
+            return Err(js("the operation keeps no transaction id"));
+        }
+        said["claim_pk"] = meta["claim_pk"].clone();
+        said["refund_pk"] = meta["refund_pk"].clone();
+        // an Arena lock: its signers are kept beside the submission, not in it
+        #[cfg(feature = "arena-lock")]
+        if said.get("arena").and_then(|v| v.as_bool()) == Some(true) {
+            said["claim_keys"] = meta["claim_keys"].clone();
+            said["threshold"] = meta["threshold"].clone();
+            for o in said.get_mut("outputs").and_then(|v| v.as_array_mut()).into_iter().flatten() {
+                if o.get("role").and_then(|v| v.as_str()) != Some("donation") {
+                    o["claim_pk"] = serde_json::Value::Null;
+                }
+            }
+        }
+        Ok(said.to_string())
     }
 }

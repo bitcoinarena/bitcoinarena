@@ -234,7 +234,7 @@ test('#3981 the confirmation page takes a free round\'s stake request and says i
   // join (a stake asked, or an order's confirmed pick) comes back to the in-page entry
   const page = readFileSync(join(ROOT, 'src/arena-ui/index.html'), 'utf8');
   assert.match(page, /if \(game && game\.manifest && Number\(game\.manifest\.requiredProtocolVersion \|\| 0\) >= 40\) return hostedGameLobby\(game\);/);   // kanban #4503: every 2.0 version
-  assert.match(page, /const asked = \(window\.ARENA_STAKE_ASKED && window\.ARENA_STAKE_ASKED\.round === id\) \|\| \(window\.ARENA_PICK_CHOSEN && window\.ARENA_PICK_CHOSEN\.confirmed && window\.ARENA_PICK_CHOSEN\.round === id\);/);
+  assert.match(page, /const staked = !!\(press\.asked \|\| \(press\.chosen && press\.chosen\.confirmed\)\);/);
   assert.match(page, /Promise\.resolve\(\)\.then\(\(\) => window\.ARENA_HOSTED_LOOK\(id, c\)\)/);
   const bundle = readFileSync(join(ROOT, 'src/arena-ui/arena-client.js'), 'utf8');
   assert.match(bundle, /handoffEntersInGame: handoffEntersInGame/, 'the page bundle carries the rule');

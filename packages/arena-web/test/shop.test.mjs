@@ -9,8 +9,9 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { ShopItems } from '../dist/test/shop.mjs';
 
-const ITEMS = [{ id: 'hat', name: 'Hat', priceSat: 500n }, { id: 'cape', name: 'Cape', priceSat: 1000n }, { id: 'boots', name: 'Boots', priceSat: 200n }];
-const base = { items: ITEMS, owned: [{ itemId: 'hat' }, { itemId: 'cape' }], picture: (id) => (id === 'hat' ? '<svg data-hat=""></svg>' : ''),
+const DEV = 'ab'.repeat(32);
+const ITEMS = [{ id: 'hat', name: 'Hat', priceSat: 500n, gameDev: DEV }, { id: 'cape', name: 'Cape', priceSat: 1000n, gameDev: DEV }, { id: 'boots', name: 'Boots', priceSat: 200n, gameDev: DEV }];
+const base = { items: ITEMS, owned: [{ itemId: 'hat', gameDev: DEV.toUpperCase() }, { itemId: 'cape', gameDev: DEV }], picture: (id) => (id === 'hat' ? '<svg data-hat=""></svg>' : ''),
   what: (id) => (id === 'cape' ? 'flies' : ''), price: (p) => p + p / 10n, onUse() {}, onBuy: async () => {} };
 const html = (props) => renderToStaticMarkup(React.createElement(ShopItems, { ...base, ...props }));
 
@@ -31,10 +32,10 @@ test('Buy is off while its purchase runs, on again after; the switch hands its i
   const m = new ShopItems({ ...base, use: null, onBuy: (it) => { bought.push(it.id); return new Promise((r) => { done = r; }); } });
   m.setState = (u) => Object.assign(m.state, typeof u === 'function' ? u(m.state) : u);
   const p = m.buy(ITEMS[2]);
-  assert.deepEqual([bought, m.state.buying], [['boots'], 'boots']);
+  assert.deepEqual([bought, [...m.state.buying]], [['boots'], ['boots']]);
   assert.match(renderToStaticMarkup(React.createElement(React.Fragment, null, m.render())), /<button type="button" class="buy" disabled="">Buy · 220 sat<\/button>/);
   done(); await p;
-  assert.equal(m.state.buying, null);
+  assert.equal(m.state.buying.size, 0);
   const used = [];
   const row = new ShopItems({ ...base, use: null, onUse: (id, on) => used.push([id, on]) }).render()[0];
   const label = row.props.children[2].props.children.props.children[1];
@@ -42,9 +43,30 @@ test('Buy is off while its purchase runs, on again after; the switch hands its i
   assert.deepEqual(used, [['hat', false]]);
 });
 
+// kanban #7968: Buy on another item does not free the first one's button - a second press of it paid twice
+test('Buy on B leaves A off until its own purchase is over', async () => {
+  const done = {};
+  const m = new ShopItems({ ...base, owned: [], use: null, onBuy: (it) => new Promise((r) => { done[it.id] = r; }) });
+  m.setState = (u) => Object.assign(m.state, typeof u === 'function' ? u(m.state) : u);
+  const off = () => m.render().filter((row) => row.props.children[2].props.children.props.disabled).map((row) => row.key);
+  const a = m.buy(ITEMS[0]), b = m.buy(ITEMS[1]);
+  assert.deepEqual(off(), ['hat', 'cape']);
+  done.cape(); await b;
+  assert.deepEqual(off(), ['hat']);
+  done.hat(); await a;
+  assert.deepEqual(off(), []);
+});
+
 // kanban #3699 (report #463): with no paid round of the game listed the page hands `closed` (why), and Buy is drawn off with it
 test('#3699 Buy is off, saying why, while the page says buying is closed', () => {
   const h = html({ use: null, closed: 'Buying opens when a paid round of this game is listed.' });
   assert.match(h, /<button type="button" class="buy" disabled="" title="Buying opens when a paid round of this game is listed\.">Buy · 220 sat<\/button>/);
   assert.match(html({ use: null, closed: null }), /<button type="button" class="buy">Buy · 220 sat<\/button>/);
+});
+
+// kanban #7968: the seats are asked by the game's name - a same-name game of another developer key sells its own items
+test('an owned item of another developer key is not shown as owned: its Buy stays', () => {
+  const h = html({ use: null, owned: [{ itemId: 'hat', gameDev: 'cd'.repeat(32) }] });
+  assert.doesNotMatch(h, /Owned/);
+  assert.match(h, /data-item="hat">.*?<button type="button" class="buy">Buy · 550 sat<\/button>/);
 });

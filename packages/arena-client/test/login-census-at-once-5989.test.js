@@ -93,11 +93,11 @@ async function move({ bad = null, newWalletMs = 0 }) {
     fetch: async () => ({ ok: false }), federationForHandover: async () => 'invite', getJson: async () => null, get: async () => null,
     pocketForNode: async () => ({ on: true, round: '00'.repeat(32), protocol: 42 }), pocket: { on: true, prepare: async (o) => { sealed.push(o); return { ok: true }; }, handover: () => ({}) },
     fedsRead: [], store: { get: () => null, set() {} }, keptFederation: ({ pick }) => ({ federation: pick, before: null, keep: pick }), POCKET_RUNS_KEY: 'k', LAST_FEDERATION_KEY: 'l.', walletSays: async () => ({ on: true, note: null }), pocketSaid: { tell: async () => true }, POCKET_PAUSED: [], isChromium: () => true, pocketAsked: true, inviteFederationId: () => null, takesDeposits: () => true, POCKET_SWITCH: { testnet4: 'asked' },
-    handoverWallet: () => ({}), verifiedAt: new Map(), nwc: null, justCreated: false, seed: new Uint8Array(1), hex: () => '', hostName: String, nodeName: String, T() {},
+    handoverWallet: () => ({}), verifiedAt: new Map(), nwc: null, justCreated: false, seed: new Uint8Array(1), hex: () => '', W: { walletMarkOf: () => '00'.repeat(32) }, hostName: String, nodeName: String, T() {},
     location: { origin: '', pathname: '', search: '' }, setTimeout, console, TextEncoder, sha256: async () => 's',
     document: { createElement: () => ({ click() { assigned.push(this.href); }, remove() {} }), body: { appendChild() {} } },   // kanban #6937: the move is a link's
   });
-  vm.runInContext(`let newWalletMs = ${newWalletMs};\n${lineOf('const takeNewWallet = ')}\n${lineOf('const toNode = ')}\n${go()}\nthis.goNodeSite = goNodeSite; this.marked = () => newWalletMs;`, ctx);
+  vm.runInContext(`let newWalletMs = ${newWalletMs}, seedMade = 'w', madeAgain = false;\n${lineOf('const madeNow = ')}\n${lineOf('const takeNewWallet = ')}\n${lineOf('const toNode = ')}\n${go()}\nthis.goNodeSite = goNodeSite; this.marked = () => newWalletMs;`, ctx);
   await ctx.goNodeSite();
   return { assigned, stopped, sealed, most, marked: ctx.marked() };
 }

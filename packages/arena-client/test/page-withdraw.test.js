@@ -12,13 +12,13 @@ import { ArenaText, ArenaBits } from './arena-text.js';   // the page's React li
 
 const PAGE = new URL('../../../src/arena-ui/index.html', import.meta.url);
 const HTML = readFileSync(PAGE, 'utf8');
-const SRC = (() => { const at = HTML.indexOf('    function openWithdraw(ctx) {'); assert.ok(at > 0); return HTML.slice(at, HTML.indexOf('\n    }\n', at) + 6); })();
+const SRC = (() => { const at = HTML.indexOf('    function openWithdraw(ctx) {'); assert.ok(at > 0); return [HTML.match(/    function stuckWhy\(.*\n/)[0], HTML.slice(at, HTML.indexOf('\n    }\n', at) + 6)]; })();   // the words it shares with moneyContext, then the panel
 
 function open({ parts, exact = 990000n }) {
   const els = { 'arena-withdraw-panel': { style: { display: 'none' } }, 'arena-money-why': { textContent: 'old words' } };
   const calls = { open: [], withdrawable: [], withdraw: [], history: 0, balance: 0 };
   const fid = new Uint8Array(32).fill(7);
-  const window = { ArenaText, ArenaBits, ARENA_WALLET_BALANCE: { parts }, ARENA_READ_BALANCE: () => { calls.balance++; },
+  const window = { ARENA_MONEY_OUT: (run) => run(), ArenaText, ArenaBits, ARENA_WALLET_BALANCE: { parts }, ARENA_READ_BALANCE: () => { calls.balance++; },
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: { lock: true } }),
     ArenaWithdraw: { open: (host, props) => calls.open.push({ host, props }) } };
   const ARENACLIENT = { toHex: (b) => Buffer.from(b).toString('hex'), invoiceAmountMsat: (t) => ({ ok: true, msat: BigInt(t.length) }),

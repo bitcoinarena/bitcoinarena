@@ -130,3 +130,125 @@ test('a kept phrase a live tab holds (a duplicated tab): still dropped, as befor
   assert.equal(reloads, 1);
   assert.equal(T.getItem('arena.player.seed'), null);
 });
+
+// kanban #8249: a kept pocket that carries a player's name is taken only when the browser's note ('arena.pocket.player', a public key) says that player is signed in
+const A = 'a1'.repeat(32), B = 'b2'.repeat(32), PA = 'c1'.repeat(32), PB = 'c2'.repeat(32);
+const FRAME = { 'arena.wallet.frame': 'https://arena-verify.github.io/wallet.html', 'arena.wallet.login': 'https://arena-verify.github.io/login.html' };
+const kept = (list, { note = null, framed = true } = {}) => {
+  const L = store(); L.setItem('arena.seeds', JSON.stringify(list));
+  if (framed) for (const [k, v] of Object.entries(FRAME)) L.setItem(k, v);
+  if (note !== null) L.setItem('arena.pocket.player', note);
+  return L;
+};
+const taken = (L) => { const T = store(); Keeper({ L, T, now: () => clock, every: () => {}, on: () => {}, random: () => `tab${++tabs}` }); return T.getItem('arena.player.seed'); };
+const list = (L) => JSON.parse(L.getItem('arena.seeds'));
+
+test('#8249 the owner\'s own new tab finds his pocket: the note names the pocket\'s player (either case)', () => {
+  assert.equal(taken(kept([{ hex: PA, from: 'pocket', player: A }], { note: A })), PA);
+  assert.equal(taken(kept([{ hex: PA, from: 'pocket', player: A.toUpperCase() }], { note: A })), PA);
+});
+
+test('#8249 without a note a named pocket is left where it is, untouched', () => {
+  const entry = { hex: PA, from: 'pocket', player: A, at: 1 }, L = kept([entry]);
+  assert.equal(taken(L), null);
+  assert.deepEqual(list(L), [entry]);
+});
+
+test('#8249 the note names another player: his new tab does not take the pocket, and it is not marked', () => {
+  const entry = { hex: PA, from: 'pocket', player: A, at: 1 }, L = kept([entry], { note: B });
+  assert.equal(taken(L), null);
+  assert.deepEqual(list(L), [entry]);
+});
+
+test('#8249 a nameless kept pocket is as before: taken where a wallet frame is kept; one marked out never', () => {
+  for (const note of [null, A]) {
+    assert.equal(taken(kept([{ hex: PA, from: 'pocket' }], { note })), PA);
+    assert.equal(taken(kept([{ hex: PA, from: 'pocket' }], { note, framed: false })), null);
+    assert.equal(taken(kept([{ hex: PA, from: 'pocket', out: 1 }], { note })), null);
+  }
+  assert.equal(taken(kept([{ hex: PA, from: 'pocket', player: A, out: 1 }], { note: A })), null);
+  assert.equal(taken(kept([{ hex: PA, from: 'pocket', player: A }], { note: A, framed: false })), null);
+});
+
+test('#8249 two named pockets, B signed in: B\'s is taken, A\'s is not, though kept first', () => {
+  const both = [{ hex: PA, from: 'pocket', player: A }, { hex: PB, from: 'pocket', player: B }], L = kept(both, { note: B });
+  assert.equal(taken(L), PB);
+  assert.deepEqual(list(L), both);
+});
+
+test('#8249 the note is written when the module says the tab\'s pocket is the signed-in player\'s, and not before; it is the public key', () => {
+  const at = html.indexOf('window.ARENA_NOTE_POCKET_PLAYER = ');
+  assert.notEqual(at, -1, 'the page has no function that notes who is signed in');
+  const win = {}; new Function('window', html.slice(at, html.indexOf('\n    };\n', at) + 7))(win);
+  const L = kept([{ hex: PA, from: 'pocket', player: A.toUpperCase() }]), T = store(); T.setItem('arena.player.seed', PA);
+  let mine = false; const asked = [];
+  const call = () => win.ARENA_NOTE_POCKET_PLAYER({ L, T, pocket: { owns: (hex) => { asked.push(hex); return mine; } } });
+  call(); assert.equal(L.getItem('arena.pocket.player'), null, 'noted before the module said so');
+  mine = true; call();
+  assert.equal(L.getItem('arena.pocket.player'), A);
+  assert.deepEqual(asked, [PA, PA], 'the module is asked about this tab\'s own phrase');
+  assert.ok(![...L.map].some(([k, v]) => k === 'arena.pocket.player' && (v === PA || v === PB)), 'never the seed');
+  // written only when it differs; another player's note is replaced
+  let writes = 0; const set = L.setItem; L.setItem = (k, v) => { writes++; set(k, v); };
+  call(); assert.equal(writes, 0);
+  set('arena.pocket.player', B); call(); assert.equal(L.getItem('arena.pocket.player'), A);
+  // no name on this tab's entry, or no entry: nothing is written
+  for (const entries of [[{ hex: PA, from: 'pocket' }], []]) {
+    const L2 = kept(entries); win.ARENA_NOTE_POCKET_PLAYER({ L: L2, T, pocket: { owns: () => true } });
+    assert.equal(L2.getItem('arena.pocket.player'), null);
+  }
+});
+
+test('#8249 a tab left open: once it saw its player noted and the note is gone or another\'s, it never notes again', () => {
+  const at = html.indexOf('window.ARENA_NOTE_POCKET_PLAYER = ');
+  const win = {}; new Function('window', html.slice(at, html.indexOf('\n    };\n', at) + 7))(win);
+  const T = store(); T.setItem('arena.player.seed', PA);
+  const tab = (L, mem) => () => win.ARENA_NOTE_POCKET_PLAYER({ L, T, pocket: { owns: () => true }, mem });
+  // a log out (or the next sign-in) takes the note away: the tab that noted him stays silent, however often it is asked
+  { const L = kept([{ hex: PA, from: 'pocket', player: A }]), mem = {}, call = tab(L, mem);
+    call(); assert.equal(L.getItem('arena.pocket.player'), A);
+    L.removeItem('arena.pocket.player'); call(); call();
+    assert.equal(L.getItem('arena.pocket.player'), null, 'a tab left open wrote the earlier player back');
+    L.setItem('arena.pocket.player', A); call(); L.removeItem('arena.pocket.player'); call();
+    assert.equal(L.getItem('arena.pocket.player'), null, 'silent for good, also when the note was his again in between'); }
+  // the next player is noted by his own tab: the earlier player's tab does not replace him
+  { const L = kept([{ hex: PA, from: 'pocket', player: A }]), mem = {}, call = tab(L, mem);
+    call(); L.setItem('arena.pocket.player', B); call(); call();
+    assert.equal(L.getItem('arena.pocket.player'), B, 'the earlier player\'s open tab replaced the one signed in now'); }
+  // it only SAW him noted (another tab of his wrote it): the same
+  { const L = kept([{ hex: PA, from: 'pocket', player: A }]), mem = {}, call = tab(L, mem);
+    L.setItem('arena.pocket.player', A); let writes = 0; const set = L.setItem; L.setItem = (k, v) => { writes++; set(k, v); };
+    call(); assert.equal(writes, 0); L.removeItem('arena.pocket.player'); call();
+    assert.equal(L.getItem('arena.pocket.player'), null); }
+  // the browser's word that the note was taken away reaches a tab that had not noted yet: it never does
+  for (const event of [{ key: 'arena.pocket.player', newValue: null }, { key: null }]) {
+    const L = kept([{ hex: PA, from: 'pocket', player: A }]), mem = {}, call = tab(L, mem);
+    win.ARENA_NOTE_POCKET_PLAYER({ mem, event }); call();
+    assert.equal(L.getItem('arena.pocket.player'), null, 'noted after the browser said the note was taken away'); }
+  // another key, or the note being written, stops nothing
+  for (const event of [{ key: 'arena.seeds', newValue: null }, { key: 'arena.pocket.player', newValue: A }]) {
+    const L = kept([{ hex: PA, from: 'pocket', player: A }]), mem = {}, call = tab(L, mem);
+    win.ARENA_NOTE_POCKET_PLAYER({ mem, event }); call();
+    assert.equal(L.getItem('arena.pocket.player'), A); }
+  // the page gives each tab one memory and passes the browser's storage events on
+  assert.match(html, /const whoMem = \{\}, noteWho = \(\) => window\.ARENA_NOTE_POCKET_PLAYER\(\{[^\n]*mem: whoMem \}\)/);
+  assert.match(html, /addEventListener\('storage', \(e\) => window\.ARENA_NOTE_POCKET_PLAYER\(\{ mem: whoMem, event: e \|\| \{ key: null \} \}\)\)/);
+});
+
+test('#8249 only the tab of the newest sign-in notes: a tab whose sign-in mark is an older one, or none where the browser has one, writes nobody', () => {
+  const at = html.indexOf('window.ARENA_NOTE_POCKET_PLAYER = ');
+  const win = {}; new Function('window', html.slice(at, html.indexOf('\n    };\n', at) + 7))(win);
+  const tabOf = (mark) => { const T = store(); T.setItem('arena.player.seed', PA); if (mark) T.setItem('arena.pocket.signin', mark); return T; };
+  const note = (L, T) => { win.ARENA_NOTE_POCKET_PLAYER({ L, T, pocket: { owns: () => true }, mem: {} }); return L.getItem('arena.pocket.player'); };
+  const browser = (mark, noted = null) => { const L = kept([{ hex: PA, from: 'pocket', player: A }]); if (mark) L.setItem('arena.pocket.signin', mark); if (noted) L.setItem('arena.pocket.player', noted); return L; };
+  // the next player signed in (the browser's mark is his): the earlier player's tab, its wallet frame answering only now, writes nothing - over no note and over the next player's
+  assert.equal(note(browser('m2'), tabOf('m1')), null, 'an older sign-in\'s tab noted its player');
+  assert.equal(note(browser('m2', B), tabOf('m1')), B, 'an older sign-in\'s tab replaced the player signed in now');
+  assert.equal(note(browser('m2'), tabOf(null)), null, 'a tab without a mark noted where the browser has one');
+  assert.equal(note(browser(null), tabOf('m1')), null, 'after a log out the tab of the sign-in before noted');
+  // the newest sign-in's own tab notes, also over another's note; a browser and tab that both have no mark (a page from before this one) as before
+  assert.equal(note(browser('m2'), tabOf('m2')), A);
+  assert.equal(note(browser('m2', B), tabOf('m2')), A);
+  assert.equal(note(browser(null), tabOf(null)), A);
+});
+

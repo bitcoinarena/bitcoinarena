@@ -49,15 +49,15 @@ test('a seat that took the notes and failed to pay is asked again with the same 
   assert.equal(r.kept().length, 0);
 });
 
-function prepare({ parts, rows, known = () => true, confirmed = () => false }) {
+function prepare({ parts, rows, known = () => true, confirmed = () => false, loads = new Map([[B, { status: 'OPEN', allows: { deposit: true, join: true } }]]) }) {
   const a = HTML.indexOf('    window.ARENA_PREPARE_FUNDS = async');
   const code = HTML.slice(a, HTML.indexOf('\n    };\n', a) + 7);
   const asked = [];
-  const window = { sessionStorage: { getItem: () => 'seed' }, ARENA_WALLET_BALANCE: { parts }, ARENA_LOBBY_ROWS: rows, ARENA_BROWSER_STORE: () => ({}),
+  const window = { ARENA_FED_LOADS: loads, sessionStorage: { getItem: () => 'seed' }, ARENA_WALLET_BALANCE: { parts }, ARENA_LOBBY_ROWS: rows, ARENA_BROWSER_STORE: () => ({}),
     ARENA_LOCK_WASM: async () => ({ default: async () => {}, LockClient: 'LC' }), ARENA_ROW_NODES: () => ['http://s1'],
     ARENA_EXCHANGE_INTO: async (o) => { asked.push(o); return { ok: true, msat: String(o.needMsat), from: A, ms: 1 }; } };
-  const ARENACLIENT = { toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => 'seed', rememberedInvite: () => 'inv', federationIsKnown: known, federationConfirmed: (_s, f) => confirmed(f) };
-  pageFunction(PAGE, ['window', 'ARENACLIENT', 'crypto'], [code], '')(window, ARENACLIENT, { getRandomValues: (u) => u });
+  const ARENACLIENT = { toHex: (u) => Buffer.from(u).toString('hex'), tabSeed: () => 'seed', rememberedInvite: () => 'inv', federationIsKnown: known, federationConfirmed: (_s, f) => confirmed(f), roundKnown: async () => ({ ok: true }) };
+  pageFunction(PAGE, ['window', 'ARENACLIENT', 'crypto', 'location'], [code], '')(window, ARENACLIENT, { getRandomValues: (u) => u }, { origin: 'https://page.example' });
   return { window, asked };
 }
 const fixedRow = (id, fed, close) => ({ id, joinable: true, free: false, entryCloseMs: close, contract: { federationId: Uint8Array.from(Buffer.from(fed, 'hex')), stakeMsat: 100000n } });
@@ -80,4 +80,23 @@ test('a federation of the soonest round already holds the stake: nothing is move
   const p = prepare({ parts: [{ federation: A, sats: 1000, merging: 0, arriving: 0 }, { federation: B, sats: 500, merging: 0, arriving: 0 }], rows: [fixedRow('r1', B, 2000)] });
   await p.window.ARENA_PREPARE_FUNDS();
   assert.equal(p.asked.length, 0);
+});
+
+test('kanban #8017: nothing is moved ahead into a federation whose record allows no deposit or no join, or was not read or not verified', async () => {
+  const o = { parts: [{ federation: A, sats: 1000, merging: 0, arriving: 0 }], rows: [fixedRow('r1', B, 2000)] }, at = (x) => new Map([[B, x]]);
+  for (const [what, loads] of [['HALTED', at({ status: 'HALTED', allows: { deposit: false, join: false } })], ['held by a newer word', at({ status: 'OPEN', heldBy: 'HALTED', allows: { deposit: false, join: false } })],
+    ['no deposit', at({ status: 'OPEN', allows: { deposit: false, join: true } })], ['unverified', at({ status: 'unverified', allows: { deposit: true, join: true } })], ['not read yet', undefined], ['not in it', new Map()]]) {
+    const p = prepare({ ...o, loads: loads ?? null }); await p.window.ARENA_PREPARE_FUNDS(); assert.equal(p.asked.length, 0, what);
+    assert.ok(!p.window.ARENA_PREPARE_FUNDS.lastMs, 'the next lobby answer looks again');
+  }
+});
+
+test('kanban #8017: a pressed join hands no notes over for a federation whose record allows no join; an OPEN one over its cover still does', async () => {
+  for (const [allows, sent] of [[{ deposit: false, join: false }, 0], [{ deposit: false, join: true }, 1]]) {
+    const r = exchangeRig({ siteSeats: SITE, seats: { 'http://s2': payingSeat({ [B]: '500000' }) } });
+    r.window.ARENA_FED_LOADS = new Map([[B, { status: 'OPEN', why: 'held', allows }]]);
+    const said = await r.exchange({ to: B, needMsat: 100000n, nodes: ['http://s2'] });
+    assert.equal(said.ok, sent === 1, said.why); assert.equal(r.log.filter((x) => x[0] === 'send').length, sent);
+    if (!sent) assert.match(said.why, /nothing was moved: held/);
+  }
 });

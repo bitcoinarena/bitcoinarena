@@ -52,11 +52,11 @@ function join({ taken = [], seatSays = () => null, peerSays = () => [] } = {}) {
 }
 const settle = () => later(5);
 test('the board read ahead is the entry\'s: nothing of the day is asked after the tap, and the round\'s seats alone are waited for', async () => {
-  const w = join({ taken: [0] }); w.ahead(); w.ahead(); await settle(); assert.equal(w.reads, 4, 'four seats, once'); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 4); assert.deepEqual(w.joined, [1]); assert.equal(JSON.stringify(w.clients[0].roundSeats.map((c) => [c.need, c.of.length])), '[[5,7],[5,7]]');
-  await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 11, 'one entry uses it, the next asks all seats');
+  const w = join({ taken: [0] }); w.ahead(); w.ahead(); await settle(); assert.equal(w.reads, 5, 'five seats, once: as many as a run needs (kanban #6092)'); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 5); assert.deepEqual(w.joined, [1]); assert.equal(JSON.stringify(w.clients[0].roundSeats.map((c) => [c.need, c.of.length])), '[[5,7],[5,7]]');
+  await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 12, 'one entry uses it, the next asks all seats');
 });
 test('no board ahead, one still on its way, or one older than half an hour: read at the entry as before', async () => {
-  const w = join(); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 7); w.ahead(); await settle(); assert.equal(w.reads, 11); w.now += 1800001; await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 18); w.ahead(); await w.ARENA_HOSTED_GO(R); assert.ok(w.reads >= 25, String(w.reads)); assert.equal(w.joined.length, 3);
+  const w = join(); await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 7); w.ahead(); await settle(); assert.equal(w.reads, 12); w.now += 1800001; await w.ARENA_HOSTED_GO(R); assert.equal(w.reads, 19); w.ahead(); await w.ARENA_HOSTED_GO(R); assert.ok(w.reads >= 25, String(w.reads)); assert.equal(w.joined.length, 3);
 });
 test('another tab played since: the seats refuse, the board is read again and the next attempt is entered, once', async () => {
   const taken = [], w = join({ taken, seatSays: (e) => (e.attempt === 0 ? 'that player already holds attempt 0 of this day round' : null) }); w.ahead(); await settle(); taken.push(0); await w.ARENA_HOSTED_GO(R); assert.deepEqual(w.joined, [0, 1]);

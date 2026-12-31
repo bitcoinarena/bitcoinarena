@@ -10,6 +10,8 @@
 // for - and nothing here mints any of them.
 // A PAYING ROUND OPENS ONLY ON A SIGNER NODE THAT REACHES A FEDERATION (RULED 2026-09-25): this file's paying-round
 // daemons get the lock fixture's port - the test federation, two gateways, zero base fee. Contracts unchanged.
+import { isBuiltIn } from '../src/headers.js';
+import { BOOTSTRAP_HINTS } from '../src/bootstrap-hints-compiled.js';
 import './held-games-3967.js';   // kanban #3967: the page has read its games (signed manifests, census listing)
 import { lockPort, bondedChainSlot, bondedChainFor } from '../../arena-node/test/lock-fixture.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -124,6 +126,13 @@ test('two daemons hold the round, and the page joins the one the URL names', asy
       'two providers on one address are one source');
     assert.equal(joined.chain.bonds.length, 1);
     assert.equal(joined.advert.signedAdvert, ADVERT);
+    assert.deepEqual(joined.chain.moreHeaders(joined.chain.headers.map((h) => h.tag)), [], 'a list of plain http addresses gets no built-in node (kanban #8019)');
+    // kanban #8019: the built-in nodes the draw left out, and no other, are handed beside pageRead
+    const over = (u, o) => fetch(String(u).replace('https://a.example', `http://127.0.0.1:${a.port}`).replace('https://b.example', `http://127.0.0.1:${b.port}`), o);
+    const far = await joinFromQuery(`?round=${toHex(rid)}&node=https://a.example,https://b.example&bond=https://a.example/bond&advert=${ADVERT}`, { fetcher: over });
+    const drawn = far.chain.headers.map((h) => h.tag), more = far.chain.moreHeaders(drawn).map((h) => h.tag);
+    assert.equal(more.length, BOOTSTRAP_HINTS.length - drawn.filter(isBuiltIn).length);
+    assert.ok(more.every((t) => isBuiltIn(t) && !drawn.includes(t)), more.join(' '));
   } finally { await a.close(); await b.close(); }
 });
 
@@ -337,7 +346,8 @@ test('the page joins a named round and still invents none', () => {
   // (The one-time blwp.* to arena.* movenames it once more before all of these: storage-move.test.js.)
   // (and the frame script of #4406, 7c6659865, puts the login page's store in place of the browser's under the same name: it reads no key)
   const pageAfterMove = page.replace(/<script id="arena-storage-move">[\s\S]*?<\/script>/, '').replace(/<script id="arena-frame">[\s\S]*?<\/script>/, '');
-  assert.equal((pageAfterMove.match(/localStorage/g) || []).length, 3, 'the page names localStorage outside vault(), the seed keeper and ARENA_BROWSER_STORE (every preference, cache and connection goes through that door)');
+  // (and once where the pocket's row gets its player's name, kanban #8249: the same two stores as the seed keeper's)
+  assert.equal((pageAfterMove.match(/localStorage/g) || []).length, 4, 'the page names localStorage outside vault(), the seed keeper, the pocket\'s row and ARENA_BROWSER_STORE (every preference, cache and connection goes through that door)');
   // THE ONE DOOR, FROM THE FIRST PAINT ON: defined in the first-paint script, so even the splash's game-name lookup uses it
   assert.match(page, /window\.ARENA_BROWSER_STORE = function \(\) \{ try \{ return window\.localStorage; \}/, 'the browser\'s own store is not the one named helper');
   assert.match(page, /const browserStore = window\.ARENA_BROWSER_STORE;/, 'the console\'s store is not that helper');

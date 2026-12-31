@@ -19,7 +19,7 @@ const html = readFileSync(PAGE, 'utf8');
 const a = html.indexOf('          const committedTo = (eid) => {');
 const b = html.indexOf('          // THE ENTRY THE LOCK IS NAMED IN', a);
 assert.ok(a > 0 && b > a, 'committedTo is in the page');
-const liftCommitted = pageFunction(PAGE, ['ARENACLIENT', 'vault', 'named', 'seed', 'player', 'whose', 'window'], html.slice(a, b), '; return committedTo;');
+const liftCommitted = pageFunction(PAGE, ['ARENACLIENT', 'vault', 'named', 'seed', 'player', 'whose', 'window', 'stakeLock'], html.slice(a, b), '; return committedTo;');
 
 // a browser storage with a quota: key + value characters, as a browser counts them
 function quotaStore(cap) {
@@ -47,7 +47,7 @@ test('#3086 under #365\'s cause: the storage that kept the old note and refused 
   // the join: the record refused (#365)
   assert.equal(PL.saveCollect(V, { roundIdHex: rid, round, invite, nodes: NODES, seed: SEED }), false, 'the record is refused');
   // then the seats commit the entry: the page's committedTo writes its note
-  const AC = { toHex, fromHex, encodeRoundContract, markLockCommitted: () => true };
+  const AC = { toHex, fromHex, encodeRoundContract, seatCommittedLock: () => true };
   const win = { sessionStorage: S };
   const committedTo = liftCommitted(AC, () => V, { roundIdHex: rid, federation: invite, nodes: NODES, round }, SEED, { order: 0, pubkey: new Uint8Array(33) }, {}, win);
   committedTo(fromHex(eid));

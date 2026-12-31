@@ -8,7 +8,12 @@
 // Now: a running recovery is waited for, never doubled; a cut one is resumed from its store, never emptied; one recovery of a tab at a time.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { pointText } from '../src/restore-point.js';
 import { openPlayerWallet, walletStoreFor, walletSecretFor, markSeedRecover } from '../src/page-lock.js';
+import { FIRST_BESIDE_MS } from '../src/recovery-turn.js';
+import { inviteForGuardians } from '../../arena-node/src/invite.js';
+import { noteInvite, forgetGuardianInvites } from '../src/guardian-invites.js';
 
 const INVITE = 'fed11qgqpw9thwvaz7te3xgmjuvpwxqhrzw' + 'q'.repeat(20);
 const toHex = (b) => Buffer.from(b).toString('hex');
@@ -136,18 +141,47 @@ function federations(plan) {
   };
   return { LC: { recover: read('recover'), join: read('join') }, plan, events, most, began: (f) => events.filter((e) => e.name === toHex(f).slice(0, 2) && e.how !== 'done') };
 }
+// THE GUARDIANS AS A QUESTION SEES THEM: each federation's invite names four; says(fed, i): 'answers' (a result), 'error' (an error answer), 'mute' (opens, says nothing),
+// 'dead' (never opens) or 'refused' (fails at once). `afterS`: how long an answer is on its way, a number or (fed) => number
+const inviteOf = (fed, n = 4) => inviteForGuardians(fed, Array.from({ length: n }, (_, i) => ({ url: `wss://g${i}.f${toHex(fed).slice(0, 2)}.example/`, peer: i })));
+function guardianSockets(says, afterS = 0) {
+  const made = [];
+  class Socket {
+    constructor(url) {
+      const [, i, fed] = /g(\d+)\.f([0-9a-f]{2})\./.exec(url);
+      Object.assign(this, { fed, how: says(fed, Number(i)), closed: false, sent: [] }); made.push(this);
+      if (this.how !== 'dead') queueMicrotask(() => { if (this.how === 'refused') this.onerror?.({}); else this.onopen?.({}); });
+    }
+    send(text) {
+      const q = JSON.parse(text); this.sent.push(q);
+      if (this.how === 'mute') return;
+      const body = this.how === 'error' ? { error: { code: -32601, message: 'no such method' } } : { result: 7 };
+      const say = () => { if (!this.closed) this.onmessage?.({ data: JSON.stringify({ jsonrpc: '2.0', id: q.id, ...body }) }); };
+      const wait = typeof afterS === 'function' ? afterS(this.fed) : afterS;
+      if (wait) setTimeout(say, wait * 1000); else queueMicrotask(say);
+    }
+    close() { this.closed = true; }
+  }
+  return { Socket, made };
+}
+function useSockets(t, sockets) {
+  const was = globalThis.WebSocket; globalThis.WebSocket = sockets.Socket; t.after(() => { globalThis.WebSocket = was; });
+  return sockets;
+}
 async function world(t, plan) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000_000_000 });
   const L = tab(); markSeedRecover(L, toHex(SEED));
   const F = federations(plan), t0 = Date.now(), now = () => Math.round((Date.now() - t0) / 1000);
-  const open = (M, fed, storage = L) => {
+  // a federation that brings no slice does not answer its guardians' question either, unless the case says so
+  const asked = useSockets(t, guardianSockets((f, i) => plan[f]?.guardians?.[i] ?? (plan[f]?.everyS === null ? 'dead' : 'answers')));
+  const open = (M, fed, storage = L, invite = inviteOf(fed)) => {
     const o = { state: 'waiting', at: null, steps: [] };
-    M.openPlayerWallet({ federationId: fed, invite: INVITE, seed: SEED, LockClient: F.LC, storage, onStep: (s) => o.steps.push(s) }).then((w) => { o.state = 'open'; o.at = now(); o.wallet = w; }, (e) => { o.state = 'refused'; o.at = now(); o.error = e; });
+    M.openPlayerWallet({ federationId: fed, invite, seed: SEED, LockClient: F.LC, storage, onStep: (s) => o.steps.push(s) }).then((w) => { o.state = 'open'; o.at = now(); o.wallet = w; }, (e) => { o.state = 'refused'; o.at = now(); o.error = e; });
     return o;
   };
   const pass = async (s) => { await settle(); for (let i = 0; i < s; i++) { t.mock.timers.tick(1000); await settle(); } };
   const start = (f) => F.began(f).map((e) => e.s - t0 / 1000);
-  return { L, F, M: await page(), open, pass, now, start };
+  return { L, F, M: await page(), open, pass, now, start, asked };
 }
 
 test('kanban #7016: a silent federation opened first does not keep today\'s wallet shut', async (t) => {
@@ -233,6 +267,30 @@ test('kanban #7016: the federation the player is in is read before the older one
   assert.deepEqual([W.start(X), W.start(Y), W.start(Z)], [[0], [50], [100]]); assert.equal(y.state, 'open'); assert.equal(W.F.most.n, 1);
 });
 
+// The silent read is under way before the player's federation is asked for: it kept the turn for its 180 s, and today's wallet (a read of 60 s) was open after 240 s
+for (const [name, askS, named] of [['asked 5 s after it', 5, false], ['asked 30 s after it', 30, false], ['named first, asked after 20 s, past the time its place is kept', 20, true]]) {
+  test(`kanban #7016: a silent restore already under way does not hold the federation the player is in: ${name}`, async (t) => {
+    const W = await world(t, { 81: { slices: 9, everyS: null }, 82: { slices: 6, everyS: 10 }, 83: { slices: 3, everyS: 10 } });
+    if (named) W.M.restoreFirst(W.L, Y);
+    W.open(W.M, X); const z = W.open(W.M, Z); await W.pass(askS);
+    const y = W.open(W.M, Y); if (!named) W.M.restoreFirst(W.L, Y);
+    await W.pass(420);
+    console.log('  FACTS:', JSON.stringify({ x: W.start(X), y: [y.state, y.at, W.start(Y)], z: [z.state, z.at, W.start(Z)], most: W.F.most }));
+    assert.equal(W.start(X).length, 1); assert.ok(W.start(X)[0] < askS, 'the silent read was not under way');
+    assert.equal(y.state, 'open'); assert.ok(y.at <= Math.max(askS, W.start(X)[0] + FIRST_BESIDE_MS / 1000) + 61, `today's wallet opened at ${y.at} s, asked for at ${askS} s`);
+    assert.equal(z.state, 'open'); assert.ok(W.start(Z)[0] >= LIMIT, `an older one that waits began at ${W.start(Z)} s, beside the silent one`);
+    assert.deepEqual([W.F.most['81'], W.F.most['82'], W.F.most['83'], W.F.most.n], [1, 1, 1, 2]);
+  });
+}
+
+test('kanban #7016: the first one does not start beside another wallet of its own federation, nor a second time', async (t) => {
+  const W = await world(t, { 82: { slices: 9, everyS: null } }), other = id(0x85); markSeedRecover(W.L, toHex(other));
+  W.M.restoreFirst(W.L, Y);
+  W.M.openPlayerWallet({ federationId: Y, invite: INVITE, seed: other, LockClient: W.F.LC, storage: W.L }).catch(() => {});
+  await W.pass(30); W.open(W.M, Y); await W.pass(LIMIT - 40);
+  assert.deepEqual(W.start(Y), [0]); await W.pass(20); assert.equal(W.start(Y).length, 2);
+});
+
 test('kanban #7016: after a reload in the middle it is first again, though an older one is opened earlier, and goes on where it stood', async (t) => {
   const W = await world(t, { 81: { slices: 9, everyS: null }, 82: { slices: 8, everyS: 10 } });
   W.M.restoreFirst(W.L, Y); W.open(W.M, Y); W.open(W.M, X); await W.pass(35);
@@ -270,6 +328,57 @@ test('kanban #7016: a page that slept gives the running restore its time again b
   assert.deepEqual(W.start(Y), [], 'the turn passed the moment the page woke');
   await W.pass(LIMIT + 2);
   assert.equal(W.start(Y).length, 1);
+});
+
+// ---- A SLOW LINE IS NOT A SILENT FEDERATION: two reads of one tab share the line, and a healthy one may bring its next slice late
+const F1 = FIRST_BESIDE_MS / 1000;
+
+test('kanban #7016: three changes of the player\'s federation start at most two reads', async (t) => {
+  // every read is silent; the guardians of the player's own federations answer: they are the measure that the line does
+  const silent = { slices: 9, everyS: null }, own = { ...silent, guardians: ['answers', 'answers', 'answers', 'answers'] }, W = await world(t, { 81: { ...silent }, 82: { ...own }, 83: { ...own }, 85: { ...own } }), V = id(0x85);
+  W.open(W.M, X); await W.pass(5);
+  const name = (fed) => { W.open(W.M, fed); W.M.restoreFirst(W.L, fed); };
+  name(Y); await W.pass(F1 + 5); name(Z); await W.pass(F1 + 5); name(V); await W.pass(5);
+  W.M.restoreFirst(W.L, Z); await W.pass(1); W.M.restoreFirst(W.L, V); await W.pass(1);
+  assert.ok(W.now() < LIMIT, `the case is over at ${W.now()} s, the silent ones have lost no turn yet`);
+  assert.equal(W.start(Y).length, 1, 'the player\'s federation was not read beside the silent one');
+  assert.deepEqual([W.F.most.n, W.start(Z), W.start(V)], [2, [], []]);
+});
+
+test('kanban #7016: a read that moves every 20 s is not taken for silent', async (t) => {
+  const W = await world(t, { 81: { slices: 6, everyS: 20 }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  await W.pass(200);
+  assert.deepEqual([W.start(X), W.start(Y), y.state, W.F.most.n], [[0], [120], 'open', 1]);
+});
+
+test('kanban #7016: a read that has moved holds the player\'s federation for twice its longest gap', async (t) => {
+  const gap = Math.round(F1 * 0.75), later = Math.round(F1 * 1.25), W = await world(t, { 81: { slices: 4, everyS: gap }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  W.F.plan['81'].everyS = later;      // the first slice after `gap`, every later one in `later`
+  await W.pass(gap + 3 * later + 40);
+  assert.deepEqual([W.start(Y), y.state, W.F.most.n], [[gap + 3 * later], 'open', 1]);
+});
+
+test('kanban #7016: a read without any slice holds the player\'s federation for FIRST_BESIDE_MS', async (t) => {
+  const W = await world(t, { 81: { slices: 9, everyS: null }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  await W.pass(F1 + 40);
+  assert.ok(F1 >= 35, `${F1} s: a slow line brings its first slices later than that`);
+  assert.deepEqual([W.start(Y), y.state], [[F1], 'open']);
+});
+
+test('kanban #7016: the percent does not change its federation while the player\'s own is read', async (t) => {
+  const W = await world(t, { 81: { slices: 9, everyS: null }, 82: { slices: 9, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  await W.pass(F1 + 3);
+  assert.equal(W.start(Y).length, 1); W.F.plan['81'].wake(10);      // both move now, X three seconds after each slice of Y
+  const named = [];
+  for (let i = 0; i < 70; i++) { await W.pass(1); if (y.state !== 'open') named.push(W.M.recoveryNow().federation); }
+  assert.ok(named.length > 40, `${named.length} s watched`);
+  assert.deepEqual([...new Set(named)], [toHex(Y)]);
+  while (y.state !== 'open') await W.pass(1);
+  assert.equal(W.M.recoveryNow().federation, toHex(X), 'the player\'s is there: the one that reads on is named');
 });
 
 // ---- A READ THAT WAS GIVEN UP: the page's merge waits some seconds for a kept phrase's wallet, then lets its phrase go (forgetPhraseWallets) while the read runs on, and asks again minutes later
@@ -387,4 +496,241 @@ test('kanban #7016: the page names the lobby\'s federation, and the one of the r
   window.ARENA_WALLET_RESTORING(own); window.ARENA_WALLET_RESTORING(''); assert.deepEqual(said, []);
   window.ARENA_WALLET_RESTORING(old); await settle();
   assert.deepEqual(said, ['first 81', 'open 81']);
+});
+
+// ---- kanban #7016: A SLOW LINE IS NOT A SILENT FEDERATION. The lock client drops a slice after 30 s and more and asks again, so below about 49 KB/s the first slices
+// come after 135 to 165 s. Before its first slice a read is silent for the player's federation only when its guardians, asked once, do not answer.
+
+test('kanban #7016: guardians that answer while no slice ever comes keep the turn for its whole limit', async (t) => {
+  const W = await world(t, { 81: { slices: 9, everyS: null, guardians: ['answers', 'answers', 'answers', 'answers'] }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  await W.pass(LIMIT + 40);
+  assert.deepEqual([W.start(Y), y.state, W.F.most.n], [[LIMIT], 'open', 2]);
+});
+
+for (const [name, guardians, at] of [['two of four dead: silent', ['dead', 'dead', 'answers', 'answers'], F1], ['two of four refused: silent', ['refused', 'refused', 'answers', 'answers'], F1],
+  ['one of four dead: it answers', ['dead', 'answers', 'answers', 'answers'], LIMIT], ['errors are answers too', ['error', 'error', 'error', 'mute'], LIMIT], ['open and mute: silent', ['mute', 'mute', 'mute', 'mute'], F1]]) {
+  test(`kanban #7016: a read without any slice, its guardians ${name}`, async (t) => {
+    const W = await world(t, { 81: { slices: 9, everyS: null, guardians }, 82: { slices: 3, everyS: 10 } });
+    W.open(W.M, X); await W.pass(1); const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+    await W.pass(LIMIT + 40);
+    assert.deepEqual([W.start(Y), y.state], [[at], 'open']);
+  });
+}
+
+test('kanban #7016: the guardians are asked, the player\'s own beside them, only while another read waits, not again after a verdict, and every socket is closed', async (t) => {
+  const W = await world(t, { 81: { slices: 9, everyS: null, guardians: ['answers', 'answers', 'answers', 'answers'] }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(100);
+  assert.equal(W.asked.made.length, 0, 'asked although nobody waits');
+  const y = W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  await W.pass(LIMIT + 40);
+  assert.deepEqual([W.asked.made.map((s) => s.fed), W.asked.made.every((s) => s.closed), y.state], [['81', '81', '81', '81', '82', '82', '82', '82'], true, 'open']);
+});
+
+test('kanban #7016: the question is asked 20 s before the player\'s federation would be read beside', async (t) => {
+  const W = await world(t, { 81: { slices: 9, everyS: null }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  await W.pass(F1 - 22); assert.equal(W.asked.made.length, 0);
+  await W.pass(3); assert.equal(W.asked.made.length, 8);
+});
+
+test('kanban #7016: federationAnswers: what counts as an answer, and every socket closed', async (t) => {
+  const { federationAnswers } = await import('../src/federation-answers.js');
+  const ask = async (guardians, invite = inviteOf(X, guardians.length)) => {
+    const G = guardianSockets((f, i) => guardians[i]);
+    const a = await federationAnswers(invite, { WebSocketCtor: G.Socket, waitMs: 40 });
+    assert.ok(G.made.every((s) => s.closed), 'a socket left open');
+    return a;
+  };
+  assert.equal(await ask(['error', 'error', 'error', 'dead']), true);
+  assert.equal(await ask(['mute', 'mute', 'mute', 'mute']), false);
+  assert.equal(await ask(['answers', 'answers', 'dead', 'dead']), false);
+  assert.equal(await ask(['answers', 'answers', 'answers', 'answers', 'answers', 'dead', 'dead']), true);
+  assert.equal(await ask(['answers', 'answers', 'answers', 'answers', 'dead', 'dead', 'dead']), false);
+  // no question can be put: it counts as answered
+  // as the measure (the player's own federation) a doubt is no answer
+  for (const [invite, more] of [[inviteOf(X), {}], ['fed11nonsense', { WebSocketCtor: guardianSockets(() => 'answers').Socket }], [undefined, { WebSocketCtor: guardianSockets(() => 'answers').Socket }],
+    [inviteOf(X), { WebSocketCtor: class { constructor() { throw new Error('refused by the page\'s policy'); } } }]]) assert.equal(await federationAnswers(invite, { ...more, waitMs: 40, inDoubt: false }), false);
+  assert.equal(await federationAnswers(inviteOf(X), {}), true);
+  assert.equal(await federationAnswers('fed11nonsense', { WebSocketCtor: guardianSockets(() => 'dead').Socket, waitMs: 40 }), true);
+  assert.equal(await federationAnswers(undefined, { WebSocketCtor: guardianSockets(() => 'dead').Socket, waitMs: 40 }), true);
+  assert.equal(await federationAnswers(inviteOf(X), { WebSocketCtor: class { constructor() { throw new Error('refused by the page\'s policy'); } }, waitMs: 40 }), true);
+});
+
+test('kanban #7975: only guardians a verified record names are counted: neither a false list nor an invite with one that is down makes a federation silent', async (t) => {
+  const { federationAnswers } = await import('../src/federation-answers.js');
+  const { noteInvite, forgetGuardianInvites } = await import('../src/guardian-invites.js');
+  t.after(forgetGuardianInvites);
+  const ask = async (invite, says) => {
+    const G = guardianSockets((f, i) => says[i] ?? 'dead');
+    return [await federationAnswers(invite, { WebSocketCtor: G.Socket, waitMs: 40 }), G.made.length];
+  };
+  const real = inviteOf(X), three = ['dead', 'answers', 'answers', 'answers'];
+  const others = inviteForGuardians(X, Array.from({ length: 9 }, (_, i) => ({ url: `wss://g${i + 10}.f${toHex(X).slice(0, 2)}.example/`, peer: i + 10 })));
+  const one = inviteForGuardians(X, [{ url: `wss://g0.f${toHex(X).slice(0, 2)}.example/`, peer: 0 }]);
+  forgetGuardianInvites(); noteInvite(others);
+  assert.deepEqual(await ask(real, three), [false, 13], 'no record read yet: every noted one is asked');
+  noteInvite(real, { nominal: 4 });
+  assert.deepEqual(await ask(real, three), [true, 4], 'nine that do not exist, named by an invite nobody checked');
+  assert.deepEqual(await ask(one, three), [true, 4], 'an invite that names one guardian, and that one down');
+  assert.deepEqual(await ask(real, ['dead', 'dead', 'answers', 'answers']), [false, 4], 'its own majority is silent');
+  forgetGuardianInvites(); noteInvite(real); noteInvite(one, { nominal: 4 });
+  assert.deepEqual(await ask(one, three), [true, 4], 'a record that names one of four says nothing of the others');
+  forgetGuardianInvites(); const seven = inviteOf(X, 7), says = ['dead', 'dead', 'answers', 'answers', 'answers', 'answers', 'answers'];
+  noteInvite(seven); noteInvite(real, { nominal: 7 });
+  assert.deepEqual(await ask(seven, says), [true, 7], 'a record that names four of seven, two of the four down: five of seven answer');
+});
+
+// ONE LINE, SHARED: two slices of about 1.1 MB asked for at once, each dropped and asked again after its limit (its bytes so far are lost), as the lock client does it
+// `how` the older wallet is read: 'fresh' from nothing, 'point' from a restore point, 'reload' going on from its kept rows on a later page (no row before its first slice)
+async function line(t, kbs, afterS, how = 'fresh', asleep = null) {
+  const W = await world(t, {}), TIMEOUTS = [45, 45, 75, 105, 135], SLICE = 1100, live = new Map(), out = { most: 0 };
+  useSockets(t, guardianSockets(() => 'answers', afterS));   // the guardians answer through the same full line
+  const row = (at, n) => two(at) + two(n) + '0000';
+  const read = (from) => (invite, fedHex, secret, st, point = 0) => new Promise((ok) => {
+    const name = fedHex.slice(0, 2), total = { 81: 40, 82: 20 }[name];
+    out[name].began = W.now();
+    const kept = new Map(JSON.parse(st.entries())).get('ff0021'); let at = 0;
+    if (from === 'join' && kept) at = parseInt(kept.slice(0, 2), 16);
+    else { st.put('2f', '01'); st.put('31', '0003010100'); st.put('ff0021', row(0, total)); if (from === 'point') { at = point; st.put('ff0021', row(at, total)); } }
+    live.set(name, { st, ok, total, at, next: at, got: new Set(), req: [] });
+  });
+  Object.assign(W.F.LC, { recover: read('recover'), join: read('join'), recoverFromPoint: read('point') });
+  const open = (fed) => { const name = toHex(fed).slice(0, 2); out[name] = {}; const o = W.open(W.M, fed); out[name].o = o; };
+  if (how === 'point') W.M.useRestorePoints({ save: async () => true, load: async ({ federation }) => ({ heard: true, point: federation === toHex(X) ? { n: 10, open: [], g: 1, rules: 1 } : null }) });
+  open(X);
+  if (how === 'reload') { await W.pass(2); live.get('81').st.put('ff0021', row(4, 40)); live.clear(); W.M = await page(); open(X); }
+  for (let s = 0; s < 12000; s++) {
+    if (s === 5) { W.M.restoreFirst(W.L, Y); open(Y); }
+    if (s === asleep?.at) { t.mock.timers.tick(asleep.for * 1000); await settle(); }   // the page slept just before a slice
+    await settle(); t.mock.timers.tick(1000); await settle();
+    for (const r of live.values()) while (r.req.length < 2 && r.next < r.total) r.req.push({ i: r.next++, got: 0, age: 0, tries: 0 });
+    const all = [...live.values()].flatMap((r) => r.req), share = kbs / (all.length || 1); out.most = Math.max(out.most, live.size);
+    for (const [name, r] of [...live]) {
+      for (const q of r.req) { q.got += share; q.age += 1; if (q.got >= SLICE) r.got.add(q.i); else if (q.age >= TIMEOUTS[Math.min(q.tries, 4)]) { q.got = 0; q.age = 0; q.tries += 1; } }
+      r.req = r.req.filter((q) => !r.got.has(q.i));
+      while (r.got.has(r.at)) { r.at += 1; r.st.put('ff0021', row(r.at, r.total)); }
+      if (r.at >= r.total) { live.delete(name); out[name].readEnd = W.now(); r.ok({ balanceMsat: async () => 0n }); }
+    }
+    await settle();
+    if (!live.size && s > 60) break;
+  }
+  const seen = (n) => ({ began: out[n].began, readEnd: out[n].readEnd, state: out[n].o.state, at: out[n].o.at });
+  return { most: out.most, x: seen('81'), y: seen('82') };
+}
+
+// [KB/s, X open no later than, Y open no later than]: measured with this line model and this clock under the rule before kanban #7016, one read after the other
+for (const [kbs, xAt, yAt, afterS = 5] of [[30, 3280, 4920], [36, 3040, 4560], [48, 2720, 4080], [50], [74], [200], [30, 3280, 4920, 20], [36, 3040, 4560, 20], [48, 2720, 4080, 20]]) {
+  test(`kanban #7016: on a line of ${kbs} KB/s, the guardians' answer ${afterS} s on its way, both wallets open as one after the other, nothing is refused`, async (t) => {
+    const r = await line(t, kbs, afterS);
+    console.log('  FACTS:', JSON.stringify({ kbs, ...r }));
+    assert.deepEqual([r.x.state, r.y.state, r.most], ['open', 'open', 1]);
+    assert.ok(r.y.began >= r.x.readEnd, 'the player\'s federation was read beside a healthy read');
+    if (xAt) assert.ok(r.x.at <= xAt && r.y.at <= yAt, `open at ${r.x.at} and ${r.y.at} s`);
+  });
+}
+
+// A READ THAT STARTS IN THE MIDDLE writes where it starts at once: that is no slice, and no measure of its pace
+for (const how of ['fresh', 'point', 'reload']) for (const kbs of [30, 36, 48, 74]) {
+  test(`kanban #7016: read ${how} on a line of ${kbs} KB/s: a healthy read keeps its turn`, async (t) => {
+    const r = await line(t, kbs, 5, how);
+    console.log('  FACTS:', JSON.stringify({ how, kbs, ...r }));
+    assert.deepEqual([r.x.state, r.y.state, r.most], ['open', 'open', 1]);
+  });
+}
+
+test('kanban #7016: the player\'s own invite names one guardian of four and that one is down: the whole federation is asked, a dead one holds 60 s', async (t) => {
+  t.after(forgetGuardianInvites); noteInvite(inviteOf(Y));
+  const W = await world(t, { 81: { slices: 9, everyS: null, guardians: mute }, 82: { slices: 3, everyS: 10, guardians: ['dead', 'answers', 'answers', 'answers'] } });
+  W.open(W.M, X); await W.pass(1); W.open(W.M, Y, W.L, inviteOf(Y, 1)); W.M.restoreFirst(W.L, Y);
+  await W.pass(LIMIT + 40);
+  assert.deepEqual(W.start(Y), [F1]);
+});
+
+// ONE QUESTION DOES NOT JUDGE FOR GOOD (kanban #7016): silence counts only when the player's own federation, asked at the same moment, answers.
+const mute = ['mute', 'mute', 'mute', 'mute'], answers = ['answers', 'answers', 'answers', 'answers'], refused = ['refused', 'refused', 'refused', 'refused'];
+async function turnWorld(t, x, y) {
+  const W = await world(t, { 81: { slices: 9, everyS: null, guardians: x }, 82: { slices: 3, everyS: 10, guardians: y } });
+  W.open(W.M, X); await W.pass(1); W.open(W.M, Y); W.M.restoreFirst(W.L, Y);
+  return W;
+}
+
+test('kanban #7016: a page that slept while the guardians were asked has no verdict, and they are asked again', async (t) => {
+  const W = await turnWorld(t, mute, answers);
+  await W.pass(40); assert.ok(W.asked.made.length > 0, 'nothing was asked');
+  W.F.plan['81'].guardians = answers;                         // from here every question would be answered
+  for (const s of W.asked.made) s.onclose?.({});              // the sleep cuts the sockets
+  t.mock.timers.tick(60_000); await settle(); const woke = W.now();
+  await W.pass(LIMIT + 40);
+  assert.ok(W.start(Y)[0] >= woke + LIMIT - 1, `the federation that answers was taken for silent: began at ${W.start(Y)} s, woke at ${woke} s`);
+});
+
+test('kanban #7016: offline for a moment while the guardians are asked: no verdict, asked again', async (t) => {
+  const W = await turnWorld(t, refused, refused);
+  await W.pass(42); W.F.plan['81'].guardians = answers; W.F.plan['82'].guardians = answers;
+  await W.pass(LIMIT + 40);
+  assert.deepEqual(W.start(Y), [LIMIT]);
+});
+
+test('kanban #7016: neither federation answers: no verdict, the read keeps its whole limit, asked again each time', async (t) => {
+  const W = await turnWorld(t, mute, mute);
+  await W.pass(LIMIT + 40);
+  assert.deepEqual(W.start(Y), [LIMIT]);
+  const rounds = W.asked.made.length / 8;
+  assert.ok(rounds >= 3 && rounds <= 5, `${rounds} rounds of questions`);   // one at a time, 20 s after the last one ended
+  assert.ok(W.asked.made.every((s) => s.closed), 'a socket left open');
+});
+
+test('kanban #7016: the player\'s own federation answers only at the second question: that verdict counts', async (t) => {
+  const W = await turnWorld(t, mute, mute);
+  await W.pass(60); W.F.plan['82'].guardians = answers;
+  await W.pass(LIMIT);
+  assert.deepEqual([W.start(Y), W.asked.made.length], [[90], 16]);
+});
+
+test('kanban #7016: the player\'s own federation answers only after 6 s (a full line): no verdict, a dead one holds its whole limit', async (t) => {
+  const W = await turnWorld(t, mute, answers);
+  useSockets(t, guardianSockets((f) => (f === '81' ? 'mute' : 'answers'), (f) => (f === '82' ? 6 : 0)));
+  await W.pass(LIMIT + 40);
+  assert.deepEqual(W.start(Y), [LIMIT]);
+});
+
+// A SHORT SLEEP OF THE PAGE IS NO PACE: the time of a slice counts from the slice before it, not from the waking
+for (const kbs of [30, 36]) for (const at of [140, 155, 159, 310, 320]) for (const d of [15, 30]) {
+  test(`kanban #7016: on a line of ${kbs} KB/s, the page asleep ${d} s at ${at}: both wallets still open`, async (t) => {
+    const r = await line(t, kbs, 5, 'fresh', { at, for: d });
+    console.log('  FACTS:', JSON.stringify({ kbs, at, d, ...r }));
+    assert.deepEqual([r.x.state, r.y.state, r.most], ['open', 'open', 1]);
+  });
+}
+for (const asleep of [0, 60]) test(`kanban #7016: the page asleep ${asleep} s, the first slice 5 s after it woke, the next ones 120 s apart: a healthy read keeps its turn`, async (t) => {
+  const W = await world(t, { 81: { slices: 5, everyS: null, guardians: ['answers', 'answers', 'answers', 'answers'] }, 82: { slices: 3, everyS: 10 } });
+  W.open(W.M, X); await W.pass(1); W.M.restoreFirst(W.L, Y); W.open(W.M, Y); await W.pass(100);
+  if (asleep) { t.mock.timers.tick(asleep * 1000); await settle(); }
+  W.F.plan['81'].wake(5); W.F.plan['81'].everyS = 120;
+  await W.pass(540);
+  assert.equal(W.F.most.n, 1);
+});
+
+for (const where of ['the relay', 'the other copy in this browser']) test(`kanban #7016: a page closed between the first row (0) and the jump to its point from ${where}: the jump is no pace, the later page keeps the turn`, async (t) => {
+  const W = await world(t, {}), row = (a) => two(a) + two(40) + '0000', began = {}; let n = 0;
+  useSockets(t, guardianSockets(() => 'answers', 5));
+  const go = (how) => (inv, fed, sec, st) => new Promise(() => {
+    const name = fed.slice(0, 2); began[name] ??= []; began[name].push([how, W.now()]);
+    if (name !== '81') return;
+    if ((n += 1) === 1) { st.put('2f', '01'); st.put('31', '0003010100'); st.put('ff0021', row(0)); return; }
+    let at = 10; st.put('ff0021', row(at));
+    const s = () => { at += 1; st.put('ff0021', row(at)); if (at < 20) setTimeout(s, 100000); }; setTimeout(s, 100000);
+  });
+  Object.assign(W.F.LC, { recover: go('recover'), join: go('join'), recoverFromPoint: go('point') });
+  const point = { n: 10, open: [], g: 1, rules: 1 }, relayed = where === 'the relay';
+  W.M.useRestorePoints({ save: async () => true, load: async ({ federation }) => ({ heard: true, point: relayed && federation === toHex(X) ? point : null }) });
+  const short = (b) => createHash('sha256').update(b).digest('hex').slice(0, 16);
+  if (!relayed) W.L.setItem(`arena.wallet.pocketpoint.${toHex(X).slice(0, 16)}.${short(walletSecretFor(SEED, X))}`, pointText(point));
+  W.open(W.M, X); await W.pass(2);
+  assert.equal(began['81']?.[0]?.[0], 'point');
+  W.M = await page(); W.open(W.M, X); await W.pass(3); W.M.restoreFirst(W.L, Y); W.open(W.M, Y);
+  await W.pass(500);
+  console.log('  FACTS:', JSON.stringify(began));
+  assert.equal(began['82'], undefined);
 });

@@ -25,6 +25,7 @@
 import * as W from './sync-wallet.js';
 import { decodePageCheck, pageStateOf, pageStateLine, STATE } from './page-check.js';
 import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
+import { setKnownSources, isKnownSource } from './headers.js';
 import { gatherHints } from './bootstrap.js';
 import { phraseFromSeed, seedFromPhrase, newShortWallet } from './bip39.js';
 import { rememberLogin, recallLogin, forgetLogin, idbKv } from './remember-login.js';   // kanban #4887
@@ -71,10 +72,11 @@ export const FED_AHEAD_MS = 120000;
 // nodes known by then; the list comes back only after the last, and never over a node tapped or picked.
 export const CHAIN_TRIES = 3, CHAIN_RETRY_MS = 2000;
 let checkedCensus = null;   // kanban #4531: the census this visit checked against the chain (entries), for the federation records
+export const NO_KNOWN_WORDS = 'None of the nodes this page knows answers. Please try again in a minute.';   // kanban #7064
 export const LIGHT_KEY = 'arena.verify.light';
 export const LIGHT_KEPT_MS = 24 * 3600 * 1000;
 const ownMemo = new Map();   // kanban #4531: this page's own-directory check, once per file set
-const NODES_KEY = 'arena.verify.nodes';
+const NODES_KEY = 'arena.verify.nodes.2';   // kanban #7064: the lists kept before the rule of the known nodes are not read
 const LOGO_DATA = 'data:image/webp;base64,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';
 const CHOSEN_KEY = 'arena.verify.chosen';
 const FINGERPRINTS_GITHUB = 'https://github.com/arena-verify/arena-verify.github.io/blob/main/FINGERPRINTS.md';   // kanban #4531
@@ -85,7 +87,7 @@ const NODE_ASK_MS = 6000, SLOW_PING_MS = 2000;
 // servers (two of them open it with the password), the money is the federation's ecash recovered from the seed on any node, and each
 // round is run by its drawn nodes and hosted by one of them
 export const HOME_BASE_TEXT = 'Your home base is where you open the arena: your lobby, your wallet and your balance. Your account is not tied to it: your wallet\'s encrypted backup is held by several nodes and your money by the federation, not by the node - switch your home base anytime with Change node, and your wallet is recovered there from its backup. Each round is run by a group of nodes and hosted by one of them, whatever your home base.';
-const CENSUS_KEY = 'arena.verify.census';   // kanban #4531: the census this page last checked against the chain, { height, network, keys, atMs }
+const CENSUS_KEY = 'arena.verify.census.2';   // kanban #4531: the census this page last checked against the chain, { height, network, keys, atMs }
 const CENSUS_KEPT_MS = 6 * 3600 * 1000;   // kanban #4530: the node the player chose on the testnet page, { node, endpoint }
 const VERIFIED_KEY = 'arena.verify.files';
 const MESSAGE_MOST = 64 * 1048576;
@@ -756,6 +758,9 @@ export async function holdWallet(seed, { locks = navLocks(), kept = store, onBus
 
 function startLogin() {
   const localOk = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) || location.protocol === 'file:';
+  // kanban #7064: a chain counts only when a node this page knows holds it - its built-in nodes and those it kept after a checked census
+  let keptNodes = []; try { keptNodes = JSON.parse(store.get(NODES_KEY) || '[]'); } catch { keptNodes = []; }
+  setKnownSources(keptNodes, { local: localOk });
   $('trust').textContent = TRUST_SENTENCE;
   $('limit').textContent = PEERS_LIMIT;
   $('where').textContent = `This page: ${location.protocol === 'file:' ? 'a local file' : location.origin}`;
@@ -820,8 +825,10 @@ function startLogin() {
   let justCreated = false;
   // THE WALLET THIS PAGE HAS JUST MADE (kanban #6019), when: marked in the first hand-over, once - gone with a reload, and never for typed-in words or a wallet found again. A page left
   // open longer than a quarter of an hour marks nothing
-  let newWalletMs = 0, seedMade = null;
-  const takeNewWallet = () => { const at = newWalletMs, now = Date.now(); newWalletMs = 0; return at && now >= at && now - at < 900000 ? { made: now } : {}; };
+  let newWalletMs = 0, seedMade = null, madeAgain = false;
+  // the mark belongs to the wallet it was set for: a create of another one that ends while this one signs in says nothing about this one (kanban #5414)
+  const madeNow = (w) => newWalletMs > 0 && !!seedMade && !!w && hex(seedMade) === hex(w);
+  const takeNewWallet = (w) => { if (!madeNow(w)) return {}; const at = newWalletMs, now = Date.now(), again = madeAgain; newWalletMs = 0; return !again && now >= at && now - at < 900000 ? { made: now } : {}; };
   const rememberKv = (() => { try { return idbKv(); } catch { return null; } })();
   // kanban #4894: the evidence book - what this page or a node's guard caught, reported until a seat holds it, resumed at every visit
   const evidence = createEvidenceBook({ kv: (() => { try { return evidenceKv(); } catch { return null; } })() });
@@ -1165,7 +1172,11 @@ function startLogin() {
       if (!best.li.classList.contains('suggested')) { best.li.classList.add('suggested'); statusOf(best.n); best.li.insertBefore(homeTag(), best.li.querySelector('.ping')); }
       suggested = true; arrange();
     };
-    const shown = () => say('nodes-state', `${rows.size} node(s)${keys ? ', checked against the Bitcoin chain' : ', checking them against the Bitcoin chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
+    const shown = () => {
+      const none = waited && !keys && !known();   // kanban #7064: these words are read, not behind the info sign
+      say('nodes-state', none ? NO_KNOWN_WORDS : `${rows.size} node(s)${keys ? ', checked against the Bitcoin chain' : ', checking them against the Bitcoin chain…'}. Your choice is kept in this browser; "Change node" is always at the top.`);
+      $('nodes-state').className = none ? 'mute' : 'mute hidden';
+    };
     const statusOf = (n) => {
       const r = rows.get(n.node); if (!r) return;
       const l = lights.get(n.node);
@@ -1250,6 +1261,9 @@ function startLogin() {
       }
       return l;
     };
+    // THE CHECK WAITS FOR A NODE THIS PAGE KNOWS (kanban #7064): the hosts a link names are asked and listed, but alone they start nothing
+    let due = false, waited = false;
+    const known = () => localOk || [...facts.values()].some((f) => isKnownSource(f.endpoint));
     const ask = (endpoint) => {
       if (seen.has(endpoint) || unusableHere(endpoint, { localOk, skipQuick: true })) return;
       seen.add(endpoint);
@@ -1257,10 +1271,11 @@ function startLogin() {
       // (over 2 s marked "slow"); one that does not answer within 6 s and that this browser knew is listed as "offline"
       nodeFacts({ endpoint }, { localOk, ms: NODE_ASK_MS }).then((f) => {
         if (!f) { offlineRow(endpoint); return; }
-        if (facts.has(f.node)) return;
+        // a known address's answer replaces another host's that named the same node key
+        if (facts.has(f.node) && (isKnownSource(facts.get(f.node).endpoint) || !isKnownSource(f.endpoint))) return;
         facts.set(f.node, f); verifiedAt.set(f.node, f.endpoint); T(`node ${hostName(f.endpoint)} answered`);
         render(f); lightOf(f);
-        if (!chainDone && facts.size >= 2) checkChain();
+        if (!chainDone && known() && (facts.size >= 2 || due)) checkChain();
       });
     };
     const offlineRow = (endpoint) => {
@@ -1280,6 +1295,7 @@ function startLogin() {
         T(`census checked against the chain: ${ch.ok ? 'height ' + ch.height : ch.why}`);
         if (!ch.ok || ch.network !== TESTNET_DEV.network) {
           if (keys) return;
+          if (!ch.ok && !known()) { chainP = null; return; }   // kanban #7064: a tap before a known node answered - its answer starts the check
           // kanban #4901: tried again with the nodes known by then; the list never comes back over a node tapped or picked
           if (!ch.ok && ++chainTries < CHAIN_TRIES) return new Promise((r) => setTimeout(r, CHAIN_RETRY_MS)).then(() => { chainP = null; return checkChain(); });
           if (picked || tapped) return;
@@ -1298,9 +1314,16 @@ function startLogin() {
     for (const e of [...(chosen ? [chosen.endpoint] : []), ...extra, ...kept.map((k) => k.endpoint)]) ask(e);
     // more nodes from what the asked ones know (bootstrap answers), in the background
     gatherHints({ kept: [...seen], compiled: BOOTSTRAP_HINTS, localOk, need: 3, budgetMs: 2000, askMs: 1500, compiledAlways: true }).then((g) => { for (const e of g.nodes) ask(e); });
-    setTimeout(() => { if (!chainDone && facts.size) checkChain(); }, 1500);
+    for (const h of BOOTSTRAP_HINTS) ask(h.endpoint);   // kanban #7064: the known nodes are asked at once
+    setTimeout(() => { due = true; if (!chainDone && facts.size && known()) checkChain(); }, 1500);
+    setTimeout(() => {   // kanban #7064: the asking time is over and no known node answered
+      waited = true;
+      if (keys || known()) return;
+      if (homeRun) { show('nodes-step'); crumb('find'); }
+      shown(); progress(null);
+    }, NODE_ASK_MS);
     // the census in the background when it came from this browser: a node no longer in it disappears
-    if (census) setTimeout(() => { chainDone = false; chainP = null; if (facts.size) checkChain(); }, 2500);
+    if (census) setTimeout(() => { chainDone = false; chainP = null; if (facts.size && known()) checkChain(); }, 2500);
     // kanban #4735: kept only once the census was checked (keys), and only its nodes - never the unchecked hosts of a ?node= link
     setTimeout(() => { if (keys) store.set(NODES_KEY, JSON.stringify([...facts.values()].filter((f) => keys.has(f.node)).slice(0, 32).map((n) => ({ endpoint: n.endpoint, node: n.node, operator: n.operatorId })))); }, 8000);
   };
@@ -1498,7 +1521,7 @@ function startLogin() {
     // before). The page still moves only when all four files are the signed ones, and nothing of the wallet is sealed or handed over before
     // that is known; what runs beside the check only reads. The bar counts the steps that are done
     const steps = []; let done = 0, stopped = false;
-    const step = (p) => { steps.push(p); p.catch(() => {}).then(() => { done++; if (!stopped) progress(Math.round(100 * done / (steps.length + 1)), `Checking that ${nodeName(n.endpoint)} is safe (${done} of ${steps.length} done)…`); }); return p; };
+    const step = (p) => { steps.push(p); p.catch(() => {}).then(() => { done++; if (!stopped && seed === who) progress(Math.round(100 * done / (steps.length + 1)), `Checking that ${nodeName(n.endpoint)} is safe (${done} of ${steps.length} done)…`); }); return p; };
     const guardP = Promise.all(['verify-sw.js', 'verify-sw.html'].flatMap((path) => [`/app/${c.bundle}/${path}`, `/site/${path}`].map((at) => step(fileOk(`${base}${at}`, path, at)))));
     // kanban #4708: this page's own public routes (daily.json testnet.alt: a seat the census names by a tailnet path -> its public host), for the lobby there
     const altP = step((async () => { try { const r = await fetch('daily.json', { cache: 'no-store' }); const d = r.ok ? await r.json() : null; return d && d.testnet && d.testnet.alt && typeof d.testnet.alt === 'object' ? d.testnet.alt : {}; } catch { return {}; } })());
@@ -1507,17 +1530,25 @@ function startLogin() {
     // guardians; their signed records are read from the verified nodes and the OPEN one of lowest load is handed over (an invite only - the
     // app reads the records again and checks the invite names that federation). At most FED_PICK_MS a read; none found, none handed
     const fedP = step(federationForHandover([...verifiedAt.values()]));
-    const print = (await sha256(seed)).slice(0, 16), who = seed;
+    // this run is for the wallet signed in now (kanban #5414): the form stays open while it checks, and a second sign-in replaces `seed`. After every wait a run for a wallet no longer signed in
+    // ends, saying nothing (the other sign-in's own run speaks), so nothing of one wallet goes anywhere on what was answered about another
+    const who = seed, print = (await sha256(who)).slice(0, 16);
+    if (seed !== who) return;
     // a wallet this browser does not know may run on a pocket elsewhere (kanban #5414): where it matters, the relay is asked before its seed goes anywhere; no answer, and he stays here
-    const runs = pocket && pocket.on ? await step(walletSays({ asked: pocketAsked, made: newWalletMs > 0, note: store.get(POCKET_RUNS_KEY + print), chromium: isChromium(), says: (ms) => pocketSaid.says(who, ms), tell: () => pocketSaid.tell(who) })) : { on: false };
+    const note = store.get(POCKET_RUNS_KEY + print);   // a wallet this browser notes as running elsewhere (old) is never "made now": it is asked for like any other
+    const runs = pocket && pocket.on ? await step(walletSays({ asked: pocketAsked, made: madeNow(who) && note !== 'old', note, chromium: isChromium(), says: (ms) => pocketSaid.says(who, ms), tell: () => pocketSaid.tell(who) })) : { on: false };
+    if (seed !== who) return;
     if (runs.note) store.set(POCKET_RUNS_KEY + print, runs.note);
     if (runs.stop) { stopped = true; progress(null); stateBad(runs.stop); return; }
     const pocketOn = runs.on;
     const pocketP = pocketOn ? step(pocketForNode({ base, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) })) : null;
     if (!(await guardP).every(Boolean)) {
+      if (seed !== who) return;
       stopped = true; progress(null); stateBad(`${nodeName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
     }
+    if (seed !== who) return;
     const [alt, federation] = await Promise.all([altP, fedP]);
+    if (seed !== who) return;
     // kanban #4895: with the pocket flag the node gets NO seed and NO wallet connection (handoverWallet; kanban #5086 / ruling 16263: the ticket's
     // player key - the claim key - never reaches the hoster) - the wallet goes sealed, now with its federation, for the wallet frame of this origin.
     // The faucet welcome still comes (kanban #4895 part 4): the lobby receives it into the tab's pocket wallet and hands it at once to the main
@@ -1527,15 +1558,17 @@ function startLogin() {
     let free = pocketOn && POCKET_PAUSED.includes(POCKET_SWITCH.testnet4) ? 'paused' : null;
     if (pocketOn && !free) {
       const pf = await pocketP;
+      if (seed !== who) return;
       T(`#5412 ${pf.on ? `the pocket: round ${pf.round.slice(0, 8)} runs protocol ${pf.protocol}` : `no pocket at this node: ${pf.why}`}`);
       if (!pf.on) {
         const other = skipped ? null : await pocketNodeElsewhere({ nodes: [...verifiedAt].filter(([k]) => k !== n.node && (!censusKeys || censusKeys.has(k))).map(([node, endpoint]) => ({ node, endpoint })),
           check: async (x) => { const l = await checkPick(x, { localOk, network: listNetwork, light: true }); if (!l.ok) return l; const own = await checkOwnDirectory(new Map(ownFiles().filter((f) => l.files.has(f)).map((f) => [f, l.files.get(f)])), location.href); return own.ok ? l : own; }, fits: (b) => pocketForNode({ base: b, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) }) });
+        if (seed !== who) return;
         if (other) { stopped = true; T(`#6586 on to ${hostName(other.n.endpoint)}, whose rounds a pocket can pay`); picked = other.n; checked = other.c; return goNodeSite({ skipped: true }); }
         free = 'norounds';
       }
     }
-    const fresh = takeNewWallet();
+    const fresh = takeNewWallet(who);
     // none named just now: the one this wallet was last handed over with, else the one only an unproven record speaks against (kanban #7094)
     if (federation) store.set(LAST_FEDERATION_KEY + print, federation);
     let walletFed = federation || store.get(LAST_FEDERATION_KEY + print) || fedHeld;
@@ -1544,8 +1577,10 @@ function startLogin() {
       const mainFed = keptFederation({ store, print, pick: federation, open: fedsRead, idOf: inviteFederationId, takes: takesDeposits });
       const at = mainFed.federation || walletFed; walletFed = mainFed.before || at;
       const pr = await pocket.prepare({ federation: at, before: mainFed.before, elsewhere: !!mainFed.elsewhere && !fresh.made, ...fresh }); if (!pr || !pr.ok) T(`#4895 the wallet was not sealed for the frame: ${(pr && pr.why) || 'no answer'}`);
+      if (seed !== who) return;
     }
-    const handover = { alt, ...(walletFed ? { federation: walletFed } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(seed), nwc, free }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
+    const unreadId = W.walletMarkOf(who).slice(0, 16);
+    const handover = { alt, ...(store.get(`arena.sync.unread.${unreadId}`) ? { unread: unreadId } : {}), ...(walletFed ? { federation: walletFed } : {}), ...handoverWallet({ on: pocketOn, seedHex: hex(who), nwc, free }), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
       nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}) };
@@ -1554,14 +1589,18 @@ function startLogin() {
     // the sha256 of the fragment goes with it (?h=): the node's page takes the fragment this page made and no other. The node learns nothing by it: with a seed
     // in it nobody can guess it, without one it holds only what the node may know
     const made = encodeURIComponent(JSON.stringify(handover)), h = await sha256(new TextEncoder().encode(made));
+    if (seed !== who) return;
     toNode(`${base}/site/verify-sw.html?h=${h}#arena-handover=${made}`);
   };
-  const signed = async (s, how) => {
+  const signed = async (s, how, unlocking = null, listed = null) => {
     if (nostrIn) nostrIn.close();
     if (!(seedMade && hex(seedMade) === hex(s))) newWalletMs = 0;   // signed in to another wallet than the one just made
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
     if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
+    // kanban #6131: the unlock after the words would be lost with the page - waited for 4 s from when the server list is there, at most 8 s in
+    // all (not after a log out meanwhile)
+    if (unlocking) { const after = (ms) => new Promise((res) => setTimeout(res, ms)); await Promise.race([unlocking, Promise.resolve(listed).then(() => after(4000), () => {}), after(8000)]); if (seed !== s) return; }
     // kanban #4895: the pairing popup hands the wallet to its opener's wallet frame and closes
     if (pocket && pocket.pairOnly) { pocket.pairOpener(); return; }
     // kanban #4895: the wallet sealed for the hand-over, its key in this origin's cookie (sealed again with the federation before the move)
@@ -1620,12 +1659,16 @@ function startLogin() {
         for (const t0 = Date.now(); ;) {
           if (kept) { fromKept = true; set = kept; kept = null; st.step('Connecting to your wallet backups…', `using the ${set.length} sync servers this device keeps for this account`); }
           else { fromKept = false; st.step('Finding your wallet backups…', 'finding the sync servers of this account'); set = await servers(); }
-          try { r = await W.signInPortableWallet({ name, pin, servers: set, ms: SIGNIN_PROBE_MS, onStep: (x, d) => st.step(x, d) }); break; }
+          try { r = await W.signInPortableWallet({ name, pin, servers: set, ms: SIGNIN_PROBE_MS, mark: W.keptWalletMark({ name, store }), onStep: (x, d) => st.step(x, d) }); break; }
           catch (e) {
             // kanban #5186: by the error's code, not its words (the words are for the player)
             const code = e && e.code, again = code === W.SIGNIN_CODE.TOO_FEW || code === W.SIGNIN_CODE.SILENT;
             if (e && e.detail) console.log(`[arena] #5186 sign-in: ${e.detail}`);
-            if (fromKept && (again || code === W.SIGNIN_CODE.NO_WALLET)) { W.forgetAccountServers({ name, store }); continue; }
+            // kanban #6131: kept servers can hold another wallet's records only - all servers are asked, once (where silent nodes leave it open:
+            // only at the player's next sign-in, no try is spent again by itself)
+            if (fromKept && (again || code === W.SIGNIN_CODE.NO_WALLET || code === W.SIGNIN_CODE.UNREAD)) { W.forgetAccountServers({ name, store }); if (!e.unheard) continue; }
+            // a wallet that moved left its old records there, with an old password or locked: the player's next sign-in asks all servers
+            else if (fromKept && [W.SIGNIN_CODE.LOCKED, W.SIGNIN_CODE.WAIT, W.SIGNIN_CODE.WRONG].includes(code)) W.forgetAccountServers({ name, store });
             if (!again || Date.now() - t0 > 60000) throw e;
             st.step(`Some of your wallet backups did not answer yet (a node may be restarting). Trying again in 5 seconds… (${Math.round((Date.now() - t0) / 1000)} s)`);
             await new Promise((res) => setTimeout(res, 5000));
@@ -1637,10 +1680,13 @@ function startLogin() {
         // kanban #4887: a wallet connection typed now that the backup does not hold yet is sealed into it (one setup ever); one kept is restored
         const newNwc = tn.uri && tn.uri !== r.nwc ? tn.uri : null;
         console.log(`[arena] wallet opened in ${Date.now() - t1} ms (${fromKept ? 'servers kept on this device' : 'servers found'})`);
+        // a wallet of 2 of 2 is never written anew (kanban #7982): no attempt, and no later try is promised (kanban #6131)
+        const write = r.needsReshare || newNwc, twoOnly = r.threshold === 2 && r.count === 2;
+        if (write && twoOnly) how = `Signed in. This wallet is kept on two nodes only, so ${newNwc ? 'your wallet connection was not saved in it' : 'its backup cannot be changed'}.`;
         // a re-share draws from the whole census: the seats are asked for it when the kept servers were used
-        if ((r.needsReshare || newNwc) && fromKept) { st.step('Finding your wallet backups…', 'finding the sync servers of this account'); set = await servers({ wait: false }); }
+        if (write && !twoOnly && fromKept) { st.step('Finding your wallet backups…', 'finding the sync servers of this account'); set = await servers({ wait: false }); }
         let keepSet = r.set;
-        if (r.needsReshare || newNwc) {
+        if (write && !twoOnly) {
           st.step(newNwc ? 'Saving your wallet connection in your encrypted backup…' : 'Refreshing your wallet backups…', newNwc ? 'saving the NWC link into the backup' : 're-sharing to a full set of sync servers');
           try { const rs = await W.resharePortableWallet({ name, pin, signedIn: r, servers: set, onStep: (x, d) => st.step(x, d), ...(newNwc ? { nwc: newNwc } : {}) });
             if (rs && Array.isArray(rs.set)) keepSet = rs.set;
@@ -1660,6 +1706,9 @@ function startLogin() {
       let t; const late = new Promise((_, no) => { t = setTimeout(() => no(new Error(`Signing in took too long (${SIGNIN_LIMIT_MS / 1000} seconds): your wallet backups did not answer. Please try again in a minute, or choose another node.`)), SIGNIN_LIMIT_MS); });
       const { r, how } = await Promise.race([work, late]).finally(() => clearTimeout(t));
       st.done('Signed in');
+      // kanban #6131: records under the name that could not all be read - kept for this wallet until a sign-in reads them or its words are typed
+      const unreadKey = `arena.sync.unread.${W.walletMarkOf(r.seed).slice(0, 16)}`;
+      if (r.unread) store.set(unreadKey, '1'); else store.del(unreadKey);
       signed(r.seed, how);
     }
     catch (e) { const m = String((e && e.message) || e); st.fail(m); stateBad(m); }
@@ -1690,7 +1739,8 @@ function startLogin() {
       step('Finding nodes to keep your wallet backup…', 'finding the sync servers');
       let made, found;
       try { found = await servers(); made = await W.createPortableWallet({ name, pin, seed: s, servers: found, fewOk: onTestnet(), onStep: step, nwc });
-        W.keepAccountServers({ name, store, servers: found, set: made.set }); }
+        W.keepAccountServers({ name, store, servers: found, set: made.set });
+        W.forgetWalletMark({ name, store }); }   // kanban #6131: a new wallet under this name - an old mark would refuse it
       catch (e) { if (e && e.detail) console.log(`[arena] #5186 create: ${e.detail}`); for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
       for (const li of list.querySelectorAll('li.now')) li.className = 'done';
       list.append(el('li', { cls: 'done', text: 'Account created' }));
@@ -1698,7 +1748,8 @@ function startLogin() {
       say('words-note', made.count < 3 ? `Test network: your wallet backup is kept on ${made.count} nodes, and ${made.threshold} of them are needed to open it. On the main network it is kept on at least 3 independent nodes.` : '');
       $('words-note').className = made.count < 3 ? 'note warn' : 'hidden';
       // kanban #6115: the wallet of an earlier press, found again - its seed, words and wallet connection, not this press's
-      if (!made.seed) { newWalletMs = madeMs; seedMade = w.seed; }
+      madeAgain = !!made.seed;   // found again, it may have been used elsewhere since the failed press: not sealed as new (kanban #5414)
+      if (!made.seed) { newWalletMs = madeMs; seedMade = w.seed; } else if (wordsMade.has(hex(made.seed))) { newWalletMs = madeMs; seedMade = made.seed; }
       if (made.seed) { nwc = made.nwc; showWords(made.seed, wordsMade.get(hex(made.seed)) || null); }
       else showWords(w.seed, w.words);
     } catch (e) { stateBad(String(e.message || e)); }
@@ -1733,7 +1784,14 @@ function startLogin() {
     if (!r || !r.ok) { say('signin-state', (r && r.why) || 'those are not the 12 or 24 words of a wallet'); return; }
     const tn = typedNwc(); if (tn.why) { stateBad(tn.why); return; }
     nwc = tn.uri;
-    signed(r.seed, 'Opened with your words.');
+    // kanban #6131: with a name typed, the owner key asks every record under it to unlock (those wrong passwords locked open again; signed()
+    // waits for that a moment before the page moves on). Only a server that takes it shows that this wallet has a record under this name -
+    // the browser fills the name in - and only then this device keeps which wallet it is; the next sign-in then asks all servers
+    const name = $('name').value.trim().toLowerCase(), named = !W.signInNameRefusal(name);
+    const onOwner = () => { W.keepWalletMark({ name, store, seed: r.seed }); W.forgetAccountServers({ name, store }); };
+    store.del(`arena.sync.unread.${W.walletMarkOf(r.seed).slice(0, 16)}`);
+    const listed = named ? servers() : null;
+    signed(r.seed, 'Opened with your words.', !named ? null : (async () => W.unlockPortableWallet({ name, seed: r.seed, servers: await listed, every: true, onOwner }))().catch((e) => console.log(`[arena] #6131 unlock after the words: ${(e && e.message) || e}`)), listed);
   };
   // LOGIN WITH NOSTR (kanban #7855, verify-nostr.js): it ends in a seed, which goes the way the words' seed goes; a new wallet's words are offered
   let nostrSteps = null, linked = null;   // the wallet link this device remembers for the very wallet the Nostr login gives
@@ -1761,6 +1819,20 @@ function startLogin() {
     $('notice').className = 'hidden';
   };
   const runApp = async () => {
+    const who = seed;   // kanban #5414: this run's wallet, as in goNodeSite - a run for a wallet no longer signed in ends after its next wait
+    // kanban #5414: the framed lobby hands the seed to its own frame, so a wallet that may run on a pocket is asked about first, as before the move to a node. chromium false: a framed lobby cannot
+    // run a pocket, whatever the browser is, so ?pocket=1 asks for nothing here
+    if (pocket && pocket.on && seed) {
+      const print = (await sha256(who)).slice(0, 16);
+      if (seed !== who) return;
+      const note = store.get(POCKET_RUNS_KEY + print);
+      const runs = await walletSays({ asked: false, made: madeNow(who) && note !== 'old', note, chromium: false, says: (ms) => pocketSaid.says(who, ms), tell: () => pocketSaid.tell(who) })
+        .catch(() => ({ stop: 'Your wallet cannot be checked right now. Your sats are safe. Try again in a moment.' }));
+      if (seed !== who) return;   // another sign-in began while the relay was asked: this one does not go on with a wallet nobody asked about
+      if (runs.note) store.set(POCKET_RUNS_KEY + print, runs.note);
+      const stop = runs.stop || (runs.on ? 'This wallet lives in this browser, but this window cannot open it. Open your login page in a normal browser window.' : null);
+      if (stop) { progress(null); stateBad(stop); return; }
+    }
     show('app-step');
     crumb('lobby'); $('create-steps').className = 'hidden';
     $('pin').value = '';
@@ -1770,26 +1842,30 @@ function startLogin() {
     if (fullCheck) fullCheck.then((f) => { if (!f.ok) { if (f.servedFile) reportServed(f.servedFile); say('notice', f.servedFile ? SERVED_FILE_NOTICE : `This node serves a file that is not in its signed release (${f.path || f.why}). Change node.`); $('notice').className = 'notice bad'; } });
     // the app's files, from this page's own directory, each held to the picked release's list before the frame gets its URL (ruling 12713 Q1)
     const own = await checkOwnDirectory(checked.files, location.href);
+    if (seed !== who) return;
     if (!own.ok) { launchError(picked, own); return; }
     say('bar-files', `${checked.verified} files verified at the node, ${own.checked} here`);
     // one wallet, one framed app (kanban #4415): this tab holds the wallet before the app gets its keys
     if (waiting) waiting.abort();
     if (held) { held.release(); held = null; }
     const stop = new AbortController(); waiting = stop;
-    const mine = seed;
+    const mine = who;
     const h = await holdWallet(mine, { signal: stop.signal, onBusy: () => { say('notice', WALLET_BUSY); $('notice').className = 'notice bad'; } });
     if (waiting === stop) waiting = null;
     if (!h.ok) return;
     if (seed !== mine || stop.signal.aborted) { h.release(); return; }
     held = h;
     if (h.waited) { say('notice', ''); $('notice').className = 'hidden'; }
-    fstore = await frameStore(seed);
+    const kept = await frameStore(who);
+    if (seed !== who) { h.release(); if (held === h) held = null; return; }
+    fstore = kept;
     frame = el('iframe', { sandbox: 'allow-scripts', title: 'Bitcoin Arena', referrerpolicy: 'no-referrer' });
     frame.src = new URL('index.html', location.href).href;
     $('app').replaceChildren(frame);
     // kanban #4859 (prepub K-02): this frame's line, bound to the app's own document (frameLink)
     if (link) link.close();
     link = frameLink(frame.contentWindow, { onMessage: (m) => fromFrame(m, link) });
+    link.wallet = who;   // kanban #5414: the one wallet this frame may be booted with
   };
   addEventListener('message', async (ev) => {
     // kanban #4501: the opener's confirm requests, handed to the frame as confirm-in with the browser's origin - nothing else of anyone else's
@@ -1802,7 +1878,8 @@ function startLogin() {
   const fromFrame = async (m, l) => {
     if (l !== link || !frame) return;
     const reply = (o) => l.send(o);
-    if (m.t === 'ready' && seed) l.boot({ t: 'boot', config: picked.config || {}, wallet: (pocket.on && (await pocketForNode({ base: (checked && checked.base) || picked.endpoint, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) })).on) ? { pocket: 1 } : { seed: hex(seed) },   /* kanban #5412 */ ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) }, m);   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
+    const who = l.wallet;
+    if (m.t === 'ready' && who && seed === who) l.boot({ t: 'boot', config: picked.config || {}, wallet: { seed: hex(who) },   /* kanban #5414: runApp starts no frame for a wallet that runs on a pocket */ ...(confirmRound && window.opener ? { confirm: confirmRound } : {}), ...(back ? { returned: back.returned, via: back.via } : {}) }, m);   // ruling 12713 Q1: config and wallet only; #4501: the confirmation's round
     else if (m.t === 'confirm-out') { const o = confirmRelayOut({ message: m, opener: window.opener, askers }); if (o) { try { window.opener.postMessage(o.data, o.origin); } catch { /* that window is gone */ } } }   // kanban #4501
     else if (m.t === 'store-get') reply({ t: 'store-value', key: m.key, value: await fstore.get(m.key), id: m.id ?? null });
     else if (m.t === 'store-put') reply({ t: 'store-done', key: m.key, ok: await fstore.put(m.key, m.value), id: m.id ?? null });

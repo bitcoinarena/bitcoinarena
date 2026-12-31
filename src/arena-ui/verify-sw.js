@@ -190,14 +190,15 @@ const ARENA_SW = (() => {
   const ed25519 = async (keyHex, sigB64, bytes) => { try { const k = await crypto.subtle.importKey('raw', unhexB(keyHex), { name: 'Ed25519' }, false, ['verify']); return await crypto.subtle.verify({ name: 'Ed25519' }, k, b64(sigB64), bytes); } catch { return false; } };
   const REFRESH_MS = 60000;
   let refreshing = null;
-  const refresh = (cfg, fetcher) => {
+  const refresh = (cfg, fetcher, ms) => {
     const t = cfg && cfg.trust;
     if (!t || !Array.isArray(t.keys) || !t.keys.length || !(Number(t.threshold) >= 1)) return Promise.resolve(null);
     if (Date.now() - (Number(cfg.refreshedAtMs) || 0) < REFRESH_MS) return Promise.resolve(null);
     if (refreshing) return refreshing;
     refreshing = (async () => {
       try {
-        const get = async (p) => { const r = await fetcher(new Request(self.location.origin + p, { method: 'GET', credentials: 'omit', cache: 'no-store', redirect: 'error' })); return r.ok ? new Uint8Array(await r.arrayBuffer()) : null; };
+        // silent twice is an answer that did not come (fetchFile, kanban #7540): nothing is taken, and it is asked again after REFRESH_MS
+        const get = async (p) => { const f = await fetchFile(fetcher, self.location.origin + p, ms, { cache: 'no-store' }); return f && f.r.ok ? new Uint8Array(f.bytes) : null; };
         const [sums, sigs, hashes] = await Promise.all([get('/release/sums'), get('/release/sums.sigs'), get('/release/page-hashes')]);
         await save({ ...cfg, refreshedAtMs: Date.now() });
         if (!sums || !sigs || !hashes) return null;
@@ -217,6 +218,35 @@ const ARENA_SW = (() => {
     })();
     return refreshing;
   };
+  // A NODE THAT FALLS SILENT IN THE MIDDLE (kanban #7540: neither the headers nor the body had a limit, the lobby stayed blank without a word):
+  // silence is `ms` without a new byte, counted anew at the headers and at every piece - a slow line that keeps sending is never cut. A silent
+  // ask is given up and asked once more from the start; silent again gives null. Nothing partial leaves here: all of the body, or nothing.
+  const SILENT_MS = 20000;
+  const fetchFile = async (fetcher, url, ms, how) => {
+    for (let ask = 0; ask < 2; ask++) {
+      const ac = typeof AbortController === 'function' ? new AbortController() : null;   // every service worker has it
+      let timer = null, silent = false, cut = () => {};
+      const quiet = new Promise((_, no) => { cut = no; });
+      quiet.catch(() => 0);
+      const beat = () => { if (typeof setTimeout !== 'function') return; clearTimeout(timer); timer = setTimeout(() => { silent = true; cut(new Error('silent')); if (ac) ac.abort(); }, ms); };
+      const heard = (p) => Promise.race([p, quiet]);
+      try {
+        beat();
+        const r = await heard(fetcher(new Request(url, { method: 'GET', credentials: 'omit', redirect: 'error', ...how, ...(ac ? { signal: ac.signal } : {}) })));
+        if (!r.ok) return { r };
+        beat();
+        if (!r.body) return { r, bytes: await heard(r.arrayBuffer()) };
+        const reader = r.body.getReader(), parts = [];
+        for (;;) { const { done, value } = await heard(reader.read()); if (done) break; if (value.byteLength) beat(); parts.push(value); }
+        const all = new Uint8Array(parts.reduce((n, p) => n + p.byteLength, 0));
+        parts.reduce((at, p) => { all.set(p, at); return at + p.byteLength; }, 0);
+        return { r, bytes: all.buffer };
+      } catch (e) {
+        if (!silent) throw e;
+      } finally { if (timer !== null) clearTimeout(timer); }
+    }
+    return null;
+  };
   /** The answer for one request of the scope: { response } served, or stopped. `fetcher` the network. */
   const answer = async (request, { fetcher = fetch, config = null, files = true, ...opts } = {}) => {
     let why_ = null;
@@ -229,7 +259,8 @@ const ARENA_SW = (() => {
     const cfg = config || await load();
     if (!cfg || !cfg.files) { const why = 'this browser has no verified release for this node - open it through the login page'; if (!nav) return stop(why); await tell({ t: 'arena-sw-stop', path: rel, why }); return reloginPage(rel); }   // kanban #5129
     const want = cfg.files[rel];
-    const again = async () => { if (opts.refreshed) return null; const next = await refresh(cfg, fetcher); return next && (!want || !next.files[rel] || next.files[rel].sha256 !== want.sha256) ? answer(request, { fetcher, config: next, files, ...opts, refreshed: true }) : null; };
+    const silentMs = Number(opts.silentMs) || SILENT_MS;
+    const again = async () => { if (opts.refreshed) return null; const next = await refresh(cfg, fetcher, silentMs); return next && (!want || !next.files[rel] || next.files[rel].sha256 !== want.sha256) ? answer(request, { fetcher, config: next, files, ...opts, refreshed: true }) : null; };
     if (!want) return (await again()) || stop('the signed release does not list this file');
     // A FILE VERIFIED BEFORE IS SERVED FROM THIS BROWSER (kanban #4531, measured on seat 2's /site/: a reload took 3.4-5.7 s to the page's
     // DOMContentLoaded - every file fetched again with no-cache and hashed): kept by its sha256 in Cache Storage, and hashed again before it
@@ -240,9 +271,12 @@ const ARENA_SW = (() => {
     if (store) { try { const hit = await store.match(key); if (hit) { const b = await hit.arrayBuffer(); if (b.byteLength === want.size && await sha256(b) === want.sha256) { bytes = b; r = hit; } } } catch { bytes = null; } }
     const fromCache = !!bytes;
     if (!bytes) {
-      try { r = await fetcher(new Request(url.href, { method: 'GET', credentials: 'omit', cache: 'default', redirect: 'error' })); } catch (e) { return down(`the node did not answer (${(e && e.message) || e})`); }
+      let file;
+      try { file = await fetchFile(fetcher, url.href, silentMs, { cache: 'default' }); } catch (e) { return down(`the node did not answer (${(e && e.message) || e})`); }
+      if (!file) return down('the node fell silent');   // kanban #7540
+      r = file.r;
       if (!r.ok) return down(`the node answered ${r.status}`);
-      bytes = await r.arrayBuffer();
+      bytes = file.bytes;
       const got = await sha256(bytes);
       // kanban #4894: no signature by the node navigated to, no bytes; a signed answer the list does not name is kept as evidence
       const signed = await signedBy(r.headers.get(SIGNED_HEADER), { node: cfg.node, origin: self.location.origin, path: base + rel, bodyHash: got, nowMs: Date.now() });

@@ -11,9 +11,11 @@
 //   CLOSED    its successor holds everything
 //   unverified  no record that stands: shown, and nothing about it is taken on trust
 import { majorityThenGrace, COMPARE_GRACE_MS, checkedTipFor } from './committee.js';
-import { verifyFederationRecords, newestRecord, loadReserveOf, splitSignedRecord, FEDERATION_STATUS } from '../../arena-protocol/src/federation-record.js';
+import { verifyFederationRecords, newestRecord, loadReserveOf, splitSignedRecord, federationRecordId, FEDERATION_STATUS } from '../../arena-protocol/src/federation-record.js';
 import { networkOf } from '../../arena-protocol/src/constants.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { censusKnown, roundKnown } from './census-known.js';
 import { MAINNET_CLOCKS } from '../../arena-protocol/src/federation-slash.js';
 import { readInvite } from '../../arena-node/src/invite.js';
 import { readWithOneRetry, answerJsonUpTo } from './reread.js';
@@ -66,6 +68,29 @@ function refusedRestrictive(bytes, fid) {
 }
 
 /**
+ * THE HEIGHT OF A REFUSED RECORD THAT f+1 OF THE LISTED NODES SIGNED, else null (kanban #8017). f = floor((n - 1) / 3) of the known nominal n, so at
+ * least one honest guardian said it. A record can be refused here for this round's census alone (above the height bound, a signer not in it), so no
+ * census is asked: each listed node's signature over the record's id, each node once.
+ */
+// The first listed node's signature that is wrong ends the record's reading: a gathered record holds none, so one made up costs one check and seats that
+// answer first with made-up ones cannot use up the reads the genuine word needs
+const LISTED_WORD_CHECKS_MAX = 64;   // the records of one federation whose signatures one read checks
+function listedSignedHeight(bytes, fid, nodes, verify) {
+  const { record, signatures } = splitSignedRecord(bytes);
+  const need = Math.floor(((knownFederation(fid)?.nominal ?? nodes.length) - 1) / 3) + 1;
+  const id = federationRecordId(record), signed = new Set();
+  for (const sig of signatures) {
+    const node = bytesToHex(sig.nodePubkey);
+    if (!nodes.includes(node) || signed.has(node)) continue;
+    let good = false; try { good = verify(sig.signature, id, sig.nodePubkey) === true; } catch { good = false; }
+    if (!good) return null;
+    signed.add(node);
+    if (signed.size >= need) return record.height;
+  }
+  return null;
+}
+
+/**
  * THE FEDERATION'S STATUS AS THIS CLIENT CAN STAND BEHIND IT. `census` is the entries of a census this client checked
  * (with their advertisements); `verify` BIP-340. Answers { status, allows, signers, height, from, why }.
  */
@@ -108,11 +133,13 @@ function alarmMarkOf(fid, a) {
  */
 // `guardianKeysOf(fidHex)` (optional): the federation config's guardian keys when the page holds that config (its lock client's
 // guardians().keys) - every record of that federation is then held to them (verifyFederationRecord guardianKeys, kanban #2603)
+// `guardianNodesOf(fidHex)`: the nodes whose signature counts for that federation, null = every census entry that names it (kanban #8017, known-federations.js)
 // ONE FEDERATION'S RECORDS ARE JUDGED TOGETHER (kanban #2604, feedback #038): every row of a federation from every seat of this read goes
 // through verifyFederationRecords at once - without the config, no record stands on its own nominal (a one-node record over a genuine 7 of 7
 // HALTED or CLOSED one was the newest and read OPEN). `tip` / `censusHeight`: the height bound (CENSUS_TIP_SLACK).
-export async function federationStatuses({ nodes, census, verify, fetcher = fetch, only = null, guardianKeysOf = null, tip = null, censusHeight = null }) {
-  const verified = new Map(), refused = new Map(), failed = [], alarms = new Map(), firsts = new Map(), restrictive = new Map();
+export async function federationStatuses({ nodes, census, verify, fetcher = fetch, only = null, guardianKeysOf = null, guardianNodesOf: signersOf = guardianNodesOf, tip = null, censusHeight = null }) {
+  const verified = new Map(), refused = new Map(), failed = [], alarms = new Map(), firsts = new Map(), restrictive = new Map(), standing = new Map();
+  const signedWords = new Map();             // fid with a list -> [{ says, height }], refused records its guardians signed
   const seen = new Map();                    // fid -> Map(record hex -> [seat])
   // AND UP TO THE TIP THIS PAGE CHECKED (the test network, 2026-12-25: the login page's round had a census 1,310 blocks old, so every seat's newest record stood above census height plus
   // slack, none was taken, and a new wallet was handed over without a federation): the slack stands in for a tip nobody knows; a chain two sources agreed on is one
@@ -203,7 +230,9 @@ export async function federationStatuses({ nodes, census, verify, fetcher = fetc
   }
   for (const [fid, byHex] of seen) {
     const hexes = [...byHex.keys()];
-    const verdicts = verifyFederationRecords(hexes.map(hexToBytes), { census, verify, inviteFederationId, guardianKeys: keysOf(fid), tip: bound });
+    const verdicts = verifyFederationRecords(hexes.map(hexToBytes), { census: guardianCensus(fid, census, signersOf), verify, inviteFederationId, guardianKeys: keysOf(fid), tip: bound });
+    const nodes = signersOf(fid);
+    let checks = 0;
     hexes.forEach((hex, i) => {
       // a record stands only for the federation it names (kanban #2154)
       const v = verdicts[i].ok && verdicts[i].record && bytesToHex(verdicts[i].record.federationId) !== fid ? { ok: false, why: 'that record is of another federation' } : verdicts[i];
@@ -216,30 +245,46 @@ export async function federationStatuses({ nodes, census, verify, fetcher = fetc
         // a client cannot tell the federation's guardians from bonded strangers naming it - 8 bonded sybils signed their own OPEN record of
         // nominal 11 and the genuine 7/7 HALTED record fell under #2604's threshold, so the page read OPEN. Every counting rule loses to enough
         // bonds; this one fails closed: a record of this federation (verified or not) naming DRAINING, CRITICAL, HALTED or CLOSED keeps deposit
-        // and join off. The worst a stranger gets is a held deposit; withdraw and move stay open, and with the keys the record decides alone.
-        // the MOST restrictive word is kept (kanban #2611, feedback #040: a sybil DRAINING record over a genuine HALTED one stood as
+        // and join off. The worst a stranger gets is a held deposit; withdraw and move stay open.
+        // WITH THE KEYS ONLY A RECORD THAT ITSELF STANDS HOLDS, also a lower one (kanban #8023): strangers sign an OPEN above a genuine HALTED.
+        // OF A FEDERATION WITH A LIST of its guardians' nodes a record that stands decides alone and a stranger's word closes nothing; a refused
+        // record's word holds only when f+1 of the listed nodes signed it (below).
+        // the MOST restrictive word of each kind is kept (kanban #2611, feedback #040: a sybil DRAINING record over a genuine HALTED one stood as
         // DRAINING and let join through) - HALTED > CLOSED > CRITICAL > DRAINING
-        if (v.ok ? !keysOf(fid) : true) {
-          const says = refusedRestrictive(hexToBytes(hex), fid);
-          if (says && (!restrictive.has(fid) || HOLD_RANK[says] > HOLD_RANK[restrictive.get(fid)])) restrictive.set(fid, says);
-        }
+        const says = refusedRestrictive(hexToBytes(hex), fid), words = v.ok ? standing : restrictive;
+        if (says && (v.ok || !nodes) && (!words.has(fid) || HOLD_RANK[says] > HOLD_RANK[words.get(fid)])) words.set(fid, says);
       }
-      if (v.ok) noteRecordInvite(hex);
+      if (v.ok) noteRecordInvite(hex, { listed: !!nodes });
+      else if (nodes && checks < LISTED_WORD_CHECKS_MAX) {
+        const says = refusedRestrictive(hexToBytes(hex), fid);
+        if (!says) return;
+        checks++;
+        const height = listedSignedHeight(hexToBytes(hex), fid, nodes, verify);
+        if (height !== null) add(signedWords, fid, { says, height });
+      }
     });
   }
   const out = new Map();
   for (const fid of new Set([...verified.keys(), ...refused.keys()])) {
     const best = pageRecord(verified.get(fid) || []);
     const why = (refused.get(fid) || failed)[0];
-    const says = best ? null : restrictive.get(fid) || null;
-    // a verified record read without the config keys does not lift another record's restrictive word (kanban #2605)
-    const held = best && !keysOf(fid) && restrictive.has(fid) && HOLD_RANK[restrictive.get(fid)] > (HOLD_RANK[best.status] || 0) ? restrictive.get(fid) : null;
+    // of a federation with a list: the most restrictive word its guardians signed, of no lower height than the record that stands
+    const signed = (signedWords.get(fid) || []).filter((w) => !best || w.height >= best.record.height).map((w) => w.says)
+      .sort((a, b) => HOLD_RANK[b] - HOLD_RANK[a])[0] || null;
+    const says = best ? null : signed || restrictive.get(fid) || null;   // no record stands: what a refused one says
+    const signedWhy = `its guardians signed a record that says ${signed}, which this page cannot check whole yet, so no deposit or join`;
+    // a standing record does not lift another record's restrictive word (kanban #2605, #8023): without the config keys any record's, with them
+    // a standing one's; of a federation with a list it decides alone
+    const word = keysOf(fid) || (HOLD_RANK[standing.get(fid)] || 0) >= (HOLD_RANK[restrictive.get(fid)] || 0) ? standing.get(fid) : restrictive.get(fid);
+    const other = signersOf(fid) ? signed : word;
+    const held = best && other && HOLD_RANK[other] > (HOLD_RANK[best.status] || 0) ? other : null;
     const st = best ? { ...statusOfRecord(best), federation: fid,
       ...(held ? { allows: { ...statusOfRecord(best).allows, deposit: false, join: false }, heldBy: held,
-        why: `a record of this federation says ${held} and this client holds no guardian keys to rule it out, so no deposit or join` } : {}) }
+        why: signed ? signedWhy : keysOf(fid) ? `another record of this federation that stands says ${held}, so no deposit or join`
+        : `a record of this federation says ${held} and this client holds no guardian keys to rule it out, so no deposit or join` } : {}) }
       : { status: 'unverified', allows: says ? UNVERIFIED_RESTRICTED : FEDERATION_ALLOWS.unverified, federation: fid,
         ...(says ? { refusedSays: says } : {}),
-        why: `${why ? `no record stands: ${why}` : 'no node holds a record of this federation'}${says ? ` - a refused record says ${says}, so no deposit or join` : ''}` };
+        why: `${why ? `no record stands: ${why}` : 'no node holds a record of this federation'}${signed ? ` - ${signedWhy}` : says ? ` - a refused record says ${says}, so no deposit or join` : ''}` };
     // ITS AGE (§23A.2, kanban #1323): the median of the first heights the seats hold of it - one seat cannot make a young federation look old
     // (kanban #4732): one vote per seat whose record of it verified in this read, and the UPPER median - at an even count the younger age, so a
     // split read holds first deposits back rather than letting them in
@@ -473,9 +518,15 @@ export function federationSays(status) {
   })[status] || '';
 }
 
+/** The sentence for a federation whose record stands OPEN while its guardians' newer word holds deposit and join (heldBy, kanban #8017), else ''. */
+export function heldSays(st) {
+  if (!st || !st.heldBy) return '';
+  return `This federation's record says ${st.heldBy}: no deposit and no join until that is cleared. Withdraw works as before.`;
+}
+
 // ---- the known-good list and the player's own confirmation (spec §23.6) ----
-import { federationIsKnown, knownFederation, takesDeposits, takesNewRounds } from '../../arena-protocol/src/known-federations.js';
-export { federationIsKnown, knownFederation };
+import { federationIsKnown, knownFederation, takesDeposits, takesNewRounds, guardianCensus, guardianNodesOf } from '../../arena-protocol/src/known-federations.js';
+export { federationIsKnown, knownFederation, guardianNodesOf };
 
 /** Every guardian of `federationIdHex` in a census this client checked: operator, node key, guardian endpoint, bond. */
 export function guardianRowsOf(census, federationIdHex) {
@@ -510,17 +561,33 @@ export function inviteNamesFederation(invite, federationIdHex) {
 /**
  * THE FEDERATION A WITHDRAW READS (with every deposit going to the lowest load): the one of `parts` - the summed
  * balance's split, [{ federation, sats }] - holding the most, among those whose invite a verified status names and whose status
- * allows a withdraw (kanban #2434); else the lobby's.
+ * allows a withdraw (kanban #2434); else the lobby's. `from` (the federation the wallet's line was about, kanban #8045) goes first when it
+ * is one of them.
+ * `remembered` (fid -> invite or null) is the invite this browser opened that federation's wallet with: it opens one whose record the page
+ * could not read, never one whose status forbids a withdraw (kanban #8045). `cannot` names the holders nothing opens.
  * One federation per withdraw; a withdraw over several federations at once is a later step.
  */
-export function withdrawFederation({ lobbyInvite, parts = [], statuses = [] }) {
+export function withdrawFederation({ lobbyInvite, parts = [], statuses = [], from = null, remembered = null }) {
   // ONLY A FEDERATION WHOSE STATUS ALLOWS A WITHDRAW (kanban #2434): a HALTED one (FEDERATION_ALLOWS.HALTED.withdraw false) holding
   // the larger part pinned every Withdraw on its frozen notes, and the money in an OPEN federation could not leave through Withdraw
   const canWithdraw = (f) => ((f.allows || FEDERATION_ALLOWS[f.status] || {}).withdraw) !== false;
-  const inviteOf = (fid) => { const st = (statuses || []).find((f) => f && f.invite && canWithdraw(f) && String(f.federation).toLowerCase() === String(fid).toLowerCase()); return st ? st.invite : null; };
-  const best = [...(parts || [])].filter((p) => p && p.sats > 0 && inviteOf(p.federation)).sort((a, b) => b.sats - a.sats)[0];
-  return best ? { invite: inviteOf(best.federation), federation: best.federation, sats: best.sats, why: `withdraw from federation ${String(best.federation).slice(0, 16)}, which holds the most (${best.sats} sat)` }
-    : { invite: lobbyInvite, federation: null, sats: null, why: 'the lobby\'s federation' };
+  const statusesOf = (fid) => (statuses || []).filter((f) => f && String(f.federation).toLowerCase() === String(fid).toLowerCase());
+  const inviteOf = (fid) => {
+    const all = statusesOf(fid), st = all.find((f) => f.invite && canWithdraw(f));
+    if (st) return st.invite;
+    return all.every(canWithdraw) && remembered ? remembered(String(fid).toLowerCase()) || null : null;
+  };
+  const held = [...(parts || [])].filter((p) => p && p.sats > 0 && inviteOf(p.federation)).sort((a, b) => b.sats - a.sats);
+  const isAsked = (p) => String(p.federation).toLowerCase() === String(from).toLowerCase();
+  const asked = from ? held.find(isAsked) : null, best = asked || held[0];
+  // ASKED FOR ONE THAT HOLDS SATS AND CANNOT PAY OUT (kanban #8045): the panel says that it withdraws from another
+  const not = from && !asked && (parts || []).some((p) => p && p.sats > 0 && isAsked(p)) ? { askedNot: true } : {};
+  const stuck = [...(parts || [])].filter((p) => p && p.sats > 0 && !inviteOf(p.federation)).sort((a, b) => b.sats - a.sats)
+    .map((p) => { const all = statusesOf(p.federation), st = all.find((f) => !canWithdraw(f)) || all[0]; return { federation: p.federation, sats: p.sats, status: (st && st.status) || null }; });
+  if (stuck.length) not.cannot = stuck;
+  return best ? { invite: inviteOf(best.federation), federation: best.federation, sats: best.sats,
+    why: `withdraw from federation ${String(best.federation).slice(0, 16)}, which ${asked ? 'was asked for' : 'holds the most'} (${best.sats} sat)`, ...not }
+    : { invite: lobbyInvite, federation: null, sats: null, why: 'the lobby\'s federation', ...not };
 }
 
 /**
@@ -535,10 +602,45 @@ export function safeFederation(from, statuses = [], { known = () => true } = {})
   if (!from || !['DRAINING', 'CRITICAL', 'CLOSED'].includes(from.status)) return null;
   const me = String(from.federation || '').toLowerCase();
   const usable = (statuses || []).filter((f) => f && f.invite && String(f.federation).toLowerCase() !== me);
+  // THE TARGET TAKES NEW MONEY (kanban #2433, #807): moving the notes makes an invoice in it (migrateFromDraining's to.receive), so only a
+  // federation that takes deposits and opens rounds and whose load does not refuse a deposit (allows.deposit). The named successor too
+  // (kanban #8017: never into one where the player cannot play). None -> null: the notes wait for the next status read
+  const takes = usable.filter((f) => takesDeposits(f.federation) && takesNewRounds(f.federation) && !(f.allows && f.allows.deposit === false));
   const succ = from.successorId && !/^0+$/.test(String(from.successorId))
-    ? usable.find((f) => String(f.federation).toLowerCase() === String(from.successorId).toLowerCase() && f.status === 'OPEN' && known(f.federation) && !(f.allows && f.allows.deposit === false)) : null;
-  // THE FALLBACK TAKES NEW MONEY (kanban #2433, state audit 2026-11-12): moving the notes makes an invoice in the target (migrateFromDraining's
-  // to.receive), so only a federation that takes deposits and opens rounds (kanban #807) and whose load does not refuse a deposit (allows.deposit);
-  // the guardians' named successor stays the one exception. None -> null: the notes wait for the next status read
-  return succ || pickFederation(usable.filter((f) => takesDeposits(f.federation) && takesNewRounds(f.federation) && !(f.allows && f.allows.deposit === false)), { known });
+    ? takes.find((f) => String(f.federation).toLowerCase() === String(from.successorId).toLowerCase() && f.status === 'OPEN' && known(f.federation)) : null;
+  return succ || pickFederation(takes, { known });
+}
+
+/**
+ * WHERE THE PLAYER MAY MOVE MONEY BY HAND (kanban #8045), the best first: a status with an invite, OPEN, `known`, that takes new deposits
+ * and opens rounds, whose record does not refuse a deposit and does not say it covers nothing (exposure cap 0); never `from` itself.
+ * The listed ones first: the one pickFederation takes, then the others by load, then by id, so that no order of the answers chooses a target.
+ * After all of them the ones `known` only by the player's own confirmation, by id and marked { listed: false }: nothing their record says
+ * moves them up, and the window fills none of them in (confirmed once for a round is no choice of a place for the money).
+ */
+export function moveTargets(from, statuses = [], { known = () => true } = {}) {
+  const me = String(from || '').toLowerCase(), idOf = (f) => String(f.federation).toLowerCase();
+  const usable = (statuses || []).filter((f) => f && f.invite && f.status === 'OPEN' && idOf(f) !== me && known(f.federation) && takesDeposits(f.federation)
+    && takesNewRounds(f.federation) && !(f.allows && f.allows.deposit === false) && String(f.exposureCapSats) !== '0');
+  const loadOf = (f) => (typeof f.load === 'number' ? f.load : Infinity);
+  const byLoad = [...usable].sort((a, b) => (loadOf(a) === loadOf(b) ? 0 : loadOf(a) < loadOf(b) ? -1 : 1) || (idOf(a) < idOf(b) ? -1 : 1));
+  const listed = byLoad.filter((f) => federationIsKnown(f.federation)), first = pickFederation(listed, { known });
+  const own = byLoad.filter((f) => !federationIsKnown(f.federation) && !f.alarm).sort((a, b) => (idOf(a) < idOf(b) ? -1 : 1));
+  return [...(first ? [first, ...listed.filter((f) => f !== first)] : []), ...own.map((f) => ({ ...f, listed: false }))];
+}
+
+/**
+ * MAY THE PAGE MOVE THE NOTES OUT OF `federation` BY ITSELF, on records checked against the census of this round (kanban #8017)? Only where
+ * the nodes of its guardians are known here and a built-in node confirms the round's census, for a free round too. A regtest round is decided
+ * as before a stake (roundKnown, asked as for a paying round). `asked`, one object per pass, keeps the census answer, so that a silent
+ * network is asked once. -> { ok } | { ok: false, why, byHand? }: `byHand` where the census is confirmed and only its guardians are not known
+ */
+export async function mayMoveByItself({ federation, roundId, round, own, asked = {}, ...ask }) {
+  if (!roundId || !round || !round.censusRoot) return { ok: false, why: 'no round was named for this census' };
+  const regtest = Array.from(round.networkId || []).join() === Array.from(NETWORK_ID_REGTEST).join();
+  asked.census = asked.census || (regtest ? roundKnown({ roundId, round: { ...round, stakeMsat: 1n }, own, ...ask })
+    : censusKnown({ roundId, root: round.censusRoot, ...ask }));
+  if (regtest || guardianNodesOf(federation)) return asked.census;
+  // the player may be told to move them by hand only on records of a confirmed census (kanban #8029): one node's word sends nobody's money anywhere
+  return { ok: false, byHand: (await asked.census).ok === true, why: 'the nodes of its guardians are not known to this page' };
 }

@@ -8,7 +8,7 @@
 // The wait of an operation is now asked of the client that made it.
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { openPlayerWallet, walletStoreFor, walletSecretFor } from '../src/page-lock.js';
+import { openPlayerWallet, walletStoreFor, walletSecretFor, freshWallet } from '../src/page-lock.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
 
 const INVITE = 'fed11qgqzc2nhwden5te0vejkg6tdd9h8gepwvejkg6tdd9h8garhduhx6at5d9h8jmn9wshxxmmd9uqqzgxg6s3evnr6m9zdxr6hxkdkukexpcs3mn7mj3g5pc5dfh63l4tj6g9zk4er';
@@ -49,4 +49,14 @@ test('#3781 a receive made before the wallet was opened again is awaited on the 
   try { final = await w.awaitReceive(got.operation); } catch (e) { final = `rejected: ${e.message}`; }
   console.log(`  MEASURED #3781: receive on client ${got.operation.slice(2, 3)}, wait answered ${final}`);
   assert.equal(final, 'Claimed');
+});
+
+// kanban #7968: a copy of the wallet that another tab has written since does not say whether a payment was handed on - asked of storage as it is now
+test('paySubmittedFor is asked of the wallet as storage holds it now, not of an outdated copy', async () => {
+  const says = (state) => ({ paySubmittedFor: async () => JSON.stringify({ state }) });
+  let opened = 0;
+  const wallet = freshWallet(says('not submitted'), { stale: () => true }, async () => { opened++; return { client: says('submitted'), store: { stale: () => false } }; });
+  assert.equal(JSON.parse(await wallet.paySubmittedFor('tag')).state, 'submitted');
+  assert.equal(JSON.parse(await wallet.paySubmittedFor('tag')).state, 'submitted');
+  assert.equal(opened, 1, 'opened again only while the copy is outdated');
 });

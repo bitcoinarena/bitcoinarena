@@ -139,8 +139,8 @@ test('#7690 while the games are looked at a wallet opens once a tile has a round
 });
 
 test('#7690 the reserves\' key is read ahead only for a round whose join reads it: paid, its part not in the fee lock', () => {
-  const a = HTML.indexOf('    function prefetchOrderReads(round, nodes) {'), code = HTML.slice(a, HTML.indexOf('\n    }\n', a) + 7); assert.ok(a > 0);
+  const a = HTML.indexOf('    function prefetchOrderReads('), code = HTML.slice(a, HTML.indexOf('\n    }\n', a) + 7); assert.ok(a > 0);
   const reads = ({ pays, inFee }) => { let n = 0; const C = { fetchReserveKey: async () => { n++; return { ok: true }; }, roundPays: () => pays, roundGiftsInFee: () => inFee };
-    new Function('window', 'ARENACLIENT', 'round', code + 'prefetchOrderReads(round, []);')({}, C, { federationId: new Uint8Array(32) }); return n; };
+    new Function('window', 'ARENACLIENT', 'round', code + 'prefetchOrderReads("", round, []);')({}, C, { federationId: new Uint8Array(32) }); return n; };
   assert.deepEqual([reads({ pays: false, inFee: false }), reads({ pays: true, inFee: true }), reads({ pays: true, inFee: false })], [0, 0, 1]);
 });

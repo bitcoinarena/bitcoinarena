@@ -33,7 +33,7 @@ function acts({ lobbyOn }) {
       const g = new URLSearchParams(loc.search).get('game');
       if (g !== lobbyOn) return false;
       w.ARENA_LOBBY_ROWS = [{ id: R, joinable: true, stakeSats: 0 }];   // a free round (kanban #4511: the stake asked is the round's)
-      w.ARENA_LOBBY_ACT = { join: (id) => { joined.push(id); setTimeout(() => { w.ARENA_STAKE_DONE = { round: id, ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => { joined.push(id); setTimeout(() => { press.done = { ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
       return true;
     },
   });
@@ -85,7 +85,7 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   // behind it the wallet frame's signature, where a pocket pays this entry (kanban #6149)
   const pocketProof = vm.runInContext('pocketProof', w), asks = [];
   w.ARENACLIENT.encodeEntryContract = (e) => e.id;
-  assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }), proof, 'no pocket: the proof as it is');
+  assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }, 42), proof, 'no pocket: the proof as it is');
   w.ARENA_POCKET_ENTRIES = { sign: async (...a) => { asks.push(a); return '5a'.repeat(64); } };
   assert.equal(await pocketProof(R, 1, entry, proof, { choice: 'c' }, 42), proof + '5a'.repeat(64));
   assert.equal(asks.length, 1); assert.deepEqual(asks[0].slice(0, 3), [R, 1, entry.id]);
@@ -95,10 +95,10 @@ test('#4506 (2) the stake a hosted round asked for goes out with its entry proof
   assert.match(asked, /const proof = await window\.ARENA_ASKED_STAKE_PROOF\(entry, askedStake\)/);
   // kanban #5374: the stake lock goes out as lockFor (the same lock, with onCommitted/onHeld counting the seats that hold it)
   // behind it the wallet frame's signature, asked before the stake is marked as one that may stand (kanban #6083)
-  assert.match(asked, /const signed = await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}, named\.round\.protocolVersion\);[\s\S]*?maybe: true[\s\S]*?ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: signed \}\)/);
+  assert.match(asked, /await pocketProof\(named\.roundIdHex, player\.order \|\| 0, entry, proof, \{ choice: askedChoice \}, named\.round\.protocolVersion\)\);[\s\S]*?maybe: true[\s\S]*?ARENACLIENT\.submitPick\(\{ entry, stakeLock: lockFor, nodes: named\.nodes, proof: signed \}\)/);
   // signed before the round's row says that the entry may stand: not signed, it did not go out
-  const signs = asked.indexOf('const signed = await pocketProof(named.roundIdHex, player.order || 0, entry, proof, { choice: askedChoice }, named.round.protocolVersion);'); assert.ok(signs > 0 && signs < asked.indexOf('maybe: true'));
-  assert.match(PAGE, /window\.ARENA_STAKE_ASKED = \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
+  const signs = asked.indexOf('const signed = await signedOnce(entry, proof, async () => await pocketProof(named.roundIdHex, player.order || 0, entry, proof, { choice: askedChoice }, named.round.protocolVersion));'); assert.ok(signs > 0 && signs < asked.indexOf('maybe: true'));
+  assert.match(PAGE, /asked: \{ round: req\.round, session: req\.session, index: \(rec && rec\.index\) \|\| 0,/);
 });
 
 test('#4506 (4) the login page boots its frame with ?returned= and ?via= (the way back), as it does ?confirm=', async () => {

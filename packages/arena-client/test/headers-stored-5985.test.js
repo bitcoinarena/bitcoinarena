@@ -92,7 +92,7 @@ test('#5985 a tampered stored chain is refused: a changed byte, a foreign fork, 
     ['not whole headers', { at: Date.now(), bytes: bytesOf(chain.slice(0, 30)).slice(1) }],
   ];
   for (const [what, rec] of cases) {
-    const st = memoryStore(); st.m.set(`arena.agreed-chain.${KEY}`, rec); H.setChainStore(st);
+    const st = memoryStore(); st.m.set(`arena.agreed-chain.2.${KEY}`, rec); H.setChainStore(st);
     try {
       const got = await load(chain, anchor);
       assert.equal(got.got.ok, true, `${what}: ${got.got.why}`);

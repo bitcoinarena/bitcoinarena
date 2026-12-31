@@ -55,7 +55,7 @@ test('#4887 the login page: NWC at sign-in and create, the login remembered and 
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
   assert.match(js, /loggingOut \? forgetLogin\(rememberKv\)/);
   // kanban #4895, #5086: the seed and the connection go through handoverWallet - as before with the pocket flag off, neither with it on
-  assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(seed\), nwc, free \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
+  assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(who\), nwc, free \}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
   assert.match(readFileSync(new URL('../src/verify-pocket.js', import.meta.url), 'utf8'), /return \{ seed: seedHex, \.\.\.\(nwc \? \{ nwc \} : \{\}\) \};/);
   assert.match(js, /#arena-logout=\$\{encodeURIComponent\(here\)\}/);
 });
@@ -91,6 +91,127 @@ test('#4887 the lobby\'s menu: Log out clears this origin and opens the login pa
   assert.equal(localStorage.getItem('arena.nwc'), null);
   assert.equal(JSON.parse(localStorage.getItem('arena.seeds')).length, 0);
 });
+
+// kanban #8232: a log out never takes a pocket's only key (made-up seeds); both functions run for real
+const POCKET = 'c1'.repeat(32), BROUGHT = 'd2'.repeat(32), PLAYER = 'A'.repeat(64), HELD = (h) => `arena.seed.held.${h.slice(0, 16)}`;
+const WALLET_KEYS = ['arena.wallet.sealed', 'arena.wallet.frame', 'arena.wallet.login'];
+const LOG_OUTS = [
+  ['ARENA_LOG_OUT', '../../../src/arena-ui/index.html', /(window\.ARENA_LOG_OUT = \(\) => \{[\s\S]*?\n  \};)/],
+  ['ARENA_LOGOUT_HERE', '../../../src/arena-ui/verify-sw.html', /(window\.ARENA_LOGOUT_HERE = \(\) => \{[\s\S]*?\n\};)/],
+];
+const logOut = ([name, file, re], { list, seed = POCKET, from = 'pocket', throws = null }) => {
+  const localStorage = storage({ ...(list === undefined ? {} : { 'arena.seeds': typeof list === 'string' ? list : JSON.stringify(list) }), [HELD(POCKET)]: '{}', [HELD(BROUGHT)]: '{}', 'arena.nwc': NWC, 'arena.login.back': 'https://x/', 'arena.other': 'stays',
+    ...Object.fromEntries(WALLET_KEYS.map((k) => [k, 'kept'])) });
+  const real = { get: localStorage.getItem, set: localStorage.setItem };
+  if (throws === 'set') localStorage.setItem = (k, v) => { if (k === 'arena.seeds') throw new Error('full'); real.set(k, v); };
+  if (throws === 'get') localStorage.getItem = (k) => { if (k === 'arena.seeds') throw new Error('blocked'); return real.get(k); };
+  const sessionStorage = storage({ 'arena.player.seed': seed, 'arena.player.seed.from': from, 'arena.nostr.showWords': '1' });
+  const ctx = vm.createContext({ window: { ARENA_BROWSER_STORE: () => localStorage }, localStorage, sessionStorage, JSON, String, Array, Date, URL, location: { assign() {}, reload() {} } });
+  vm.runInContext(re.exec(read(file))[1], ctx); ctx.window[name]();
+  return { L: localStorage.m, S: sessionStorage.m };
+};
+const entry = { hex: POCKET, from: 'pocket', player: PLAYER, at: 1 }, brought = { hex: BROUGHT, from: 'imported' };
+
+for (const f of LOG_OUTS) {
+  test(`#8232 ${f[0]}: the pocket stays in the list with its player, the imported wallet goes, the tab and the wallet frame are forgotten`, () => {
+    const { L, S } = logOut(f, { list: [entry, brought] });
+    assert.deepEqual(JSON.parse(L.get('arena.seeds')), [entry]);
+    assert.equal(S.has('arena.player.seed'), false);
+    assert.equal(S.has('arena.player.seed.from'), false);
+    assert.equal(L.has(HELD(POCKET)), false, 'the tab lets the pocket go');
+    assert.equal(L.has(HELD(BROUGHT)), false);
+    for (const k of [...WALLET_KEYS, 'arena.nwc', 'arena.login.back']) assert.equal(L.has(k), false, k);
+    assert.equal(L.get('arena.other'), 'stays');
+  });
+  test(`#8232 ${f[0]}: a pocket the list lacks is added`, () => {
+    for (const list of [[brought], undefined]) {
+      const { L, S } = logOut(f, { list });
+      const now = JSON.parse(L.get('arena.seeds'));
+      assert.deepEqual(now.map((x) => [x.hex, x.from]), [[POCKET, 'pocket']]);
+      assert.equal(typeof now[0].at, 'number');
+      assert.equal(S.has('arena.player.seed'), false);
+      assert.equal(L.has(HELD(POCKET)), false);
+    }
+  });
+  test(`#8232 ${f[0]}: the list cannot be read or written: the tab keeps its pocket seed, the rest of the log out goes on`, () => {
+    for (const how of [{ list: [brought], throws: 'set' }, { list: [entry], throws: 'get' }, { list: '{broken' }]) {
+      const { L, S } = logOut(f, how);
+      assert.equal(S.get('arena.player.seed'), POCKET, JSON.stringify(how));
+      assert.equal(S.get('arena.player.seed.from'), 'pocket');
+      assert.equal(S.has('arena.nostr.showWords'), false);
+      assert.equal(S.get('arena.wallet.fresh'), '1');
+      assert.equal(L.has(HELD(POCKET)), false);
+      for (const k of [...WALLET_KEYS, 'arena.nwc', 'arena.login.back']) assert.equal(L.has(k), false, k);
+      // what could not be read is not written over
+      if (how.throws !== 'set') assert.equal(L.get('arena.seeds'), typeof how.list === 'string' ? how.list : JSON.stringify(how.list));
+    }
+  });
+  test(`#8232 ${f[0]}: a tab that is no pocket is forgotten as before`, () => {
+    const { L, S } = logOut(f, { list: [{ hex: POCKET, from: 'minted' }, brought, { hex: 'e3'.repeat(32), from: 'made' }], from: 'minted' });
+    assert.deepEqual(JSON.parse(L.get('arena.seeds')).map((x) => x.hex), ['e3'.repeat(32)]);
+    assert.equal(S.has('arena.player.seed'), false);
+    assert.equal(L.has(HELD(POCKET)), false);
+    // and where its list cannot be written, nothing at all is removed, as before
+    const full = logOut(f, { list: [brought], from: 'minted', throws: 'set' });
+    assert.equal(full.S.get('arena.player.seed'), POCKET);
+    assert.equal(full.L.get('arena.nwc'), NWC);
+  });
+}
+
+// kanban #8232, a critic's finds: after the log out the kept pocket is nobody's wallet. The page's own seed keeper (index.html) runs for real on what the log out left
+const KEEPER = (() => { const h = read('../../../src/arena-ui/index.html'), at = h.indexOf('function arenaSeedKeeper('); return h.slice(at, h.indexOf('\n    }\n', at) + 6); })();
+let tabs = 0; const keeper = (L, T) => new Function(`${KEEPER}\nreturn arenaSeedKeeper;`)()({ L, T, now: () => Date.now(), every() {}, on() {}, random: () => `tab${tabs++}` });
+const LOGIN = 'https://arena-verify.github.io', FRAME = { 'arena.wallet.frame': `${LOGIN}/wallet.html`, 'arena.wallet.login': `${LOGIN}/login.html` };
+const signedIn = (list, more = {}) => [storage({ 'arena.seeds': JSON.stringify(list), ...FRAME, 'arena.login.back': `${LOGIN}/verify.html`, ...more }), storage({ 'arena.player.seed': POCKET, 'arena.player.seed.from': 'pocket' })];
+const out = ([name, file, re], L, T) => { const ctx = vm.createContext({ window: { ARENA_BROWSER_STORE: () => L }, localStorage: L, sessionStorage: T, JSON, String, Array, Date, URL, location: { assign() {}, reload() {} } });
+  vm.runInContext(re.exec(read(file))[1], ctx); ctx.window[name](); };
+const signsIn = (L) => { for (const [k, v] of Object.entries(FRAME)) L.setItem(k, v); };
+
+for (const f of LOG_OUTS) {
+  test(`#8232 ${f[0]}: a new tab without a sign-in takes no kept pocket as its wallet; the same player's next tab, signed in, takes it again`, () => {
+    const [L, T] = signedIn([entry]); out(f, L, T);
+    assert.deepEqual(JSON.parse(L.getItem('arena.seeds')), [entry], 'kept with its player, not marked');
+    const stranger = storage(); keeper(L, stranger);
+    assert.equal(stranger.getItem('arena.player.seed'), null, 'no wallet frame is kept: the pocket is not this tab\'s wallet');
+    // the tab that logged out takes none either (it opens on the start screen)
+    keeper(L, T); assert.equal(T.getItem('arena.player.seed'), null);
+    // a sign-in writes the frame's keys; a new tab then takes the kept pocket as a pocket (pocket-lobby.js refuses it to another player by its mark)
+    // kanban #8249: the sign-in alone does not say who it was; the pocket is taken once the browser has noted its player again
+    signsIn(L); const early = storage(); keeper(L, early); assert.equal(early.getItem('arena.player.seed'), null);
+    L.setItem('arena.pocket.player', PLAYER.toLowerCase()); const next = storage(); keeper(L, next);
+    assert.deepEqual([next.getItem('arena.player.seed'), next.getItem('arena.player.seed.from')], [POCKET, 'pocket']);
+  });
+  test(`#8249 ${f[0]}: the log out forgets who was signed in`, () => {
+    const [L, T] = signedIn([entry], { 'arena.pocket.player': PLAYER.toLowerCase(), 'arena.pocket.signin': 'ab'.repeat(8) }); out(f, L, T);
+    assert.equal(L.getItem('arena.pocket.player'), null);
+    assert.equal(L.getItem('arena.pocket.signin'), null, 'the sign-in\'s mark stays: a tab left open would still be the newest sign-in\'s');
+  });
+  test(`#8232 ${f[0]}: a pocket the log out keeps without its player's mark is taken by no tab, signed in or not`, () => {
+    for (const list of [[], [{ hex: POCKET, from: 'pocket', at: 1 }]]) {
+      const [L, T] = signedIn(list); out(f, L, T);
+      const now = JSON.parse(L.getItem('arena.seeds'));
+      assert.deepEqual(now.map((x) => [x.hex, x.from, x.out, 'player' in x]), [[POCKET, 'pocket', 1, false]]);
+      const a = storage(); keeper(L, a); assert.equal(a.getItem('arena.player.seed'), null);
+      signsIn(L); const b = storage(); keeper(L, b); assert.equal(b.getItem('arena.player.seed'), null, 'it waits for its owner\'s tap');
+      assert.deepEqual(JSON.parse(L.getItem('arena.seeds')).map((x) => x.hex), [POCKET], 'and stays in the list');
+    }
+  });
+  test(`#8232 ${f[0]}: a kept phrase that is no pocket is taken as before, with and without a wallet frame`, () => {
+    for (const framed of [false, true]) {
+      const L = storage({ 'arena.seeds': JSON.stringify([{ hex: BROUGHT, from: 'minted', at: 1 }, entry]), ...(framed ? FRAME : {}) }), tab = storage(); keeper(L, tab);
+      assert.deepEqual([tab.getItem('arena.player.seed'), tab.getItem('arena.player.seed.from')], [BROUGHT, 'minted']);
+    }
+  });
+  test(`#8232 ${f[0]}: the mark "a pocket was used here" outlives the wallet frame's address, and one that is there is not written over`, () => {
+    const [L, T] = signedIn([entry]); out(f, L, T);
+    assert.equal(L.getItem('arena.pocket.used'), 'frame'); assert.equal(L.getItem('arena.wallet.frame'), null);
+    const [L2, T2] = signedIn([entry], { 'arena.pocket.used': '1798670000000' }); out(f, L2, T2);
+    assert.equal(L2.getItem('arena.pocket.used'), '1798670000000');
+    // no wallet frame was ever kept here: no mark is made
+    const L3 = storage({ 'arena.seeds': '[]' }), T3 = storage({ 'arena.player.seed': POCKET, 'arena.player.seed.from': 'minted' }); out(f, L3, T3);
+    assert.equal(L3.getItem('arena.pocket.used'), null);
+  });
+}
 
 test('#4887 a return visit with a kept node and a remembered login goes straight to it; offline: a red card with the node list below it and Log out', () => {
   const js = read('../src/verify-page.js'), html = read('../src/verify-page.html');

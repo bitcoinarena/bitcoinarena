@@ -49,6 +49,7 @@ import { advertId, encodeAdvert, joinSignedAdvert } from '../../arena-protocol/s
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { bondTransaction, blockOf } from '../../arena-protocol/tools/bond.js';
 import { Client } from '../src/client.js';
+import { setKnownSources } from '../src/headers.js';
 import {
   reach, endpointFor, isSocketAddress, discover, PROVIDERS_NEEDED,
 } from '../src/directory.js';
@@ -154,9 +155,12 @@ function asProviders(raw) {
 /** A provider that says which source it is, the way `httpProvider` does. */
 function tagged(tag, get) {
   const f = (...a) => get(...a);
-  f.tag = tag;
+  f.tag = `https://${tag}`;
   return f;
 }
+// THE SOURCES HERE ARE NODES THIS PAGE KNOWS, as on the real page (kanban #7064), the attacker's two among them: what a case refuses is
+// refused for its own reason, never only because the source is a stranger
+setKnownSources(['one', 'two', 'a', 'b', 'his-one', 'his-two', 'pretending-one', 'pretending-two'].map((h) => `https://${h}.example`));
 
 test('a node is reached because a transaction says where it is', async () => {
   const node = await serve(openStore(), { plugins: HOSTED, port: 0, ...FUNDED });
@@ -614,7 +618,7 @@ test('the same origin twice is not two providers, however the page passes it', a
     headers: [tagged('one.example', chain), tagged('one.example', chain)],
     bonds,
     committee: raw.committee,
-  }, door), /header providers 0 and 1 are the same source, one.example: one server listed twice is not two/);
+  }, door), /header providers 0 and 1 are the same source, https:\/\/one\.example: one server listed twice is not two/);
 
   // a bond provider with no tag is refused the same way - one class of
   // provider, one rule
@@ -740,6 +744,7 @@ test('no file in the client reads an address off the page', () => {
       if (file === 'wallet-point.js' && r === 'globalThis.WebSocket') continue;   // the restore points' relay (#6019): an injectable default, the relay's address is the module's own constant or the caller's
       // the marks and batches this tab signed, kept for its own reload (kanban #6126): this run's bytes, no address
       if (file === 'client.js' && r === 'globalThis.sessionStorage') continue;
+      if (file === 'federation-answers.js' && r === 'globalThis.WebSocket') continue;   // whether a federation answers (#7016): the guardians' addresses come from the invite, no WebSocket = in doubt
       if (file === 'committee.js' && r === 'globalThis.ARENA_BROWSER_STORE') continue;   // the player's chosen explorer (#6375), read in a try: no store, the network's default
       guilty.push(`${file}: ${r}`);
     }

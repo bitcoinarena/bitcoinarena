@@ -124,7 +124,7 @@ test('too few of the four picked seats give a chain: the other seats are asked, 
   void agreedChain;
   const src = (await import('node:fs')).readFileSync(new URL('../src/committee.js', import.meta.url), 'utf8');
   assert.match(src, /AND THE OTHER SEATS WHEN TOO FEW OF THOSE ANSWERED/);
-  assert.match(src, /headerSources\(nodes, \{ n: 64 \}\)\.filter\(\(u\) => !askedKeys\.has\(originOf\(u\)\)\)/);
+  assert.match(src, /headerSources\(nodes, \{ n: 64, withKnown \}\)\.filter\(\(u\) => !askedKeys\.has\(sourceOf\(u\)\)\)/);
 });
 
 // kanban #1036: the owner's Android, nine seats each with two lists of seven ids, and an offline node in the fallback draw

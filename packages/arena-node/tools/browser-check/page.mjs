@@ -6,7 +6,10 @@ import { createServer } from 'node:http';
 import { readFileSync } from 'node:fs';
 import { extname } from 'node:path';
 import { sources, sitePath, fill, withIntegrity, PIN } from '../../../../tools/build-arena-page.mjs';
+import { NETWORK_ID_REGTEST } from '../../../arena-protocol/src/genesis-ids.js';
+import { toHex } from '../../../arena-protocol/src/hash.js';
 
+const REGTEST = toHex(NETWORK_ID_REGTEST);
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.png': 'image/png',
   '.svg': 'image/svg+xml', '.webp': 'image/webp', '.ico': 'image/x-icon', '.wasm': 'application/wasm', '.webmanifest': 'application/manifest+json' };
 
@@ -26,7 +29,10 @@ export async function servePage({ html = (s) => s, stand = {} } = {}) {
   const pin = JSON.parse(readFileSync(PIN, 'utf8'));
   const index = Buffer.from(withIntegrity(fill(html(read('index.html').toString('utf8')), { pin, ui: 0, sizes: {} }), read));
   const server = createServer((req, res) => {
-    let p = decodeURIComponent(new URL(req.url, 'http://x').pathname).replace(/^\/(site\/)?/, '');
+    const at = new URL(req.url, 'http://x');
+    // the page's own node runs regtest, so the page stakes in a regtest round without the built-in nodes' word (kanban #8013, census-known.js)
+    if (at.pathname === '/network') { res.writeHead(at.searchParams.get('network') === REGTEST ? 409 : 404, { 'content-type': 'application/json' }); return res.end('{}'); }
+    let p = decodeURIComponent(at.pathname).replace(/^\/(site\/)?/, '');
     if (!p || p.endsWith('/')) p += 'index.html';
     const body = p === 'index.html' ? index : p === 'verify-sw.js' ? Buffer.from(GUARD) : p === 'arrive.html' ? Buffer.from(ARRIVE) : read(p);
     if (!body) { res.writeHead(404); return res.end(); }

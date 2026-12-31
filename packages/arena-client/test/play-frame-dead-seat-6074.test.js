@@ -22,7 +22,7 @@ function lobby({ name = 'btc-updown-15m', version = 35 } = {}) {
   // the frame's own load of the empty page, as a browser says it when the frame is put in
   document.body.appendChild = (c) => { for (const x of [c, ...c.children]) if (x.isFrame) x.fire('load'); };
   const manifest = { gameName: name, version, resultType: 2 };
-  const window = { ARENA_GAMES_FULL: [{ id: GID, manifest }], addEventListener: (t, g) => w.ls.push(g), removeEventListener: (t, g) => { w.ls = w.ls.filter((x) => x !== g); } };
+  const window = { ARENA_STAKE_WORDS: (id, said) => `${said} (${id})`, ARENA_GAMES_FULL: [{ id: GID, manifest }], addEventListener: (t, g) => w.ls.push(g), removeEventListener: (t, g) => { w.ls = w.ls.filter((x) => x !== g); } };
   const seat = (u, o) => { const i = new URL(u).host[1]; w.asked.push(u); const d = w.dead.get(i); return d ? d(u, o) : Promise.resolve({ ok: true, status: 200, text: async () => '{}' }); };
   // whether a node stands is the library's own check (handoff-3978.test.js); here a dead one does not
   const stands = async (origin) => !w.dead.has(new URL(origin).host[1]);
@@ -33,7 +33,7 @@ function lobby({ name = 'btc-updown-15m', version = 35 } = {}) {
   const h = H.handoffMake({ roundId: RID, entryId: null, gameId: GID, clientHash: CLIENT, sessionKeyPkcs8: '302e020100300506032b657004220420' + '5a'.repeat(32), committee: [1, 2, 3, 4, 5, 6, 7].map((i) => ({ node: key(i), endpoint: at(i) })), hoster: { node: key(1), rank: 1 }, expiresMs: 9e12, back: 'https://lobby.example/' });
   const play = new Function('C', 'window', 'document', 'fetch', 'store', 'tab', 'verify', 'card', 'close', 'roundCrumbs', 'confirmPage', 'returned', 'location', 'history', 'setTimeout', 'Date', 'console', `const frameScrollsOf = () => true;\n${SRC}\nreturn playFrame;`)(
     C, window, document, seat, () => null, () => null, () => true, (t, l) => w.cards.push([t, ...l]), () => {}, () => [], (r, e) => { w.opener = e.opener; }, async () => { w.back = true; }, { origin: 'https://lobby.example', pathname: '/' }, { replaceState() {} }, later, { now: () => w.ms }, { log() {}, warn() {}, error(x) { throw new Error(x); } });
-  w.open = () => play(H.handoffPlayUrl(at(1), h), at(1), h);
+  w.open = (files) => play(H.handoffPlayUrl(at(1), h).replace('#', files ? '?files=' + encodeURIComponent(files) + '#' : '#'), at(1), h);
   w.now = () => w.frames[w.frames.length - 1]; w.where = () => new URL(w.now().src).host;
   w.say = (state, f = w.now()) => { for (const g of [...w.ls]) g({ source: f.contentWindow, origin: new URL(f.src).origin, data: { type: 'arena-hosted-up', v: 1, round: RID, state } }); };
   return w;
@@ -66,6 +66,7 @@ test('#6074 the player\'s own line is away for a moment: the frame is kept, no w
 test('#6074 no node stands: said, not an empty frame', async () => {
   const w = lobby(); w.open(); for (let i = 1; i <= 7; i++) w.dead.set(String(i), WAYS['a proxy answers 502']);
   await w.pass(90000); assert.equal(w.cards.length, 1); assert.equal(w.cards[0][0], 'Your game did not load');
+  assert.match(w.cards[0][1], new RegExp(`Nothing was paid on the way\\. \\(${RID}\\)`), 'what became of the stake is asked for this round');
 });
 test('#6074 a player who left, or asked for his order, is not moved', async () => {
   const w = lobby(); w.open(); await w.pass(500);
@@ -105,3 +106,10 @@ test('#6074 version 33, loaded, its seat silent for one ask and no other node re
   const w = lobby({ version: 33 }); w.notReady = true; w.dead.set('1', WAYS['the connection is refused']); w.open(); await w.pass(2600); w.now().fire('load'); w.dead.clear(); await w.pass(10000); w.now().fire('load'); await w.pass(60000);
   assert.deepEqual(w.cards, []); assert.equal(w.where(), 'n1.example'); assert.equal(w.frames.length, 2);
 });
+for (const [name, first, want] of [['another node gave the files', at(4), at(4)], ['the dead node itself gave them', at(1), at(1)]]) {
+  test(`#7712 the hoster dies while the game loads, ${name}: the next address names it`, async () => {
+    const w = lobby(); w.open(first);
+    await w.pass(1000); w.dead.set('1', WAYS['a proxy answers 502']); await w.pass(30000);
+    assert.equal(w.where(), 'n2.example'); assert.equal(new URL(w.now().src).searchParams.get('files'), want);
+  });
+}

@@ -29,9 +29,9 @@ function acts() {
     openMoney: async () => ({ ok: true }),
     showTheLobbyIfOneWasNamed: async () => {
       w.ARENA_LOBBY_ROWS = [{ id: R, joinable: true, free: false, stakeSats: ROUND_STAKE_SATS }];
-      // the join locks the ROUND's stake (index.html join: stakeFor(named.round), named.round.stakeMsat) - ARENA_STAKE_ASKED.stakeSats is never read
-      w.ARENA_LOBBY_ACT = { join: (id) => { joined.push({ id, lockedSats: w.ARENA_LOBBY_ROWS[0].stakeSats, asked: w.ARENA_STAKE_ASKED && w.ARENA_STAKE_ASKED.stakeSats });
-        setTimeout(() => { w.ARENA_STAKE_DONE = { round: id, ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
+      // the join locks the ROUND's stake (index.html join: stakeFor(named.round), named.round.stakeMsat) - the asked stake is never read
+      w.ARENA_LOBBY_ACT = { join: (id, { press }) => { joined.push({ id, lockedSats: w.ARENA_LOBBY_ROWS[0].stakeSats, asked: press.asked.stakeSats });
+        setTimeout(() => { press.done = { ok: true, entry: 'ee'.repeat(32) }; }, 20); return true; } };
       return true;
     },
   });

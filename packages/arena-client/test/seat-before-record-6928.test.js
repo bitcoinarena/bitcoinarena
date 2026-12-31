@@ -18,11 +18,12 @@ function page({ known = null, pays = true } = {}) {
   const window = { ARENA_LINE_HELD: false, ARENA_JOIN: null, ARENA_ROW_NODES: null, ARENA_NODES: ['n'], ARENA_FED_KEYS_OF: () => null, ARENA_VERIFY_KEPT: () => true,
     ...(known ? { ARENA_FED_LOADS: new Map([[FED, known]]) } : {}), ARENA_HOSTED_SESSION_KEY: async () => ({ pub: new Uint8Array(32), pkcs8Hex: '00' }),
     ARENA_GAMES_FULL: [{ id: 'aa', manifest: { clients: ['cc'] } }], ARENA_HANDOFF: async () => { events.push('hosting seat asked'); return hoster; } };
-  const client = { roundPays: () => pays, checkedCensusFor: () => [{ pubkey: 'k' }], namedClaims: () => true, fromHex: (x) => x, toHex: (x) => (typeof x === 'string' ? x : hex(x)), fetchDonationSet: async () => ({ ok: true }),
+  const client = { roundKnown: async () => ({ ok: true }),   // kanban #8013: an honest round
+    roundPays: () => pays, checkedCensusFor: () => [{ pubkey: 'k' }], namedClaims: () => true, fromHex: (x) => x, toHex: (x) => (typeof x === 'string' ? x : hex(x)), fetchDonationSet: async () => ({ ok: true }),
     federationStatuses: () => recordP, FEDERATION_ALLOWS: {}, federationSays: (s) => 'the federation is ' + s, seatEndpointsOf: () => ['https://seat'], localHostName: () => false,
     clientSettlementSignerNodes: async () => { events.push('drawn'); return { signerNodes: ['k'], agreed: 1, refused: [], derived: { committees: { game: ['k'] }, ms: { total: 1 }, headers: {}, census: { entries: [] }, beacon: {}, seats: [] } }; } };
   const ctx = vm.createContext({ window, ARENACLIENT: client, ROUND_PREP: new Map(), Map, Set, Array, Object, Number, String, Promise, Math, Error, JSON, Uint8Array, console: { log() {}, warn() {}, error() {} },
-    document: { hidden: false }, pageEd25519Verify: () => true, Date, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, location: { hostname: 'x' } });
+    document: { hidden: false }, pageEd25519Verify: () => true, Date, setTimeout, clearTimeout, setInterval: () => 0, clearInterval() {}, location: { hostname: 'x', origin: 'https://page.example' } });
   const prep = vm.runInContext(between('    // THE TAPPED ROUND HAS THE LINE', '\n      return p;\n    }\n') + '\n      return p;\n    }\n;prepRound;', ctx);
   vm.runInContext(between('    window.ARENA_HOSTED_COMMITTEE = async', '\n    };\n') + '\n    };', ctx);
   vm.runInContext(between('    window.ARENA_HOSTED_LOOK = async', '\n    };\n') + '\n    };', ctx);

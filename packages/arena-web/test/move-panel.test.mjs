@@ -55,3 +55,66 @@ test('#2959 the Move amount is checked as typed: no sign, no letters, never abov
   assert.deepEqual(moveAmountCheck('3,000', can), { ok: true, sat: 3000, words: '' });
   assert.deepEqual(moveAmountCheck('1200', null), { ok: true, sat: 1200, words: '' });
 });
+
+test('no other federation takes money: To is empty, one line says so, no move (kanban #8045)', () => {
+  const p = panel({ feds: [{ id: A, label: 'x', sats: 500, from: true, to: false }, { id: B, label: 'y', sats: 0, from: false, to: false }], canOf: async () => 0n, move: async () => ({}) });
+  assert.equal(p.state.to, '');
+  assert.match(html(p), /<div class="mv-status bad" id="arena-mv-none">No other federation takes money now\. You can withdraw it instead\.<\/div>/);
+  assert.doesNotMatch(html(panel({ feds, canOf: async () => 0n, move: async () => ({}) })), /arena-mv-none/);
+});
+
+test('opened from the wallet line: From is that federation when it can be moved out of, else the fullest (kanban #8045)', () => {
+  const p = (from) => panel({ feds, from, canOf: async () => 0n, move: async () => ({}) }).state;
+  assert.deepEqual([p(B).from, p(B).to], [B, A]);
+  assert.equal(p(C).from, A);
+  assert.equal(p(undefined).from, A);
+});
+
+test('#8045 an unlisted target is offered and not filled in: "Choose a federation", the button off until one is picked', async () => {
+  const own = { id: C, label: 'Federation cccccccc (confirmed by you, not listed)', sats: 0, from: false, to: true, listed: false };
+  const p = panel({ feds: [{ id: A, label: 'x', sats: 500, from: true, to: false }, own], canOf: async () => 400000n, move: async () => ({ ok: true }) });
+  assert.equal(p.state.to, '');
+  await p.read(A);
+  const h = html(p);
+  assert.match(h, /<select id="arena-mv-to"[^>]*><option value="" selected="">Choose a federation<\/option><option value="c{64}">/);
+  assert.match(h, /<button type="button" id="arena-mv-go" disabled="">/);
+  p.pickFrom(A);
+  assert.equal(p.state.to, '', 'picking From fills an unlisted one in');
+  await p.read(A); p.set({ to: C });
+  assert.match(html(p), /<button type="button" id="arena-mv-go">Move 400 sat<\/button>/);
+});
+
+test('#8045 a listed target stands before nothing changes: it is filled in, an unlisted one first in the list is not', () => {
+  const p = panel({ feds: [{ id: C, label: 'c', sats: 0, from: false, to: true, listed: false }, { id: B, label: 'b', sats: 0, from: false, to: true, listed: true },
+    { id: A, label: 'a', sats: 500, from: true, to: false }], canOf: async () => 0n, move: async () => ({}) });
+  assert.equal(p.state.to, B);
+});
+
+const HALT = 'is halted: nothing can leave it now';
+
+test('#8045 none can send: each that holds sats is named with why, in place of "No federation holds funds"', () => {
+  const p = panel({ feds: [{ id: A, label: 'a', sats: 500, from: false, to: false, why: HALT }, { id: B, label: 'b', sats: 0, from: false, to: true }], canOf: async () => 0n, move: async () => ({}) });
+  const h = html(p);
+  assert.match(h, /Federation aaaaaaaa is halted: nothing can leave it now\./);
+  assert.doesNotMatch(h, /No federation holds funds|bbbbbbbb/);
+  assert.match(html(panel({ feds: [{ id: B, label: 'b', sats: 0, from: false, to: true }], canOf: async () => 0n, move: async () => ({}) })), /No federation holds funds of this wallet yet/);
+});
+
+test('#8045 one that cannot send is a line under the choice, and no source in it', () => {
+  const p = panel({ feds: [...feds, { id: 'ee'.repeat(32), label: 'e', sats: 500, from: false, to: false, why: HALT }], canOf: async () => 0n, move: async () => ({}) });
+  const h = html(p);
+  assert.match(h, /<\/select><\/label>.*Federation eeeeeeee is halted: nothing can leave it now\./);
+  assert.doesNotMatch(h, /<option value="e{64}"/);
+});
+
+test('#8045 the window opened for one that cannot send says so first, and still offers the others', () => {
+  const E = 'ee'.repeat(32), F = 'ff'.repeat(32);
+  const stuck = (id) => ({ id, label: 'x', sats: 500, from: false, to: false, why: HALT });
+  const p = panel({ feds: [...feds, stuck(F), stuck(E)], from: E, canOf: async () => 0n, move: async () => ({}) });
+  const h = html(p);
+  assert.match(h, /^<div class="mv-panel"><div class="mv-status bad mv-stuck">Federation eeeeeeee is halted: nothing can leave it now\.<\/div><label/);
+  assert.equal(h.split('Federation eeeeeeee is halted').length, 2, 'said twice');
+  assert.match(h, /Federation ffffffff is halted/);
+  assert.equal(p.state.from, A);
+  assert.match(html(panel({ feds: [stuck(F), stuck(E)], from: E, canOf: async () => 0n, move: async () => ({}) })), /^<div class="mv-panel"><div[^>]*>Federation eeeeeeee .*Federation ffffffff /);
+});

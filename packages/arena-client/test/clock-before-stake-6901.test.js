@@ -39,11 +39,15 @@ async function join(skew, { name = 'nextblock', version = 15, lies = {}, funding
   const w = { locked: 0, asked: 0 }, Clock = class extends Date { static now() { return super.now() + skew; } };
   const round = { gameId: fromHex(GAME), entryCloseMs: BigInt(Date.now() + skew + 600000), federationId: new Uint8Array(32) }, named = { round, roundIdHex: 'ab'.repeat(32), nodes: SEATS.map((s) => s.origin) };
   const window = { ARENA_JOIN: { round: named.roundIdHex, state: 'joining' }, ARENA_CURVE: { verify }, ARENA_GAMES_FULL: [{ id: GAME, name, manifest: { gameName: name, version } }], ARENA_HOSTED_COMMITTEE: async () => SEATS, ARENA_HOSTERS_OF: ({ committee }) => committee };
-  const C = { toHex, fromHex, roundPays: () => true, seatsClockOff: known ? (o) => SI.seatsClockOff({ ...o, now: () => Clock.now() }) : undefined, isLateJoinRound: () => false, sharesNeededFor: () => 5, lockLine: () => '',
+  const C = { toHex, fromHex, roundPays: () => true, roundKnown: async () => ({ ok: true }), censusConfirmed: () => true,   // kanban #8013: an honest round
+    seatsClockOff: known ? (o) => SI.seatsClockOff({ ...o, now: () => Clock.now() }) : undefined, isLateJoinRound: () => false, sharesNeededFor: () => 5, lockLine: () => '',
     lockStake: async () => { w.locked += 1; return { outpoint: { txid: 0, outIdx: 0 }, fields: {}, feeGate: { why: '' } }; } };
-  const src = `${cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT')}
+  const src = `const pressed = {}, refuse = (why) => { window.ARENA_JOIN_REFUSED = why; }; const whoseLock = {};
+    const location = { origin: 'https://page.example' };
+    ${cut('    const roundKnown = (roundIdHex, round)', '    function prepRound(')}
+${cut('    const MARKET_OPEN_ROOM_MS', '    // NOR WHEN NO NODE WILL HOST IT')}
     return (async () => { const thisJoin = window.ARENA_JOIN, reuse = null, stake = {}, claimKey = null, player = { pubkey: 'k' }, signerNodes = null, committedTo = null, namedIn = null, depositEl = null, stageEl = null, marketHere = null, put = { ok: true };
-      const press = {}, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
+      const press = {}, keptPress = () => null, givenUp = () => false, vault = () => null, noHomeFor = () => null, hosterWord = async () => {}; let stakeLock = null;
       ${PAGE.includes('      askClock(named);\n') ? 'askClock(named);' : ''}
       const funding = new Promise((r) => setTimeout(() => r({}), ${fundingMs}));
       if (reuse) {

@@ -20,7 +20,7 @@ const json = (body, status = 200) => ({ ok: status >= 200 && status < 300, statu
 
 async function boot({ pathname, stored, search = '' }) {
   const asked = [];
-  const store = new Map(stored ? [['arena.nodes.testnet', JSON.stringify(stored)]] : []);
+  const store = new Map(stored ? [['arena.nodes.testnet.2', JSON.stringify(stored)]] : []);
   const window = { ARENA_BROWSER_STORE: () => ({ getItem: (k) => store.get(k) || null }), ARENA_BOOTSTRAP_HINTS: ['https://c1.example', 'https://c2.example'] };
   const fetch = async (u) => {
     asked.push(String(u));

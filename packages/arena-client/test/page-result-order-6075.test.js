@@ -6,6 +6,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { bookSettlement } from '../../arena-protocol/src/book-ledger.js';
+import { lostWords } from '../src/stakes.js';
 
 const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const a = HTML.indexOf('window.ARENA_ROUND_RESULT_LINE = '), from = HTML.indexOf('window.ARENA_ORDER_OF = ') >= 0 ? HTML.indexOf('window.ARENA_ORDER_OF = ') : a, e = HTML.indexOf('\n    })();', HTML.indexOf('window.ARENA_ROUND_RESULT = ', a));
@@ -14,8 +15,8 @@ function page({ picks = [], taken = null } = {}) {
   const said = [], el = { set textContent(v) {}, appendChild(row) { if (!said.includes(row.textContent)) said.push(row.textContent); } };
   const window = { ARENA_ENTRY_TAKEN: () => taken, ARENA_BROWSER_STORE: () => ({ setItem() {} }), sessionStorage: { getItem: (k) => (k === 'arena.market.picks' ? JSON.stringify(picks) : null) } };
   const document = { getElementById: () => el, createElement: () => ({ setAttribute() {}, appendChild() {} }) };
-  new Function('window', 'document', 'setTimeout', 'clearTimeout', 'console', `const sats = (msat) => (BigInt(msat || 0) / 1000n).toLocaleString('en-US') + ' sat';
-    const big = (v) => { try { return BigInt(v || 0); } catch { return 0n; } }; const donationWords = () => 'donation'; const said = new Set(); ${HTML.slice(from, e)}`)(window, document, () => 1, () => {}, { log() {}, error(x) { throw new Error(x); } });
+  new Function('window', 'document', 'setTimeout', 'clearTimeout', 'console', 'ARENACLIENT', `const sats = (msat) => (BigInt(msat || 0) / 1000n).toLocaleString('en-US') + ' sat';
+    const big = (v) => { try { return BigInt(v || 0); } catch { return 0n; } }; const donationWords = () => 'donation'; const said = new Set(); ${HTML.slice(from, e)}`)(window, document, () => 1, () => {}, { log() {}, error(x) { throw new Error(x); } }, { lostWords });
   return { say: (rec, look, got) => { window.ARENA_ROUND_RESULT(rec, look, got); return (said.pop() || '').replace(/^Round [0-9a-f]{8}: /, ''); } };
 }
 const ROUND = 'f89e387b' + '0'.repeat(56), REC = { own: true, order: 0, roundIdHex: ROUND, round: { marketKind: 'book' } };
@@ -30,6 +31,11 @@ test('#6075 the loser reads that he lost and what came back; the winner that he 
     assert.equal(p.say(REC, ...paid(33334n)), 'You lost. 33 of your 100 sat come back.');
     assert.equal(p.say(REC, ...paid(165000n)), 'You won: 165 sat payout · +165 sat into your wallet');
   }
+});
+test('#7814 a lost round with another stake beside the played one: the notice says that it is lost, and apart from it what comes back', () => {
+  const look = (stake) => ({ final: true, payoutMsat: 0n, stakeMsat: 0n, refundMsat: 0n, payout: { state: 'none' }, stake: { lostBeside: true, msat: 90000n, ...stake } }), LOST = /^You lost this round: no payout, the stake went to the round\u2019s pool\. Another stake of 90 sat, which the round did not take, /;
+  const p = page({ picks: [pick()], taken: LOCKS }), waits = p.say(REC, look({ state: 'locked' }), 0n), back = p.say(REC, look({ state: 'collected' }), 90000n);
+  assert.match(waits, LOST); assert.match(waits, /comes back to your wallet/); assert.match(back, LOST); assert.match(back, /came back to your wallet/);
 });
 test('#6075 an order that matched nobody, one with shares sold, and one this browser no longer holds: only what came back is said', () => {
   assert.equal(page({ picks: [pick()], taken: LOCKS }).say(REC, ...paid(100000n)), 'Your stake is back.');

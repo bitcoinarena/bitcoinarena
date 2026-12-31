@@ -19,9 +19,10 @@ function page({ walletCodeOut = false } = {}) {
   const block = between(PAGE.includes('    // THE TAPPED ROUND HAS THE LINE') ? '    // THE TAPPED ROUND HAS THE LINE' : '    const WARM_AT_ONCE = 2', '\n      return p;\n    }\n') + '\n      return p;\n    }\n';
   const draws = new Map(), started = [], timers = new Map(); let clock = 1000000, seq = 0;
   const window = { ARENA_LINE_HELD: walletCodeOut, ARENA_WALLET_CODE: new Promise(() => {}), ARENA_JOIN: null };
-  const client = { roundPays: () => false, checkedCensusFor: () => null, namedClaims: () => true, fromHex: (x) => x, fetchDonationSet: async () => ({ ok: true }),
+  const client = { roundKnown: async () => ({ ok: true }),   // kanban #8013: an honest round
+    roundPays: () => false, checkedCensusFor: () => null, namedClaims: () => true, fromHex: (x) => x, fetchDonationSet: async () => ({ ok: true }),
     clientSettlementSignerNodes: (id) => { started.push(id); return new Promise((ok, no) => draws.set(id, { ok: () => ok({ signerNodes: [], agreed: 1, refused: [], derived: { ms: { total: 1 }, census: { entries: [] }, beacon: {}, seats: [] } }), no })); } };
-  const ctx = vm.createContext({ window, ARENACLIENT: client, ROUND_PREP: new Map(), Map, Set, Array, Object, Number, String, Promise, Math, Error, JSON,
+  const ctx = vm.createContext({ window, ARENACLIENT: client, location: { origin: 'https://page.example' }, ROUND_PREP: new Map(), Map, Set, Array, Object, Number, String, Promise, Math, Error, JSON,
     console: { log() {}, warn() {}, error() {} }, document: { hidden: false }, pageEd25519Verify: () => true, Date: { now: () => clock },
     setTimeout, setInterval: (f, ms) => { const id = ++seq; timers.set(id, { f, ms, at: clock + ms }); return id; }, clearInterval: (id) => timers.delete(id) });
   const prep = vm.runInContext(block + '\n;prepRound;', ctx);
@@ -114,7 +115,7 @@ test('the lobby\'s federation check stands behind the tapped round - but not whe
 
 // the lobby's own join as the page has it, up to the point where the pages part
 function lobbyJoin({ next = false, stakeSats = 100, waiting = false, closedIn = 600000 } = {}) {
-  const i = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), j = PAGE.indexOf('          const back = location.search;\n          window.ARENA_LOBBY_BACK = back;', i);
+  const i = PAGE.indexOf('join(id, { holdUntilMs = 0, next = false, link = false, leave = false'), j = PAGE.indexOf('          const back = from ?? location.search;', i);
   assert.ok(i > 0 && j > i);
   const said = [], row = { id: 'r1', joinable: true, free: !stakeSats, entryCloseMs: Date.now() + closedIn, contract: { gameId: 'n' } };
   const window = { ARENA_LOBBY: [{ id: 'r1', join: '?x', stakeSats, free: !stakeSats, raw: row }], ARENA_LOBBY_ROWS: [row], ARENA_GAMES_FULL: [], ARENA_HOSTER_WAITS: () => waiting,

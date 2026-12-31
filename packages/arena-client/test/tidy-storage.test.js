@@ -5,7 +5,7 @@
 // emptied; this tab's own, one with money (not noted empty), one another tab plays with, and one of a federation not named stay.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { tidyStorage, phraseWalletEntries, walletSecretFor, seedRecovers, lockStoreFor, onStorageFull, lockSecretFor } from '../src/page-lock.js';
+import { tidyStorage, phraseWalletEntries, walletSecretFor, seedRecovers, lockStoreFor, onStorageFull, lockSecretFor, forgetPhrase, walletStoreFor, packHex } from '../src/page-lock.js';
 import { readFileSync } from 'node:fs';
 import { sha256, toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
@@ -195,4 +195,128 @@ test('#1265 a lock wallet two orders share stays while one of them is open, norm
   assert.equal(facts.order1Open.underPressure, 4, 'under pressure the wallet went with order 1 still open in it');
   assert.equal(facts.order1Open.archived, 0, 'an open order\'s wallet was archived where nothing reads it');
   assert.equal(facts.bothDoneEmpty, 0, 'a wallet whose every record is done and read empty stays for good');
+});
+
+// A PAYMENT UNDER WAY (kanban #7958): the lock client keeps a running state under a key that begins with a1, a finished one under a2. A store
+// with a Lightning payment out still running holds the only key its refund comes back to: no tidy and no account delete removes it.
+const OP = 'ab'.repeat(32), RUNNING = `a1${OP}000084${OP}00`, FINISHED = `a2${OP}000084${OP}00`;
+const walletWith = (L, hex, state) => {
+  const s = walletStoreFor(L, fromHex(FED), walletSecretFor(fromHex(hex), fromHex(FED)));
+  for (const k of ['2a00', '2f00', '50fd00ff', state]) s.put(k, '00'.repeat(20));
+};
+const emptyMark = (hex) => `arena.wallet.empty.${FED.slice(0, 16)}.${hex.slice(0, 16)}`;
+const noteEmpty = (L, hex) => L.setItem(emptyMark(hex), String(phraseWalletEntries(L, hex, FED)));
+const kept7958 = () => { const L = store(); L.setItem(`arena.ledger.${FED}`, '[]'); return L; };
+
+test('#7958 a database no kept phrase opens stays while a payment out of it runs, and goes once it has ended', () => {
+  for (const [state, stays, gone] of [[RUNNING, 4, 0], [FINISHED, 0, 1]]) {
+    const L = kept7958(); walletWith(L, GONE, state);
+    const r = tidyStorage(L, { seeds: [CUR], current: CUR, federations: [FED] });
+    assert.deepEqual([count(L, GONE), r.wallets, r.held], [stays, gone, 1 - gone]);
+  }
+});
+
+test('#7958 a wallet once recovered keeps its database too while a payment out of it runs: the rows of the recovery stay in it', () => {
+  for (const [state, stays] of [[RUNNING, 6], [FINISHED, 0]]) {
+    const L = kept7958(); walletWith(L, GONE, state);
+    const s = walletStoreFor(L, fromHex(FED), walletSecretFor(fromHex(GONE), fromHex(FED)));
+    for (const k of ['ff0020', 'ff002100']) s.put(k, '00'.repeat(20));
+    tidyStorage(L, { seeds: [CUR], current: CUR, federations: [FED] });
+    assert.equal(count(L, GONE), stays);
+  }
+});
+
+test('#7958 a database noted empty stays while a payment out of it runs: its mark stays and the phrase is not marked to recover', () => {
+  for (const [state, stays, gone] of [[RUNNING, 4, 0], [FINISHED, 0, 1]]) {
+    const L = kept7958(); walletWith(L, EMPTY, state); noteEmpty(L, EMPTY);
+    const r = tidyStorage(L, { seeds: [CUR, EMPTY], current: CUR, federations: [FED] });
+    assert.deepEqual([count(L, EMPTY), r.wallets, r.held], [stays, gone, 1 - gone]);
+    assert.equal(L.getItem(emptyMark(EMPTY)) !== null, !gone);
+    assert.equal(seedRecovers(L, fromHex(EMPTY)), !!gone);
+  }
+});
+
+test('#7958 a full browser keeps a database with a payment under way (noted empty or not, counted once), and takes it once it has ended', () => {
+  for (const [state, stays, gone] of [[RUNNING, 4, 0], [FINISHED, 0, 2]]) {
+    const L = kept7958(); walletWith(L, RICH, state); walletWith(L, EMPTY, state); noteEmpty(L, EMPTY);
+    const r = tidyStorage(L, { seeds: [CUR, RICH, EMPTY], current: CUR, federations: [FED], pressureChars: 10 });
+    assert.deepEqual([count(L, RICH), count(L, EMPTY), r.wallets, r.held], [stays, stays, gone, 2 - gone]);
+    assert.equal(seedRecovers(L, fromHex(RICH)), !!gone);
+  }
+});
+
+test('#7958 a database that cannot be read is not removed', () => {
+  const L = kept7958(); walletWith(L, GONE, FINISHED);
+  L.setItem(dbOf(GONE) + '~' + String.fromCharCode(0x100 + 500), 'x');   // a packed key that does not unpack
+  const r = tidyStorage(L, { seeds: [CUR], current: CUR, federations: [FED] });
+  assert.deepEqual([count(L, GONE), r.wallets, r.held], [5, 0, 1]);
+});
+
+test('#7958 forgetting a phrase keeps its database with a payment under way and says how many it kept', () => {
+  for (const [state, stays, held] of [[RUNNING, 4, 1], [FINISHED, 0, 0]]) {
+    const L = kept7958(); walletWith(L, RICH, state);
+    const point = `arena.wallet.point.${dbOf(RICH).slice('arena.walletdb.'.length, -1)}`; L.setItem(point, 'p');
+    const said = {};
+    const n = forgetPhrase(L, RICH, said);
+    assert.deepEqual([count(L, RICH), said.held, L.getItem(point) !== null, n], [stays, held, !!held, held ? 0 : 5]);
+  }
+});
+
+// A PAYMENT THAT FAILED IS PAID BACK BY A TRANSACTION (kanban #7958): the send step has ended then, and until the refund is accepted only the
+// transaction's running step (a1 <operation> fdffff ...) is left. Its store stays as long as that row does.
+const REFUNDING = `a1${OP}fdffff${OP}00fd066b030254009486d1`;
+const failedPayment = (L, hex) => { walletWith(L, hex, FINISHED); walletStoreFor(L, fromHex(FED), walletSecretFor(fromHex(hex), fromHex(FED))).put(REFUNDING, '00'.repeat(20)); };
+
+test('#7958 the tidy keeps a database whose failed payment is still being refunded, and takes it at the pass after the refund step is gone', () => {
+  for (const pressureChars of [0, 10]) {
+    const L = kept7958(); failedPayment(L, GONE); failedPayment(L, RICH);
+    const pass = () => tidyStorage(L, { seeds: [CUR, RICH], current: CUR, federations: [FED], pressureChars });
+    const first = pass();
+    assert.deepEqual([count(L, GONE), count(L, RICH), first.wallets], [5, 5, 0]);
+    assert.equal(first.held, pressureChars ? 2 : 1);
+    for (const hex of [GONE, RICH]) walletStoreFor(L, fromHex(FED), walletSecretFor(fromHex(hex), fromHex(FED))).remove(REFUNDING);
+    const next = pass();
+    assert.deepEqual([count(L, GONE), count(L, RICH), next.wallets, next.held], [0, pressureChars ? 0 : 4, pressureChars ? 2 : 1, 0]);
+  }
+});
+
+test('#7958 forgetting a phrase keeps its database while a failed payment is still being refunded', () => {
+  const L = kept7958(); failedPayment(L, RICH);
+  const said = {};
+  assert.deepEqual([forgetPhrase(L, RICH, said), count(L, RICH), said.held], [0, 5, 1]);
+});
+
+// A ROUND'S OWN WALLET CAN PAY OUT TOO (kanban #7958): e-cash an older build left in it is paid out by Lightning from there, and its balance
+// reads 0 while that payment runs. Its rows are written as the lock client writes them: the same packing, under arena.lockdb.
+const NOW = 1e10, ROUND = '55'.repeat(32), OPEN_ROUND = '66'.repeat(32);
+const lockDbOf = (round) => `arena.lockdb.${round.slice(0, 16)}.${toHex(sha256(lockSecretFor(fromHex(CUR), fromHex(round)))).slice(0, 16)}.`;
+const rowsOf = (L, prefix) => [...L.map.keys()].filter((k) => k.startsWith(prefix)).length;
+const doneRecord = (L, round, ageMs) => L.setItem(`arena.collect.${round}`, JSON.stringify({ roundIdHex: round, seed: CUR, done: { payout: 'collected', stake: null, tabMsat: '0' }, savedMs: NOW - ageMs }));
+const STATES = [['a payment running', RUNNING, true], ['a refund on its way', REFUNDING, true], ['its payment ended', FINISHED, false]];
+
+for (const [when, ageMs, pressureChars] of [['an hour after the round is done', 7200000, 0], ['in a full browser', 60000, 10]])
+  test(`#7958 a done round's wallet ${when} stays while a payment out of it runs or is refunded, and goes otherwise`, () => {
+    for (const [name, state, stays] of STATES) {
+      const L = kept7958(), s = lockStoreFor(L, fromHex(ROUND), lockSecretFor(fromHex(CUR), fromHex(ROUND)));
+      for (const k of ['2f', '31', state]) s.put(k, '00'.repeat(20));
+      doneRecord(L, ROUND, ageMs);
+      assert.equal(rowsOf(L, lockDbOf(ROUND) + '~'), 3, 'the keys are not packed');
+      const pass = () => tidyStorage(L, { seeds: [CUR], current: CUR, federations: [FED], now: () => NOW, pressureChars });
+      const r = pass();
+      assert.deepEqual([rowsOf(L, lockDbOf(ROUND)), r.wallets, r.held], stays ? [3, 0, 1] : [0, 1, 0], name);
+      if (!stays) continue;
+      s.remove(state);
+      const next = pass();
+      assert.deepEqual([rowsOf(L, lockDbOf(ROUND)), next.wallets, next.held], [0, 1, 0], `${name}: once the row is gone`);
+    }
+  });
+
+test('#7958 a full browser does not move a round\'s wallet with a payment or refund under way to the archive', () => {
+  for (const [name, state, stays] of STATES) {
+    const L = kept7958(), archived = [];
+    // (written here, not through lockStoreFor: that would name it a wallet this page has a client on, and the archive leaves those alone anyway)
+    for (const k of ['2f', '31', state]) L.setItem(lockDbOf(OPEN_ROUND) + packHex(k), packHex('00'.repeat(20)));
+    const r = tidyStorage(L, { seeds: [CUR], current: CUR, federations: [FED], now: () => NOW, pressureChars: 10, archive: (rows) => archived.push(...rows) });
+    assert.deepEqual([rowsOf(L, lockDbOf(OPEN_ROUND)), archived.length, r.wallets, r.held], stays ? [3, 0, 0, 1] : [0, 3, 1, 0], name);
+  }
 });

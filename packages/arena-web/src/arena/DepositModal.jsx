@@ -45,7 +45,7 @@ export class DepositModal extends React.Component {
     this.field = React.createRef(); this.box = React.createRef(); this.link = React.createRef();
     this.state = { tab: null, rest: hasRest(o) ? o : null, typed: '', amount: '', why: '', invoice: null, invoiceText: '', qr: null,
       hold: 'Creating the QR code …', copy: '', status: null,
-      nwcUri: this.nwcUri(), linkShown: false, note: null, balanceMsat: null, balanceWhy: '', want: null, nwcBusy: false, weblnBusy: false };
+      nwcUri: this.nwcUri(), linkShown: false, note: null, balanceMsat: null, balanceWhy: '', want: null, nwcBusy: false, weblnBusy: false, notice: !!props.notice };
   }
   later(fn, ms) { const t = setTimeout(() => { this.timers.delete(t); if (!this.gone) fn(); }, ms); this.timers.add(t); return t; }
   set(u) { if (!this.gone) this.setState(u); }
@@ -55,9 +55,14 @@ export class DepositModal extends React.Component {
     this.bind(this.active);
     if (this.state.nwcUri) this.readBalance();
     // THE FOOT'S "Get 300 sats" (kanban #1088): the window opens on the faucet's button pressed - the same top-up, no first tab's invoice made beside it
-    if (this.props.faucetNow && this.props.faucet && !this.state.rest) { this.useFaucet(); return; }
+    if (this.props.faucetNow && this.props.faucet && !this.state.rest) { if (!this.state.notice) this.useFaucet(); return; }   // (#6131: behind the notice, only once it is answered)
     // the first tab, as the page always did - an offer that opens on a rest keeps its tabs unseen under the rest's words
     this.choose(this.active.choices[0]);
+  }
+  // THE NOTICE ANSWERED "This is my balance" (kanban #6131): the deposit shows; a window opened on the faucet asks it now
+  mine() {
+    this.props.notice.onMine(); this.set({ notice: false });
+    if (this.props.faucetNow && this.props.faucet && !this.state.rest) this.useFaucet();
   }
   componentWillUnmount() { this.gone = true; for (const t of this.timers) clearTimeout(t); this.timers.clear(); }
   done() { if (!this.gone) this.props.onDone(); }
@@ -247,8 +252,24 @@ export class DepositModal extends React.Component {
   }
 
   render() {
-    const { offer, title = 'Deposit', message = '', webln } = this.props;
+    const { offer, title = 'Deposit', message = '', webln, notice } = this.props;
     const s = this.state;
+    // RECORDS UNDER THE NAME NOT READ (kanban #6131): before any tab, button, QR or invoice the player says whose wallet this is; the deposit's
+    // invoice and watch go on behind it
+    if (s.notice) return (
+      <>
+        <button type="button" className="dep-close" title="Close" onClick={() => this.close()}>{'×'}</button>
+        <div className="dep-title">{s.rest ? restWords(s.rest) : message || title}</div>
+        <div className="dep-backup-host" style={{ display: 'contents' }} />
+        <div className="dep-unread" style={{ margin: '8px 0 4px', display: 'flex', flexDirection: 'column', gap: '8px' }}>
+          <div>{notice.text}</div>
+          <button type="button" className="dep-unread-mine" onClick={() => this.mine()}
+            style={{ font: '600 15px system-ui,sans-serif', padding: '11px', borderRadius: '10px', border: '1px solid #3a4655', background: '#0b0f14', color: '#e8eaed', cursor: 'pointer' }}>This is my balance</button>
+          <button type="button" className="dep-unread-words" onClick={() => notice.onWords()}
+            style={{ font: '600 15px system-ui,sans-serif', padding: '11px', borderRadius: '10px', border: '1px solid #8e5cf2', background: '#8e5cf2', color: '#fff', cursor: 'pointer' }}>Sign in with my words</button>
+        </div>
+      </>
+    );
     const custom = s.tab === 'custom' && !s.rest;
     // the wallet's balance against this invoice: shown, and the button off when it cannot cover it
     const enough = s.balanceMsat === null || s.want === null || s.balanceMsat >= s.want;

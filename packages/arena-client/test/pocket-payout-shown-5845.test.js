@@ -11,6 +11,7 @@ import { readFileSync } from 'node:fs';
 import { framedRoundOf, noteFramedRound, collectFramedRound, framedSawFinal, framedHold, FRAMED_AFTER_FINAL_ASKS } from '../src/pocket-lobby.js';
 import * as PLB from '../src/pocket-lobby.js';
 import { earlierLine } from '../src/stake-back-words.js';
+import { lostWords } from '../src/stakes.js';
 import { walletFrameServer, WALLET_FRAME_PROTO } from '../src/wallet-frame.js';
 import { encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
@@ -132,7 +133,7 @@ test('#5845 the node page keeps a framed round open and shows what the frame cre
   const of = html.indexOf('window.ARENA_FRAMED_LOOK(older, lo)', older);
   assert.ok(older > 0 && of > older && of < html.indexOf('ARENACLIENT.collectIntoPlayerWallet({ look: lo, ...roundAsk(older, lco) })', older), 'older round: framed step first');
   // a held round returns before any markCollectDone; a collected one names the credited amount
-  const fn = html.slice(html.indexOf('window.ARENA_FRAMED_LOOK = async'), html.indexOf('window.ARENA_FRAMED_LOOK = async') + 7000);
+  const fn = html.slice(html.indexOf('window.ARENA_FRAMED_LOOK = async'), html.indexOf('window.ARENA_EARLIER_FOUND = '));
   assert.match(fn, /ARENACLIENT\.framedSawFinal\(/);
   assert.match(fn, /ARENACLIENT\.framedHold\(/);
   assert.match(fn, /markCollectDone\(/);
@@ -143,7 +144,7 @@ const HTML = readFileSync(new URL('../../../src/arena-ui/index.html', import.met
 /** The page's own framed step and its result line; `answer` what the frame says to a collect. */
 function page(answer, framed = { [`${RID}:0`]: { contractHex: '00', order: 0 } }) {
   const done = [], results = [], back = new Map(), win = { ARENA_POCKET: { state: { paired: true }, collect: async () => answer() }, ARENA_POCKET_FRAMED: framed, ARENA_COLLECT: { roundIdHex: RID }, ARENA_OWED: { payout: { state: 'none' } } };
-  const C = { framedRoundOf, collectFramedRound, framedSawFinal, framedHold, backByItselfLine: PLB.backByItselfLine, earlierLine, roundEndMs: () => 0n, markCollectDone: (v, r, d) => { done.push(d.payout); return true; }, toHex: () => 'cc', encodeRoundContract: () => null };
+  const C = { lostWords, framedRoundOf, collectFramedRound, framedSawFinal, framedHold, backByItselfLine: PLB.backByItselfLine, earlierLine, roundEndMs: () => 0n, markCollectDone: (v, r, d) => { done.push(d.payout); return true; }, toHex: () => 'cc', encodeRoundContract: () => null };
   new Function('window', 'ARENACLIENT', 'collectNote', 'vault', 'stakeBack', 'backKey', 'sessionStorage', 'paintHistory',
     `const sats = (msat) => (BigInt(msat || 0) / 1000n).toLocaleString('en-US') + ' sat'; const big = (v) => { try { return BigInt(v || 0); } catch { return 0n; } }; ${cut('window.ARENA_ROUND_RESULT_LINE = ', 'window.ARENA_ROUND_RESULT = ')} ${cut('window.ARENA_FRAMED_LOOK = async', '    // the stake as lookOwed reads it')}`)(
     win, C, () => {}, () => ({}), back, (r) => `${r.roundIdHex}:${Number(r.order) || 0}`, { setItem() {} }, () => {});
@@ -184,7 +185,8 @@ test('#6823 the frame is silent, restoring or stopped for as long as it likes af
   const none = [{ ok: false, why: 'the wallet did not answer' }, { ok: false, restoring: true, why: 'your wallet is being restored' }, { ok: false, why: 'not collected: no guardian answered' }, { ok: true, collected: false, final: false, open: true, paid: paid('0') }, null];
   const r = { contractHex: '00', order: 0 }; framedSawFinal(r); let now = 0;
   for (let i = 0; i < 250; i++) { now += 600_001; await collectFramedRound({ collect: async () => { const a = none[i % 5]; if (!a) throw new Error('gone'); return a; } }, r, { nowMs: now }); assert.equal(framedHold(r).state, 'hold', `ask ${i + 1}`); }
-  r.nextMs = 0; const p = page(() => ({ ok: true, collected: true, creditedMsat: '180000', final: false, open: false, paid: paid('180000') }), { [`${RID}:0`]: r });
+  // (`stakeOpen: false`: the frame names the stake as not waiting; without that word an answer that is not final keeps the round open, kanban #6556)
+  r.nextMs = 0; const p = page(() => ({ ok: true, collected: true, creditedMsat: '180000', final: false, open: false, stakeOpen: false, paid: paid('180000') }), { [`${RID}:0`]: r });
   assert.equal(await p.look(), 'done'); assert.deepEqual(p.results, ['You won: 180 sat payout \u00b7 +180 sat into your wallet']);
 });
 for (const [name, a, line, result] of [
@@ -198,7 +200,44 @@ for (const [name, a, line, result] of [
 test('#6823 called off with no settlement ever: the stake back is said once no winnings can follow it, not never', async () => {
   const back = { ok: true, collected: true, creditedMsat: '100000', final: false, open: true, paid: paid('0', '100000') }, r = { contractHex: '00', order: 0 }, f = { collect: async () => back };
   await collectFramedRound(f, r, { nowMs: 1000 }); assert.equal(framedHold(r).state, 'hold'); Object.assign(back, { collected: false, creditedMsat: '0' }); await collectFramedRound(f, r, { nowMs: 500_000 }); assert.equal(framedHold(r).state, 'hold');
-  await collectFramedRound(f, r, { nowMs: 601_000 }); assert.deepEqual([framedHold(r).state, framedHold(r).stakeMsat, framedHold(r).creditedMsat], ['collected', 100000n, 100000n]);
+  await collectFramedRound(f, r, { nowMs: 601_000 }); assert.deepEqual([framedHold(r).state, framedHold(r).stakeMsat, framedHold(r).creditedMsat], ['back', 100000n, 100000n], 'the stake is said');
+  // the round is closed later, when no winnings can follow (kanban #7436)
+  for (let k = 0; k < 4; k++) { assert.equal(framedHold(r).state, 'back'); r.nextMs = 0; await collectFramedRound(f, r, { nowMs: 1000 + 2 * 3600 * 1000 + 1000 + k * 60000 }); }
+  assert.deepEqual([framedHold(r).state, framedHold(r).stakeMsat], ['collected', 100000n]);
+});
+
+test('#7436 the stake is back and the winnings come after more than 10 minutes: the stake is said, the round stays open, and the winner reads that he won', async () => {
+  const answers = [paid('0', '90000'), paid('0', '90000'), paid('90000', '90000')];
+  let n = 0;
+  const r = { contractHex: '00', order: 0, backMs: Date.now() - 700000 };
+  const p = page(() => { const a = answers[Math.min(n, 2)]; const open = n < 2; n += 1; return { ok: true, collected: true, creditedMsat: '90000', final: false, open, paid: a }; }, { [`${RID}:0`]: r });
+  assert.equal(await p.look(), 'hold');
+  assert.equal(framedHold(r).state, 'back');
+  assert.deepEqual(p.done, [], 'nothing marked done while the winnings are open');
+  assert.equal(p.win.ARENA_COLLECT_LINE, 'Your stake of 90 sat came back');
+  assert.equal(p.results.length, 1); assert.doesNotMatch(p.results[0], /won|No payout/);
+  r.nextMs = 0; assert.equal(await p.look(), 'hold'); assert.deepEqual(p.done, []);
+  r.nextMs = 0; assert.equal(await p.look(), 'done');
+  assert.equal(p.done.length, 1);
+  assert.match(p.results.at(-1), /^You won: 90 sat payout/);
+});
+
+test('#7436 a laptop asleep for three hours: the first ask after waking reads no settlement, the next one the pot, and the winner reads that he won', async () => {
+  const r = { contractHex: '00', order: 0, backMs: Date.now() - 3 * 3600 * 1000, stakeBack: paid('0', '90000') };
+  let n = 0;
+  const p = page(() => (n++ ? { ok: true, collected: true, creditedMsat: '180000', final: true, open: false, settled: true, paid: paid('180000', '90000') }
+    : { ok: true, collected: false, creditedMsat: '0', final: false, open: true, paid: paid('0', '90000') }), { [`${RID}:0`]: r });
+  assert.equal(await p.look(), 'hold'); r.nextMs = 0; await p.look();
+  assert.match(p.results.at(-1), /^You won: 180 sat payout/);
+});
+
+test('#7436 winnings that never come (a round called off) are not waited for for ever', async () => {
+  const f = { collect: async () => ({ ok: true, collected: true, creditedMsat: '90000', final: false, open: true, paid: paid('0', '90000') }) };
+  const r = { contractHex: '00', order: 0, backMs: 0 };
+  await collectFramedRound(f, r, { nowMs: 1 }); r.backMs = 1; r.nextMs = 0;
+  await collectFramedRound(f, r, { nowMs: 1 + 700000 }); assert.equal(framedHold(r).state, 'back');
+  for (let k = 0; k < 4; k++) { assert.equal(framedHold(r).state, 'back'); r.nextMs = 0; await collectFramedRound(f, r, { nowMs: 1 + 2 * 3600 * 1000 + 1 + k * 60000 }); }
+  assert.equal(framedHold(r).state, 'collected'); assert.equal(framedHold(r).payoutMsat, 0n);
 });
 const BACK = { msat: '100000', block: 1831, now: 1690, blockSecs: 600 }, waits = (back) => ({ ok: true, collected: false, creditedMsat: '0', final: false, open: true, lost: false, paid: paid('0'), back });
 test('#6892 a round called off: the player reads that his stake comes back by itself and when, in the panel, in the notice once and with the pending money', async () => {
@@ -243,4 +282,134 @@ test('#6892 the payout was collected on another device, the stake is still locke
   let a = { ok: true, collected: false, creditedMsat: '0', final: false, open: false, lost: false, paid: paid('0'), back: { ...BACK, msat: '90000' }, elsewhere: { what: 'payout', msat: '180000' }, stakeOpen: true, settled: true }; const p = page(() => a);
   assert.equal(await p.look(), 'hold'); assert.deepEqual(p.done, []); assert.equal(p.win.ARENA_COLLECT_LINE, 'Your stake of 90 sat comes back by itself in about 23h 30m (at block 1,831, now 1,690)');
   a = { ...a, collected: true, creditedMsat: '90000', paid: paid('0', '0', '90000'), back: null, elsewhere: null, stakeOpen: false, final: true }; p.win.ARENA_POCKET_FRAMED[`${RID}:0`].nextMs = 0; assert.equal(await p.look(), 'done'); assert.deepEqual(p.done, ['Your stake of 90 sat came back']);
+});
+
+test('#7436 a stake already said as back is never judged as "nothing came back" afterwards', async () => {
+  const answers = [{ ok: true, collected: true, creditedMsat: '90000', final: false, open: true, paid: paid('0', '90000') }, { ok: true, collected: true, creditedMsat: '90000', final: false, open: true, paid: paid('0', '90000') }, { ok: true, final: true }];
+  for (const lost of [undefined, true]) {   // a frame that ends it as lost says nothing against a stake that came back
+    answers[2].lost = lost;
+    let n = 0; const f = { collect: async () => answers[Math.min(n++, 2)] };
+    const r = { contractHex: '00', order: 0 };
+    await collectFramedRound(f, r, { nowMs: 1 }); r.nextMs = 0; await collectFramedRound(f, r, { nowMs: 700000 }); assert.equal(framedHold(r).state, 'back');
+    r.nextMs = 0; await collectFramedRound(f, r, { nowMs: 800000 });
+    assert.deepEqual([framedHold(r).state, framedHold(r).stakeMsat, framedHold(r).payoutMsat], ['collected', 90000n, 0n]);
+  }
+});
+
+
+test('#7436 the time a lock runs out (the frame\'s `back`, #6892) and the stake said as back are two things: neither is read as the other', async () => {
+  const lock = { msat: '100000', block: 1831, now: 1690, blockSecs: 600 }, r = { contractHex: '00', order: 0 };
+  await collectFramedRound({ collect: async () => ({ ok: true, collected: false, creditedMsat: '0', final: false, open: true, back: lock, paid: paid('0', '0') }) }, r, { nowMs: 1 });
+  assert.deepEqual(r.back, lock); assert.equal(framedHold(r).state, 'hold', 'a lock that still waits is no stake that is back');
+  const open = { collect: async () => ({ ok: true, collected: true, creditedMsat: '90000', final: false, open: true, back: lock, paid: paid('0', '90000') }) };
+  r.backMs = 1; r.nextMs = 0; await collectFramedRound(open, r, { nowMs: 1 + 700000 });
+  assert.deepEqual([framedHold(r).state, framedHold(r).stakeMsat], ['back', 90000n]);
+  r.nextMs = 0; await collectFramedRound({ collect: async () => ({ ok: true, collected: false, creditedMsat: '0', final: false }) }, r, { nowMs: 1 + 800000 });
+  assert.equal(framedHold(r).state, 'back', 'an answer that names no lock takes nothing back of what was said');
+});
+
+test('#7814 a loser with another stake beside the played one reads that the round is lost while that one is still away, and once it is back', async () => {
+  const LOST = 'You lost this round: no payout, the stake went to the round\u2019s pool. Another stake of 90 sat, which the round did not take, ', r = { contractHex: '00', order: 0 };
+  let a = { collected: false, creditedMsat: '0', final: false, open: false, paid: { ...paid('0'), besideMsat: '90000' } };
+  const p = page(() => ({ ok: true, ...a }), { [`${RID}:0`]: r });
+  assert.equal(await p.look(), 'hold', 'the round stays open until that stake is back'); assert.equal(p.win.ARENA_COLLECT_LINE, LOST + 'comes back to your wallet.'); assert.deepEqual(p.done, []);
+  a = { collected: true, creditedMsat: '90000', final: false, open: false, paid: { ...paid('0', '90000'), besideMsat: '90000' } }; r.nextMs = 0;
+  assert.equal(await p.look(), 'done'); assert.deepEqual([p.done, p.win.ARENA_COLLECT_LINE, p.results], [[LOST + 'came back to your wallet.'], LOST + 'came back to your wallet.', [LOST + 'came back to your wallet.']]);
+});
+
+const seq = (r, answers) => { let n = 0; return page(() => answers[Math.min(n++, answers.length - 1)], { [`${RID}:0`]: r }); };
+const base = { ok: true, collected: false, creditedMsat: '0', final: false, lost: false, elsewhere: null, back: null };
+const stakeOpenPot = { ...base, open: true, settled: false, stakeOpen: false, paid: paid('0', '90000') };
+const potTaken = (stakeOpen, more = {}) => ({ ...base, open: false, settled: true, stakeOpen, payoutTaken: true, paid: paid('180000', '0'), ...more });
+const wins = (p) => p.results.filter((x) => /won/i.test(x));
+for (const [name, rec, first] of [
+  ['the stake was said as back, then the fee lock still waits', { backMs: Date.now() - 700000 }, [stakeOpenPot]],
+  ['the pot before the stake, which still waits', {}, []],
+]) test(`#7436 the frame took the pot by itself (${name}): "You won" at once, once, and the round stays open for the rest`, async () => {
+  const r = { contractHex: '00', order: 0, ...rec }, p = seq(r, [...first, potTaken(true)]);
+  for (let i = 0; i < first.length + 1; i++) { r.nextMs = 0; assert.equal(await p.look(), 'hold'); }
+  assert.equal(framedHold(r).state, 'won'); assert.match(p.results.at(-1), /^You won: 180 sat payout/); assert.match(p.win.ARENA_COLLECT_LINE, /^Payout 180 sat collected/);
+  for (let i = 0; i < 5; i++) { r.nextMs = 0; assert.equal(await p.look(), 'hold'); }
+  assert.equal(wins(p).length, 1, 'said once'); assert.deepEqual(p.done, [], 'the record stays open for the lock that waits');
+});
+test('#7436 what comes back after "You won" is said as came back, with its own sum: no second win and nothing counted twice', async () => {
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [potTaken(true), potTaken(false, { collected: true, creditedMsat: '90000', final: true, paid: paid('180000', '90000') })]);
+  assert.equal(await p.look(), 'hold'); r.nextMs = 0; assert.equal(await p.look(), 'done');
+  assert.equal(wins(p).length, 1); assert.equal(p.win.ARENA_COLLECT_LINE, 'Your stake of 90 sat came back');
+  assert.match(p.results.at(-1), /your 90 sat stake came back/i); assert.doesNotMatch(p.results.at(-1), /180|270/);
+  assert.deepEqual(p.done, ['Payout 180 sat collected into your wallet'], 'the record keeps the win');
+});
+test('#7436 after "You won" an answer that names nothing owed never turns it into a loss or a second line', async () => {
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [potTaken(true), { ok: true, final: true, lost: true }]);
+  await p.look(); r.nextMs = 0; assert.equal(await p.look(), 'done');
+  assert.equal(wins(p).length, 1); assert.equal(p.results.length, 1); assert.equal(p.win.ARENA_COLLECT_LINE, 'Payout 180 sat collected into your wallet');
+});
+test('#7436 a payout only owed, or one whose frame does not say it took it, is not said as won while a lock waits', async () => {
+  for (const payoutTaken of [false, undefined]) {
+    const r = { contractHex: '00', order: 0 }, p = seq(r, [potTaken(true, { payoutTaken })]);
+    for (let i = 0; i < 5; i++) { r.nextMs = 0; await p.look(); }
+    assert.equal(framedHold(r).state, 'hold'); assert.deepEqual(p.results, []);
+  }
+});
+for (const [name, more] of [
+  ['the stake came in, the pot is refused', { collected: true, creditedMsat: '90000', paid: paid('180000', '90000') }],
+  ['the round read final, the pot is only owed', { final: true, paid: paid('180000', '0') }],
+  ['the pot still arrives, the stake waits', { stakeOpen: true, collected: true, paid: paid('180000', '0') }],
+]) test(`#7436 the frame says the pot is NOT taken (${name}): no "You won", the round is asked on until the pot is in, and the stake is counted once`, async () => {
+  const stakeIn = more.paid.stakeMsat !== '0', owed = potTaken(false, { payoutTaken: false, ...more });
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [owed]);
+  for (let i = 0; i < 8; i++) { r.nextMs = 0; assert.equal(await p.look(), 'hold'); }
+  assert.equal(wins(p).length, 0); assert.deepEqual(p.done, []); assert.equal(r.done, undefined);
+  assert.equal(p.results.length > 0, stakeIn); assert.ok(p.results.every((x) => /90 sat stake came back/i.test(x)), p.results.join(' | '));
+  if (stakeIn) assert.equal(p.win.ARENA_COLLECT_LINE, 'Your stake of 90 sat came back');
+  Object.assign(owed, { payoutTaken: true, stakeOpen: false, collected: true, final: true, paid: paid('180000', more.paid.stakeMsat) });
+  r.nextMs = 0; assert.equal(await p.look(), 'done');
+  assert.match(p.results.at(-1), /^You won: 180 sat payout/); assert.doesNotMatch(p.results.at(-1), /270/);
+  assert.equal(wins(p).length, 1);
+  if (stakeIn) assert.doesNotMatch(p.results.at(-1), /stake/, 'said before as came back');
+});
+for (const payoutTaken of [undefined, true]) test('#7436 the stake that still waits stays on the pending chip and its line, payoutTaken ' + payoutTaken, async () => {
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [potTaken(true, { payoutTaken, back: BACK }), potTaken(true, { payoutTaken, back: BACK }), potTaken(false, { payoutTaken, collected: true, final: true, paid: paid('180000', '90000') })]);
+  for (let i = 0; i < 2; i++) { r.nextMs = 0; assert.equal(await p.look(), 'hold'); assert.equal(p.back.size, 1); assert.equal(p.win.ARENA_BACK_LINES.size, 1); }
+  if (payoutTaken) assert.match(p.win.ARENA_COLLECT_LINE, /^Payout 180 sat collected/, 'the win keeps its own words');
+  r.nextMs = 0; assert.equal(await p.look(), 'done'); assert.equal(p.back.size, 0); assert.equal(p.win.ARENA_BACK_LINES.size, 0);
+});
+// the pot is owed first (kanban #7436)
+const owedStakeIn = potTaken(false, { payoutTaken: false, collected: true, creditedMsat: '90000', paid: paid('180000', '90000') });
+const owedAgain = potTaken(false, { payoutTaken: false, paid: paid('180000', '90000') });
+const potIn = potTaken(false, { collected: true, creditedMsat: '180000', final: true, paid: paid('180000', '90000') });
+const seatsAway = { ...base, open: true, settled: false, stakeOpen: false, payoutTaken: false, paid: paid('0', '90000') };
+for (const [name, away] of [['control: the seats always answer', 0], ['the seats name no settlement for 5 asks', 5]]) test('#7436 the pot is owed and refused for 3 h, ' + name + ', then it comes in: the winner reads it', async () => {
+  const r = { contractHex: '00', order: 0, backMs: Date.now() - 3 * 3600 * 1000 };
+  const p = seq(r, [owedStakeIn, owedAgain, ...Array(away).fill(seatsAway), potIn]);
+  for (let i = 0; i < 2; i++) { r.nextMs = 0; assert.equal(await p.look(), 'hold'); } assert.equal(r.potOwed, true);
+  const seen = []; for (let i = 0; i < away + 1 && !r.done; i++) { r.nextMs = 0; seen.push(await p.look()); }
+ 
+  assert.equal(wins(p).length, 1);
+});
+for (const [name, settled, off] of [['control: settlement read', true, false], ['settlement not read on this ask', false, false], ['the same, seats once said called off', false, true]]) test('#7436 after "You won" the line of the stake that waits never says the round has no result, ' + name, async () => {
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [potTaken(true, { back: BACK }), potTaken(true, { back: BACK, settled })]);
+  if (off) p.win.ARENA_CALLED_OFF = new Set([`${RID}:0`]);
+  await p.look({ round: {} }); r.nextMs = 0; await p.look({ round: {} });
+  const l = p.win.ARENA_BACK_LINES.get(`${RID}:0`); assert.equal(framedHold(r).state, 'won');
+  assert.doesNotMatch(String(l) + p.results.join('|'), /no result yet|called off/);
+});
+test('#7436 the pot is owed, then the stake is read as taken on another device: the win is still said', async () => {
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [potTaken(true, { payoutTaken: false }), { ...seatsAway, paid: paid('0', '0'), elsewhere: { what: 'stake', msat: '90000' } }, potIn]);
+  for (let i = 0; i < 3 && !r.done; i++) { r.nextMs = 0; await p.look(); }
+  assert.equal(wins(p).length, 1);
+});
+test('#7436 the stake said as back while no settlement was known, then the pot comes in: the stake is not named again', async () => {
+  const r = { contractHex: '00', order: 0, backMs: Date.now() - 700000 }, p = seq(r, [seatsAway, potIn]);
+  await p.look(); r.nextMs = 0; await p.look(); assert.doesNotMatch(p.results.at(-1), /stake/);
+});
+test('#7436 the pot was owed and the round ends without it: the round closes and nothing is a win', async () => {
+  for (const end of [{ ...base, final: true, open: false, settled: true, payoutTaken: false, paid: paid('0', '90000') }, { ok: true, final: true, lost: true }]) {
+    const r = { contractHex: '00', order: 0 }, p = seq(r, [owedStakeIn, end]); await p.look(); r.nextMs = 0; assert.equal(await p.look(), 'done'); assert.equal(wins(p).length, 0);
+  }
+});
+test('#7436 a reload between owed and in, and a second order that lost: each its own words, once', async () => {
+  const r = { contractHex: '00', order: 0 }, p = seq(r, [owedStakeIn]); await p.look();
+  const r2 = JSON.parse(JSON.stringify(r)); r2.nextMs = 0; const q = seq(r2, [owedAgain, potIn]); await q.look(); r2.nextMs = 0; assert.equal(await q.look(), 'done');
+  assert.equal(wins(q).length, 1); assert.doesNotMatch(q.results.at(-1), /stake|270/);
 });

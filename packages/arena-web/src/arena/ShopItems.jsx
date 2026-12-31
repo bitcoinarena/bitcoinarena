@@ -9,15 +9,16 @@
 import React from 'react';
 
 export class ShopItems extends React.Component {
-  constructor(props) { super(props); this.state = { buying: null }; }
+  constructor(props) { super(props); this.state = { buying: new Set() }; }   // kanban #7968: every item whose purchase runs
   async buy(it) {
-    this.setState({ buying: it.id });
-    try { await this.props.onBuy(it); } finally { this.setState({ buying: null }); }
+    const mark = (on) => this.setState((s) => { const buying = new Set(s.buying); if (on) buying.add(it.id); else buying.delete(it.id); return { buying }; });
+    mark(true);
+    try { await this.props.onBuy(it); } finally { mark(false); }
   }
   render() {
     const { items, owned, use, picture, what, price, onUse, closed } = this.props;
     return items.map((it) => {
-      const mine = owned.some((o) => o.itemId === it.id);
+      const mine = owned.some((o) => o.itemId === it.id && String(o.gameDev).toLowerCase() === it.gameDev);   // kanban #7968: the developer key, not the game's name
       const sat = String(price(it.priceSat));
       return (
         <div key={it.id} className="item" data-item={it.id}>
@@ -26,7 +27,7 @@ export class ShopItems extends React.Component {
           <div>{mine
             ? <><div className="owned">Owned ✓</div>
               <label className="use"><input type="checkbox" checked={!use || use.includes(it.id)} onChange={(e) => onUse(it.id, e.target.checked)} />Play with it</label></>
-            : <button type="button" className="buy" disabled={!!closed || this.state.buying === it.id} title={closed || undefined} onClick={() => this.buy(it)}>{'Buy · ' + sat + ' sat'}</button>}
+            : <button type="button" className="buy" disabled={!!closed || this.state.buying.has(it.id)} title={closed || undefined} onClick={() => this.buy(it)}>{'Buy · ' + sat + ' sat'}</button>}
           </div>
         </div>);
     });

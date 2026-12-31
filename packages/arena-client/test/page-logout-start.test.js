@@ -68,8 +68,8 @@ test('logout: the tab has no account until its reload, and the Nostr login and i
   assert.equal(window.ARENA_START_PENDING(), false, 'a player with an account');
   window.ARENA_BROWSER_STORE = () => local;   // the page's one door to the browser's store
   const del = pageFunction(PAGE, ['window', 'vault', 'sessionStorage', 'localStorage', 'ARENACLIENT', 'console'], DELETE, 'return window.ARENA_DELETE_ACCOUNT;')(
-    window, () => L, S, local, { forgetPhrase: () => 3 }, { log: () => {} });
-  assert.deepEqual(del(), { ok: true, forgot: 3 });
+    window, () => L, S, local, { forgetPhrase: () => 3, shutWalletStores: () => {} }, { log: () => {} });
+  assert.deepEqual(del(), { ok: true, forgot: 3, held: 0 });   // `held`: the page says what is still out (kanban #7958)
   assert.equal(window.ARENA_START_PENDING(), true, 'from the delete to the reload nothing may mint a new account');
   assert.deepEqual([local.getItem('arena.nostr'), local.getItem('arena.nwc')], [null, null]);
   assert.equal(S.getItem('arena.player.seed'), null);

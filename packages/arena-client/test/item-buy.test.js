@@ -62,10 +62,13 @@ test('bought: the split paid in one transaction, the signed record handed to a s
 
 // THE BUYER'S DEVELOPERS' SHARE (2026-10-16: "if the ingame donations are zero the price is 250 Sats instead of 500
 // sats. Node fees are never optional."): at 0 % the three nodes alone are paid, 250 sat, and the record a seat gets stands
+// each case that buys again takes a store of its own, as a browser of its own would: an item kept there is not paid a second time (kanban #7968)
+const emptyStore = () => { const kept = new Map(); return { getItem: (k) => kept.get(k) ?? null, setItem: (k, v) => kept.set(k, String(v)), removeItem: (k) => kept.delete(k), key: (i) => [...kept.keys()][i] ?? null, get length() { return kept.size; } }; };
+
 test('bought at 0 %: the nodes\' half alone, 250 sat, the record version 11 standing at the seat; a share not offered is refused', async () => {
   const { fetch, posted } = seatsWith();
   const r = await buyItem({ drawnOf: DRAWN, manifest: MANIFEST, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet: walletPaying(), federationId: 'fe'.repeat(32),
-    player, seats: ['https://s1'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), devsPct: 0 });
+    player, seats: ['https://s1'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex), devsPct: 0, storage: emptyStore() });
   assert.equal(r.ok, true, r.why);
   assert.deepEqual([r.priceSat, r.paidSat, r.devsPct, r.outputs], [500n, 250n, 0, 3]);
   const p = { ...decodePurchase(fromHex(posted[0].purchase)), signature: fromHex(posted[0].signature) };
@@ -80,7 +83,7 @@ test('bought at 0 %: the nodes\' half alone, 250 sat, the record version 11 stan
 
 test('refused by step: an item not sold, a payment that fails, a record no seat keeps (paid, kept for a retry)', async () => {
   const { fetch } = seatsWith();
-  const base = { manifest: MANIFEST, networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player, seats: ['https://s1'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex) };
+  const base = { storage: emptyStore(), manifest: MANIFEST, networkSet: NET, gameSet: NET, federationId: 'fe'.repeat(32), player, seats: ['https://s1'], fetch, verify, nowMs: () => NOW, bondedKeys: NODE_KEYS.map(toHex) };
   assert.deepEqual(Object.entries(await buyItem({ drawnOf: DRAWN, ...base, itemId: 'gold-truck', wallet: walletPaying() })).filter(([k]) => k !== 'why'), [['ok', false], ['step', 'item']]);
   const failed = await buyItem({ drawnOf: DRAWN, ...base, itemId: 'large-truck', wallet: walletPaying('Balance is too low') });
   assert.deepEqual([failed.ok, failed.step], [false, 'payment']); assert.match(failed.why, /Balance is too low/);
@@ -120,32 +123,33 @@ function shopper() {
   };
   // the one kept record, moved to the key of before #4234 and naming `dev`, or none
   const underOldKey = (dev) => { const [[k, v]] = kept; const { gameDevPubkey, ...rec } = JSON.parse(v); kept.delete(k); kept.set(OLD_KEY, JSON.stringify(dev ? { ...rec, gameDevPubkey: dev } : rec)); };
-  return { kept, paid, buy, underOldKey };
+  const records = () => [...kept.keys()].filter((k) => k !== 'arena.bought').length;   // the row of what was bought (kanban #7968) is no record
+  return { kept, paid, buy, underOldKey, records };
 }
 const REAL = toHex(MANIFEST.gameDevPubkey), OTHER = toHex(COPYCAT.gameDevPubkey), tx = (n) => toHex(b32(0x90 + n));
 
 for (const old of [false, true]) {
   test(`#7696 a purchase kept from another developer's game of the same name${old ? ', under the old key,' : ''} is not taken for this game's: the item is paid and its record names this game's developer`, async () => {
-    const { kept, paid, buy, underOldKey } = shopper();
+    const { paid, buy, underOldKey, records } = shopper();
     const copy = await buy(COPYCAT, 409);
-    assert.deepEqual([copy.r.ok, copy.r.paid, paid.length, kept.size], [false, true, 1, 1], 'the copycat\'s item is paid and its record kept here');
+    assert.deepEqual([copy.r.ok, copy.r.paid, paid.length, records()], [false, true, 1, 1], 'the copycat\'s item is paid and its record kept here');
     if (old) underOldKey(OTHER);
     const real = await buy(MANIFEST, 200);
     assert.equal(real.r.ok, true, real.r.why);
     assert.equal(real.r.earlier, undefined, 'a purchase of its own, not an earlier one');
     assert.equal(paid.length, 2, 'this game\'s item is paid, once');
     assert.deepEqual(real.handed, [[REAL, tx(2)], [REAL, tx(2)]]);
-    assert.equal(kept.size, 1, 'the copycat\'s record is still kept');
+    assert.equal(records(), 1, 'the copycat\'s record is still kept');
   });
 }
 
 for (const dev of [null, REAL]) {
   test(`#7696 a purchase of this game kept under the old key, naming ${dev ? 'this' : 'no'} developer, goes on: handed again, nothing paid again`, async () => {
-    const { kept, paid, buy, underOldKey } = shopper();
+    const { paid, buy, underOldKey, records } = shopper();
     assert.equal((await buy(MANIFEST, 409)).r.paid, true);
     underOldKey(dev);
     const { r, handed } = await buy(MANIFEST, 200);
-    assert.deepEqual([r.ok, r.earlier, paid.length, kept.size], [true, true, 1, 0]);
+    assert.deepEqual([r.ok, r.earlier, paid.length, records()], [true, true, 1, 0]);
     assert.deepEqual(handed, [[REAL, tx(1)], [REAL, tx(1)]]);
   });
 }
@@ -182,6 +186,6 @@ test('the shop of a game is its newest version that sells anything', () => {
   assert.equal(shopOf([v1], 'nextblock'), null);
   const shop = shopOf([v1, v3, other], 'nextblock');
   assert.equal(shop.game.id, 'c');
-  assert.deepEqual(shop.items, [{ id: 'large-truck', name: 'Larger truck', priceSat: 500n }]);
+  assert.deepEqual(shop.items, [{ id: 'large-truck', name: 'Larger truck', priceSat: 500n, gameDev: toHex(MANIFEST.gameDevPubkey) }]);
   assert.deepEqual(itemUnlocksOf(MANIFEST), { 'large-truck': toHex(b32(0xa1)) });
 });

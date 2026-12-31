@@ -63,7 +63,7 @@ test('the arrow with no stake out leaves at once, the way the game\'s own way ba
 });
 
 test('the arrow with a stake out asks first: stay keeps the game, leave ends it', () => {
-  for (const o of [{ rec: { stake: 100, entry: 'ee'.repeat(32) } }, { made: { maybe: true } }, { rec: null, going: [R + ':0'] }, { rec: null, picks: [{ order: {}, roundIdHex: R }] }]) {
+  for (const o of [{ rec: { stake: 100, entry: 'ee'.repeat(32) } }, { made: { maybe: true } }, { rec: null, going: [{ round: R }] }, { rec: null, picks: [{ order: {}, roundIdHex: R }] }]) {
     const p = node(o); p.arrow.onclick();
     assert.equal(p.got.cards.length, 1, 'asked: ' + JSON.stringify(o)); assert.equal(p.got.cards[0].title, 'Leave the game?'); assert.match(p.got.cards[0].words, /stake in this round/);
     assert.ok(p.classes.has('arena-playing') && !p.got.returned.length, 'nothing happens before the answer');
@@ -72,6 +72,9 @@ test('the arrow with a stake out asks first: stay keeps the game, leave ends it'
   }
 });
 
+test('a notice with something to press stays when the arrow leaves the game: it is what the player goes on with then (kanban #7940)', () => {
+  const p = node({ open: true }); p.window.ARENA_OVERLAYS.settings.keeps = () => true; p.arrow.onclick(); assert.equal(p.got.overlaysClosed, 0); leftAsTheGameDoes(p);
+});
 test('the arrow closes what is open over the game first', () => {
   const p = node({ open: true }); p.arrow.onclick(); assert.equal(p.got.overlaysClosed, 1); leftAsTheGameDoes(p);
 });
