@@ -69,3 +69,15 @@ test('GET /update-stage: made-up release names do not each cost a signed GET /re
   await Promise.all(Array.from({ length: 20 }, () => ask('2026.2.0')));
   assert.equal(outbound, before + 2 * fellows.length, 'concurrent asks for one release make one decision');
 });
+
+test('a release candidate is a release name: a guardian\'s updater gets a decision for it, junk behind it still names none', { timeout: 60000 }, async () => {
+  const [{ serve }, { openStore }, { opts }, { stageOf }] = await Promise.all([import('../src/server.js'), import('../src/store.js'), import('./window-fixture.js'), import('../../arena-installer/src/auto-update.js')]);
+  const d = await serve(openStore(':memory:'), { port: 0, ...opts });
+  try {
+    for (const v of ['2026.2.0', '2026.2.0-rc1', '2026.2.0-rc.6', '2026.2.0.1-rc12']) assert.equal((await stageOf({ port: d.port }, v)).go, true, v);
+    for (const v of ['2026.2.0-rc', '2026.2.0-rc12345', '2026.2.0-beta1', '2026.2.0-rc1-x', '2026.2.0-rc1.2']) {
+      const r = await fetch(`http://127.0.0.1:${d.port}/update-stage?version=${v}`);
+      assert.equal(r.status, 400, v); await r.text();
+    }
+  } finally { await d.close(); }
+});
