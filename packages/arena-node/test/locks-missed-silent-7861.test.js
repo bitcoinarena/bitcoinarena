@@ -108,8 +108,9 @@ test('#7861 every seat is asked for every entry, also a silent one and one that 
     const count = { asked: look.asked, answered: look.answered, silent: of(silent), down: of(down), none: of(none) };   // of the first pull
     // a lock whose check broke off on a busy machine is taken by the next pull, as a seat's own looks do
     const held = () => m.of[0].list.filter((x) => d.round.stakeSeen(x.eid)).length;
+    // (a full pull took 13 s on a busy runner and four of them left two locks open: the bound is time, not a number of pulls)
     let pulls = 1;
-    for (; held() < 9 && pulls < 4; pulls++) await d.pullRoundLocks(w.rid);
+    for (const until = Date.now() + 70000; held() < 9 && Date.now() < until; pulls++) await d.pullRoundLocks(w.rid);
     const got = { ...count, pulls, held: held(),
       addressUnlocked: s.asks.filter((x) => x.path === '/payout-address' && x.entry === unlocked).length, addressHeld: s.asks.filter((x) => x.path === '/payout-address' && x.entry !== unlocked).length };
     console.log('  MEASURED #7861 seats left out:', JSON.stringify(got));
