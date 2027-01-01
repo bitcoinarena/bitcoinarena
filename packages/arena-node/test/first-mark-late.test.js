@@ -218,7 +218,7 @@ test('a proof after the result window\'s end block is outside at both holders: B
     for (const m of run.late) await say(w.a.port, m);                       // late, to A - after the end block
     await wait(500);
     await say(w.a.port, `close ${toHex(w.rid)}`);
-    for (const stop = Date.now() + 15000; Date.now() < stop && !w.a.round.noQuorum(run.eid); await wait(100));
+    await pastResultWindow(w, () => !!w.a.round.noQuorum(run.eid));
     const rec = (d) => { const nq = d.round.noQuorum(run.eid); return { outcome: nq ? nq.outcome : null, why: nq ? String(nq.why).slice(0, 120) : null,
       proof: d.round.provenTwoFirstMarks(w.rid, run.eid), voided: !!d.round.entryVoid(run.eid), late: !!d.round.startForfeit(run.eid),
       signed: d.round.results(w.rid, run.eid).map((r) => { const p = decodePlayerResult(splitSignedResult(r.bytes).body); return `${p.outcome}/${p.score}`; }),
