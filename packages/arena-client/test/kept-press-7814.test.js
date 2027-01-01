@@ -574,6 +574,13 @@ test('#7814 the wallet frame signs only for the pocket that locked the stake: in
   }
 });
 
+test('#6120 at the list of apps too, the stake of a closed tab is offered with its button (#7940), though the lobby lists no round yet', async () => {
+  const frameSeed = F.fill(6), disk = store(); await join('asked', { disk, frameSeed, closed: 'lock' }); const [{ key, record }] = keptLocks(disk, RID), before = performance.timeOrigin - 1000;
+  disk.setItem(key, JSON.stringify({ ...record, atMs: before, pressedMs: before, owner: { ...record.owner, wallet: '0b'.repeat(8) } }));
+  const pocketProof = async () => { throw new Error('your wallet at the login page did not sign this entry: the ask is not from that pocket\'s session key. It was not sent'); }, offers = [], taken = [];
+  const got = await join('asked', { disk, frameSeed, lobby: 'no game yet', pocketProof, more: { noticed: (words, act) => { offers.push(act && act.label); return null; }, ARENA_BUSY: () => false, ARENA_SEED_KEEPER: { takeBack: (wallet, round) => { taken.push([wallet, round]); return async () => 'stays'; } } } });
+  assert.deepEqual([got.threw, got.moved.includes('LOCK'), got.all], [null, false, []]); assert.deepEqual(offers, ['Go on here']); assert.deepEqual(taken[0], ['0b'.repeat(8), RID]);
+});
 test('#7814 the page: an entry that goes on by itself and does not go out is told where the player looks, once, in every way in: beside the lobby and at the round\'s own address', async () => {
   const frameSeed = F.fill(6), SEATS = 'no seat could be reached', NOT_SIGNED = 'your wallet at the login page did not sign this entry: the ask is not from that pocket\'s session key. It was not sent. Try again; a stake left locked comes back when its lock runs out';
   for (const way of ['asked', 'move', 'pick']) {
