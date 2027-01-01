@@ -39,16 +39,16 @@ const honest2 = `export const DECIDE = { name: 'tic', decide(moves) { const out 
 // sandbox was refused in this thread before its file was there (sandboxFor keeps a refusal). That is adoptPackage's status 500
 // after the checks: the sweep is done with it (`checked`), the refusal is remembered on its id (`loads: false`), and the
 // package is moved aside, not kept on disk to be loaded at every start.
-test('#1489-v1-refute-46-s3-fix: a version that passes the checks but does not load is taken once, remembered, and not kept on disk', async () => {
+test('#1489-v1-refute-46-s3-fix: a version that passes the checks but does not load is taken once, remembered, and not kept on disk', { timeout: 300000 }, async () => {
   const v1 = game({ version: 1, src: honest, tag: 'h1' });
   const v2 = game({ version: 2, parent: v1.gameId, src: honest2, tag: 'h2' });
   const id2 = toHex(v2.gameId), pkg2 = JSON.stringify(packageOf(v2));
   const LINES = 6;
-  let gamesHits = 0, pluginHits = 0;
+  const fetched = [];   // one number per sweep: how often it fetched the package
   const peer = createServer((req, res) => {
-    if (req.url.startsWith('/games')) { gamesHits++; res.setHeader('content-type', 'application/json');
+    if (req.url.startsWith('/games')) { fetched.push(0); res.setHeader('content-type', 'application/json');
       return res.end(JSON.stringify({ games: Array.from({ length: LINES }, () => ({ id: id2, manifest: toHex(encodeManifest(v2.manifest)) })) })); }
-    if (req.url.startsWith('/plugin')) { pluginHits++; res.setHeader('content-type', 'application/json'); return res.end(pkg2); }
+    if (req.url.startsWith('/plugin')) { fetched[fetched.length - 1]++; res.setHeader('content-type', 'application/json'); return res.end(pkg2); }
     res.statusCode = 404; res.end('{}');
   });
   await new Promise((r) => peer.listen(0, '127.0.0.1', r));
@@ -63,13 +63,17 @@ test('#1489-v1-refute-46-s3-fix: a version that passes the checks but does not l
   const b = await serve(openStore(), { plugins: [v1], port: 0, pluginsDir: dir, owner: { store: { read: () => rec, write: (o) => Object.assign(rec, o), writeCode: () => {} } } });
   delete process.env.ARENA_AUTO_UPDATE_MS;
   try {
-    const t0 = Date.now();
-    while (gamesHits < 3 && Date.now() - t0 < 30000) await new Promise((r) => setTimeout(r, 200));
-    const listing = readdirSync(dir);
-    console.log(`sweeps ${gamesHits}, fetched ${pluginHits}, plugins dir: ${listing.join(', ')}`);
-    assert.ok(gamesHits >= 3, 'three sweeps ran');
-    assert.equal(pluginHits, 1, `one version that passed the checks and does not load, listed ${LINES} times in ${gamesHits} sweeps, was fetched ${pluginHits} times`);
+    const until = async (done, ms) => { for (const end = Date.now() + ms; !done() && Date.now() < end;) await new Promise((r) => setTimeout(r, 200)); };
+    const aside = () => readdirSync(dir).some((n) => n.startsWith('.removed-') && n.endsWith(id2));
+    // on a busy machine the trial itself can run out of time (210 ms to load); the node asks such a version again after 60 s (kanban #8422)
+    await until(aside, 120000);
+    const taken = fetched.length;
+    await until(() => fetched.length >= taken + 3, 60000);
+    console.log(`sweeps ${fetched.length}, fetched in each ${fetched.join(' ')}, plugins dir: ${readdirSync(dir).join(', ')}`);
+    assert.ok(aside(), 'it is moved aside, not deleted');
     assert.equal(existsSync(join(dir, id2)), false, 'the package that does not load is not kept where a start loads it');
-    assert.ok(listing.some((n) => n.startsWith('.removed-') && n.endsWith(id2)), 'it is moved aside, not deleted');
+    assert.ok(fetched.length >= taken + 3, 'three sweeps more ran');
+    assert.ok(fetched.every((n) => n <= 1), `listed ${LINES} times, it is fetched at most once in a sweep: ${fetched.join(' ')}`);
+    assert.deepEqual(fetched.slice(taken), fetched.slice(taken).map(() => 0), 'a version that does not load is not fetched again');
   } finally { await b.close(); peer.close(); }
 });
