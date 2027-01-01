@@ -125,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [arena-protocol, arena-installer, arena-web, orange-pill-run]
+        package: [arena-protocol, arena-installer, arena-web, orange-pill-run, arena-sdk, arena-donor, arena-attestor]
         include:   # arena-client's test files are cut into two jobs by their measured time, test/timings.json (kanban #7772)
           - { package: arena-client, part: 1/2 }
           - { package: arena-client, part: 2/2 }
@@ -151,6 +151,10 @@ jobs:
           fi
           # the installer runs on arena-node's node_modules, as in the release (build-release.sh links it the same way)
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          # the SDK, the donation client and the attestor install nothing of their own: arena-node's node_modules, where none is (kanban #8073)
+          for p in arena-sdk arena-donor arena-attestor; do
+            [ -e "packages/$p/node_modules" ] || ln -s ../arena-node/node_modules "packages/$p/node_modules"
+          done
       # the apps at their pins (kanban #575: this repository tracks none) - arena-web's build bundles their views before its tests run
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
