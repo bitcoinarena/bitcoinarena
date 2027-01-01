@@ -30,15 +30,12 @@ const SRC = `export const CORE = { name: 'fill-then-spin', RUN_TICKS: 600, INPUT
   start: () => ({ t: 0 }), eventsOf: () => ({ count: {}, before() {} }), step(st) { st.t++; }, stateHash: (st) => 'h' + st.t,
   result: (st) => ({ outcome: 'DELIVERED', score: st.t, heat: 0 }) };`;
 
+/** How often the seat's own thread waited on a core to the end of its limit while `run` ran (the short waits of a core's first load are answered). Counted, not timed:
+ *  a machine that stands still for a moment is no wait of the seat (kanban #8422). */
 async function heldWhile(run) {
-  let last = performance.now(), worst = 0;
-  const tick = setInterval(() => { const t = performance.now(); worst = Math.max(worst, t - last); last = t; }, 5);
-  let value, why = null;
-  try { value = await run(); } catch (e) { why = e.message; }
-  await new Promise((r) => setTimeout(r, 20));
-  clearInterval(tick);
-  worst = Math.max(worst, performance.now() - last);
-  return { worst, value, why };
+  const real = Atomics.wait; let waits = 0;
+  Atomics.wait = function (...a) { const how = real.apply(Atomics, a); if (how === 'timed-out') waits++; return how; };
+  try { return { value: await run(), waits }; } finally { Atomics.wait = real; }
 }
 /** What POST /round runs for one contract's blockTicks: the ask without blocking, then round.open's synchronous check. */
 const postRound = async (core, ticks) => { await plugins.runLengthFitsAsync(core, {}, ticks); return plugins.runLengthFits(core, {}, ticks); };
@@ -53,15 +50,17 @@ test('a8-3-1: past 1024 failed run lengths, POST /round\'s run-length check hold
 
   // before the fill: a spinning length is asked without blocking, then answered from the memo (the #3556 behaviour)
   const before = await heldWhile(() => postRound(core, 100));
-  console.log(`a8-3-1 before the fill: the seat's thread went ${before.worst.toFixed(0)} ms without a turn (${JSON.stringify(before.value)})`);
-  assert.ok(before.worst < 300);
+  console.log(`a8-3-1 before the fill: the seat's thread waited on the core ${before.waits} times (${JSON.stringify(before.value)})`);
+  assert.deepEqual([before.waits, before.value.ok], [0, false]);
 
   // a stranger's POST /round with lengths 1000..2103 (distinct u16s under runTicksMax): each fails at once and fills the memo
   for (let base = 1000; base < 2100; base += 12) await Promise.all(Array.from({ length: 12 }, (_, i) => postRound(core, base + i)));
 
   // now one spinning length, POSTed twice: each time the seat's own thread waits on the core
   const held = [];
-  for (let i = 0; i < 2; i++) { const r = await heldWhile(() => postRound(core, 150)); held.push(Math.round(r.worst)); }
-  console.log(`a8-3-1 after 1104 failed lengths: one spinning length held the seat's thread ${held.join(', ')} ms per POST /round`);
-  assert.ok(held.every((ms) => ms < 300), `the seat's thread was held ${Math.max(...held)} ms by one POST /round's run length`);
+  for (let i = 0; i < 2; i++) { const r = await heldWhile(() => postRound(core, 150)); held.push(r.waits); }
+  console.log(`a8-3-1 after 1104 failed lengths: one spinning length put the seat's thread to wait ${held.join(', ')} times per POST /round`);
+  assert.deepEqual(held, [0, 0], 'the seat\'s own thread waited on the core for one POST /round\'s run length');
+  // the count sees such a wait: asked without the memo's answer first, the same length waits
+  const seen = await heldWhile(async () => plugins.runLengthFits(core, {}, 151)); assert.ok(seen.waits > 0, 'a wait of the seat\'s thread is counted');
 });
