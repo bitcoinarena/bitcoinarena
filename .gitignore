@@ -41,3 +41,5 @@ target/
 coverage/
 .nyc_output/
 *.lcov
+# kanban #7569: the raw coverage and results of a local recording run
+/.affected/
