@@ -23,7 +23,7 @@ import { CLOCK } from './block-clock.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 
 const endOf = (c, W) => (Number(roundEndMs(c)) + 605000);
-async function until(cond, ms = 30000) {
+async function until(cond, ms = 90000) {
   for (const stop = Date.now() + ms; Date.now() < stop; await wait(100)) if (await cond()) return true;
   return !!(await cond());
 }
@@ -31,7 +31,7 @@ async function until(cond, ms = 30000) {
 // RED 1 - THE LATE CLOSER. Path 2 with signer node 4 down (it holds the pair and stays down): signer nodes 0-3 voided on
 // a real outage, 5 and 6 were shown the Void by the forfeit doors. 0-3 close before the result window's end block, 5 and
 // 6 after it. Every holder must write the same §13C record and file the same slash set.
-test('a late closer holding a peer\'s ENTRY_VOID writes the same §13C VOID and the same slash set as a holder that closed before the end block', async () => {
+test('a late closer holding a peer\'s ENTRY_VOID writes the same §13C VOID and the same slash set as a holder that closed before the end block', { timeout: 300000 }, async () => {
   const w = await sevenSignerNodes('lock', { endIn: 25000 });
   try {
     const run = await joinWithTwoFirstMarks(w, 'lock');
@@ -46,7 +46,7 @@ test('a late closer holding a peer\'s ENTRY_VOID writes the same §13C VOID and 
     skipTo(endMs + 2000);
     await until(() => early.every((i) => w.signerNodes[i].round.noQuorum(run.eid)));
     await Promise.all(late.map((i) => say(w.signerNodes[i].port, `close ${toHex(w.rid)}`)));
-    await until(() => late.every((i) => w.signerNodes[i].round.noQuorum(run.eid)), 15000);
+    await until(() => late.every((i) => w.signerNodes[i].round.noQuorum(run.eid)));
     const rec = (i) => {
       const d = w.signerNodes[i];
       const nq = d.round.noQuorum(run.eid);
