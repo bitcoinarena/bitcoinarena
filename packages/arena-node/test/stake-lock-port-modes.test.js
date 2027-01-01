@@ -53,7 +53,8 @@ test('guardians: asked of the READ client dir; the federation id, count, thresho
   assert.equal(t.argv().length, 1, 'within 60 s the tool is not asked again');
   clock += 2;
   await port.guardians();
-  await new Promise((r) => setTimeout(r, 300));
+  // the kept answer comes at once and the tool is asked beside it: waited for, however long a busy machine takes to start it (kanban #8422)
+  for (const stop = Date.now() + 60_000; t.argv().length < 2 && Date.now() < stop;) await new Promise((r) => setTimeout(r, 50));
   assert.equal(t.argv().length, 2, 'past 60 s it is read again');
 });
 
