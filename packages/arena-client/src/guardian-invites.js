@@ -6,7 +6,7 @@
 // a round's, a remembered one, each seat's federation record once it verifies (kanban #1556: an unverified record's hosts took every
 // peer slot and the browser joined through them) - adds its guardians; a join that cannot read
 // the config is tried once more with an invite naming all of them, so one guardian down no longer keeps a player out.
-import { readInvite, inviteForGuardians } from '../../arena-node/src/invite.js';
+import { readInvite, inviteForGuardians } from '../../arena-protocol/src/invite.js';
 import { splitSignedRecord } from '../../arena-protocol/src/federation-record.js';
 
 const seen = new Map();   // federation id hex -> Map(peer id -> url), the first url named for a peer kept

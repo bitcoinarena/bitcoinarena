@@ -24,7 +24,7 @@ import { fromHex } from './hash.js';
 import { toHex } from './bytes.js';
 import { utf8Encode } from './utf8.js';
 import { thresholdOf, splitSignedRecord, federationRecordId } from './federation-record.js';
-import { readInvite } from '../../arena-node/src/invite.js';
+import { readInvite } from './invite.js';   // kanban #5000: the protocol's own (was ../../arena-node/src/invite.js)
 
 const tgkHex = toHex;
 function tgkBigSize(n) {
