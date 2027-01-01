@@ -3,5 +3,8 @@
  "version": "0.0.1",
  "type": "module",
  "private": true,
- "description": "A dev's donation client: one key, its donations found at the seats in every federation, redeemed, withdrawn to the dev's own LND."
+ "description": "A dev's donation client: one key, its donations found at the seats in every federation, redeemed, withdrawn to the dev's own LND.",
+ "scripts": {
+  "test": "node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js"
+ }
 }
