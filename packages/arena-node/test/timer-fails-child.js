@@ -96,8 +96,11 @@ async function peer() {
   const asked = [];
   const server = http.createServer((req, res) => { asked.push(req.url); req.resume(); res.end('{}'); });
   await new Promise((r) => server.listen(0, '127.0.0.1', r));
-  const url = `http://127.0.0.1:${server.address().port}`;
-  return { asked, url, servedFileGiven: { peers: () => [{ base: url, node: 'ab'.repeat(32) }] } };
+  const url = `http://127.0.0.1:${server.address().port}`, real = globalThis.fetch;
+  let out = 0;
+  globalThis.fetch = (at, ...more) => { const r = real(at, ...more); if (String(at).startsWith(url)) { out++; const back = () => { out--; }; r.then(back, back); } return r; };
+  // `row` for a pass only when no ask to this seat is out: a real pass comes 60 s or more after the last, an ask waits 15 s at most (kanban #8422)
+  return { asked, url, betweenAsks: (row) => (out ? [] : [row]), servedFileGiven: { peers: () => [{ base: url, node: 'ab'.repeat(32) }] } };
 }
 
 /** The start's walk while its list does not read, until a round that is over (b) was closed here and its close logic ran once - and threw, when `threw`. */
@@ -226,18 +229,18 @@ const PLACES = {
   },
   'served-file gossip': async () => {
     process.env.ARENA_SERVED_FILE_GOSSIP_MS = '100';
-    const { asked, servedFileGiven } = await peer();
+    const { asked, betweenAsks, servedFileGiven } = await peer();
     const d = await seat(store(), { servedFileGiven });
-    const fault = breaks(d.round, 'servedFileProofs', { then: () => [{ bytes: b32(3), nodePubkey: other, signedMs: Date.now() }] });
+    const fault = breaks(d.round, 'servedFileProofs', { then: () => betweenAsks({ bytes: b32(3), nodePubkey: other, signedMs: Date.now() }) });
     return { d, fault, done: () => asked.filter((u) => u === '/served-file-proof').length };
   },
   'pocket-ticket gossip': async () => {
     process.env.ARENA_POCKET_GOSSIP_MS = '100';
-    const { asked, servedFileGiven } = await peer();
+    const { asked, betweenAsks, servedFileGiven } = await peer();
     const db = store(), [a] = rounds(db);
     const d = await seat(db, { servedFileGiven });
     const ticket = { id: b32(4), hoster: other, round: a.rid, player: b32(5), claimKey: b32(6), amountMsat: 1000n, expiryMs: BigInt(Date.now() + 600000), issuedMs: BigInt(Date.now()) };
-    const fault = breaks(d.round, 'ownOpenPocketTickets', { then: () => [ticket] });
+    const fault = breaks(d.round, 'ownOpenPocketTickets', { then: () => betweenAsks(ticket) });
     return { d, fault, done: () => asked.filter((u) => u === '/pocket-ticket-heard').length };
   },
   'assign posted rounds': async () => {
