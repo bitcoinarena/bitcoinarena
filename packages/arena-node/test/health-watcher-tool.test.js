@@ -73,10 +73,10 @@ test('#757: rounds listed, none seated, 2 of 9 drawn live - a seating alert on t
   w.now += 180000;
   const second = await pass(w.io, CFG, mid.state);
   assert.equal(w.posts.length, 1);
-  // short and scannable (2026-10-28: "weniger wall of text"): six lines, one per app, no runbook prose, no commands, no paths
+  // short and scannable (2026-10-28: "weniger wall of text"): one line per app, no runbook prose, no commands, no paths
+  // kanban #8439: Rock Paper Scissors is out of the lobby - its 120 unseated rounds get no line
   assert.equal(w.posts[0], [
     '[health-watcher] #757 @owner PROBLEM: no joinable rounds (next hour)',
-    '• RPS: 120 listed, 0 seated (2/9 drawn live)',
     '• Next Block: 36 listed, 0 seated (2/9 drawn live)',
     '• Up/Down: 16 listed, 0 seated (2/9 drawn live)',
     'Tried: nothing (no automatic emergency grid)',
@@ -212,8 +212,9 @@ test('posting: tomorrow unposted after 18:00Z and today unposted are problems; l
   assert.ok(!early.problems.some((p) => p.key.startsWith('posting:')));
   // today with no posting for an app is a problem at any hour
   const today = structuredClone(DUTY); today.days[0].apps[1].state = 'missed'; today.days[0].apps[1].postings = [];
+  today.days[0].apps[2].state = 'missed'; today.days[0].apps[2].postings = [];
   const t = assess({ nowMs: Date.UTC(2026, 9, 28, 1, 4, 0), load: [1, 1, 1], seats: [], units: {}, lists: [HEALTHY], games: GAMES, duty: [today], pending: [], answering: [], minerc: null }, {}, CFG);
-  assert.deepEqual(t.problems.filter((p) => p.key.startsWith('posting:')).map((p) => p.title), ['no posting today (10-28): RPS']);
+  assert.deepEqual(t.problems.filter((p) => p.key.startsWith('posting:')).map((p) => p.title), ['no posting today (10-28): Next Block']);   // kanban #8439: none for Rock Paper Scissors, which is missed here too
   // NRestarts 12 -> 16 in the hour
   let s = st; ({ st: s } = await passes(w, 1, s));
   w.nRestarts['blwp-tn4-node@1.service'] = 16;

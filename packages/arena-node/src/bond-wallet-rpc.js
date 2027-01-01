@@ -20,10 +20,11 @@ import { reaffirmationMessage, reaffirmationPayload } from '../../arena-protocol
 import { execFileSync } from 'node:child_process';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
-import { signBondPresig } from '../../arena-protocol/src/slash-presig.js';
+import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
+import { signBondPresig, bondPresigStands } from '../../arena-protocol/src/slash-presig.js';
 import {
   bondOutputKey, bondInternalKey, tapLeafHash, TAPLEAF_VERSION, bondMaturityOf, maturityHeightFor, BOND_TEMPLATE_V2, BOND_TEMPLATE_V3, bond3OutputKey,
-  recoveryLeaf, controlBlockFor,
+  recoveryLeaf, controlBlockFor, maturityStands,
 } from '../../arena-protocol/src/bond-script.js';
 import { tapSighash, scriptPathWitness, serializeSpend } from '../../arena-protocol/src/bond-spend.js';
 import { encodeAdvert, advertId, joinSignedAdvert, splitSignedAdvert, decodeAdvert } from '../../arena-protocol/src/advert.js';
@@ -267,7 +268,13 @@ export function regtest(cli, { wallet = 'arena', network = 'regtest', scan = nul
       let signedBody = false;
       try { signedBody = !!advertSignature && advertSignature.some((x) => x !== 0) && !!advertIdBytes && schnorr.verify(advertSignature, advertIdBytes, nodeKey); } catch { signedBody = false; }
       const newer = newestUpdateOf({ txid: fromHex(u.txid).reverse(), vout: u.vout, height: u.height, nodePubkey: nodeKey, advert });
-      out.push({ txid: u.txid, vout: u.vout, height: u.height, sats: Math.round(u.amount * 1e8), maturity: maturity.maturity, signed: signedBody,
+      // DOES THE CENSUS COUNT THIS OUTPUT (kanban #8450): its own maturity rule, on the body the output was built from,
+      // and for a template-3 bond its slash_presig, which names this one outpoint (census.js). Listed either way. Not asked here: how deep the
+      // bond and its presig are, and whether the census key it names stood at its confirmation
+      const counts = maturityStands(advert, u.height, network, { txid: u.txid, vout: u.vout }).ok
+        && (advert.bondScriptTemplateVersion !== BOND_TEMPLATE_V3 || presigStandsOn({ txid: fromHex(u.txid).reverse(), vout: u.vout, height: u.height, advert,
+          value: BigInt(Math.round(u.amount * 1e8)), script: tx.outputs[u.vout].script }));
+      out.push({ txid: u.txid, vout: u.vout, height: u.height, sats: Math.round(u.amount * 1e8), maturity: maturity.maturity, signed: signedBody, counts,
         advert: newer ? newer.advert : advert, bondAdvert: advert, bondSignature: advertSignature, ...(ancestor ? { ancestor: true } : {}),
         // its POSITION in its block too (kanban #2190): two updates of the node in one block are ordered by it, as the census orders them
         ...(newer ? { updatedBy: { txid: newer.txidHex, height: newer.height, ...(Number.isInteger(newer.position) ? { position: newer.position } : {}) } } : {}) });
@@ -333,6 +340,22 @@ export function regtest(cli, { wallet = 'arena', network = 'regtest', scan = nul
       const i = blockTxids.get(height).indexOf(String(txidHex).toLowerCase());
       return i >= 0 ? i : null;
     } catch { return null; }
+  }
+  /** Does any update of this template-3 bond, the newest or not, carry a slash_presig that stands for it (census.js deriveCensus)? */
+  function presigStandsOn({ txid, vout, height, advert, value, script }) {
+    const networkId = { regtest: NETWORK_ID_REGTEST, testnet4: NETWORK_ID_TESTNET4 }[network];
+    if (!networkId) return false;
+    const verify = (s, m, k) => { try { return schnorr.verify(s, m, k); } catch { return false; } };
+    for (const m of markers || []) {
+      if (m.height < height) continue;
+      let read;
+      try { read = readAdvertUpdate(fromHex(cli('getrawtransaction', m.txid, 'false', cli('getblockhash', String(m.height)))), { network }); }
+      catch { continue; }
+      if (!read.ok || !read.advert.slashPresig || read.bondVout !== vout || toHex(read.bondTxid) !== toHex(txid)) continue;
+      if (toHex(read.nodePubkey) !== toHex(advert.nodePubkey) || !verify(read.signature, read.advertId, read.nodePubkey)) continue;
+      if (bondPresigStands({ presig: read.advert.slashPresig, bond: { txid, vout, value, script }, advert, networkId, tweakPoint, verify })) return true;
+    }
+    return false;
   }
   function newestUpdateOf(bond) {
     blockTxids.clear();

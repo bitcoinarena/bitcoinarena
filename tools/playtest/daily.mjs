@@ -55,9 +55,7 @@ export const CFG = {
 /** The steps, in order: [name, script, env, timeout s]. */
 export const STEPS = [
   // kanban #5112 (owner 2026-12-16: "No need fuer free runden zu testen"): no rps-free, no nextblock-free - the lobby offers paid rounds only (b9d+)
-  ['rps-paid', 'play-rps2.mjs', { PAID: '1' }, 1500],
-  // kanban #7007: A reloads the lobby between his stake and the reveal and must win; it was run only by a kit outside the repo
-  ['rps-reload', 'play-rps2.mjs', { PAID: '1', RELOAD: '1' }, 1900],
+  // kanban #8439 (owner 2027-01-01): out of the lobby and out of every automatic test
   // kanban #4901: no updown-free - Up/Down's day template posts only paid order-book rounds (none free listed), so it could never pass
   // kanban #5112 (2026-12-18): player B buys Down in the same window so A's Up order fills (no other trader on testnet)
   ['updown-paid', 'play-one.mjs', { GAMENAME: 'btc-updown-15m', TILE: 'Bitcoin Up or Down', CLICKS: '^\\s*(▲\\s*)?Up\\b||^Buy Up$', PLAYERB: '1', CLICKSB: '^\\s*Buy Down\\s*(\\d+¢|…)||^\\s*Buy Down\\s*$', MINLEFT: '300000', MAXMIN: '40', PAID: '1', LIMITLP: '60' }, 3000],

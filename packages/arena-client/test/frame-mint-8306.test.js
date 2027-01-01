@@ -4,6 +4,7 @@
 // default on testnet (#5152), the login page hands over { pocket: 1, walletSealed, ... } and NO seed (#5086, spec 16263 cond. 1). The node's
 // registrar (verify-sw.html) still required a seed before anything else and stopped every sign-in at "Stopped: the login page handed nothing
 // usable" - its pocket branch (#4895 part 4) was never reached. A pocket hand-over must reach the lobby with a session seed of its own.
+import * as BIP39 from '../src/bip39.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
@@ -312,10 +313,28 @@ const deleteHere = (d) => { const window = { ARENA_UNITY_LOBBY: { showing: true 
   new Function('window', 'vault', 'sessionStorage', 'localStorage', 'ARENACLIENT', 'console', DELETE)(window, () => d.kept.local, d.kept.session, d.kept.local, PAGE_LOCK, { log() {}, warn() {} });
   const r = window.ARENA_DELETE_ACCOUNT(); PAGE_LOCK.shutWalletStores(null); assert.equal(r.ok, true, r.why); };
 const noOwn = (d) => { d.kept.session = full(); };
+// the wallet screen's own Create (kanban #8435): the keeper notes the new seed, then its words' bytes are written into that row
+const markDerived = (d) => {
+  const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), a = html.indexOf("        if (got.derived || got.from === 'derived') try"), b = html.indexOf('\n', a), hex = '94'.repeat(32);
+  assert.ok(a > 0 && b > a);
+  try { const l = JSON.parse(d.kept.local.getItem('arena.seeds')); d.kept.local.setItem('arena.seeds', JSON.stringify([...l, { hex, from: 'nostr', at: 4 }])); } catch { /* the list that does not read */ }
+  new Function('window', 'got', 'hex', html.slice(a, b))({ ARENA_BROWSER_STORE: () => d.kept.local }, { derived: true }, hex);
+  const t = d.kept.local.getItem('arena.seeds'); if (t.includes(hex)) assert.equal(JSON.parse(t).find((x) => x.hex === hex).derived, true);
+};
+const makeHere = (d) => {
+  const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), a = html.indexOf('      const create = () => { if (window.ARENA_TO_LOGIN)'), b = html.indexOf('      // NOSTR: its bundle only now', a);
+  assert.ok(a > 0 && b > a);
+  d.kept.session.removeItem('arena.player.seed');
+  const window = { sessionStorage: d.kept.session, ARENA_TRACK() {}, ARENA_BROWSER_STORE: () => d.kept.local, ARENA_WALLET_SCREEN: {}, ARENA_SEED_KEEPER: { beat: () => OPEN_KEEPER(d.kept) } };
+  const r = new Function('window', 'ARENACLIENT', 'done', 'setTimeout', html.slice(a, b) + 'return create();')(window, { ...JOIN, ...BIP39, toHex: (u) => Buffer.from(u).toString('hex') }, () => {}, () => {});
+  assert.equal(r.ok, true, r.why);
+};
 const WRITERS = {
   'index.html, log out': (d) => d.logOut(),
   'index.html, the seed keeper': (d) => { d.kept.session.setItem('arena.player.seed', '91'.repeat(32)); OPEN_KEEPER(d.kept); },
   'index.html, delete account': deleteHere,
+  'index.html, a wallet made here': (d) => makeHere(d),
+  'index.html, the mark of a seed an nsec gives': (d) => markDerived(d),
   'verify-sw.html, log out': (d) => open(`#arena-logout=${encodeURIComponent(`${LOGIN}/login.html?logout=1`)}`, { referrer: `${LOGIN}/`, search: '', kept: d.kept }),
   'verify-sw.html, the other pockets of the player': (d) => open(handed({ pocketSeed: TAB_OWN, pocketPlayer: PA, pocketMore: ['92'.repeat(32)] }), { ...IN_FRAME, kept: d.kept }),
   'verify-sw.html, the pocket the tab held': (d) => { d.kept.session.setItem('arena.player.seed', '93'.repeat(32)); return open(handed({ pocketPlayer: PA }), { ...IN_FRAME, kept: d.kept }); },

@@ -242,6 +242,35 @@ test('#8259 the join still in place through the later waits, or none of this rou
   for (const start of [null, otherJoin()]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', replaced, { stakeMsat: 0n, start })).handed, [PAID], 'no join of this round');
 });
 
+// kanban #8259, its second half: THE FRAME ANSWERS "RESTORING" FIRST. The look took that as a no; seconds later the balance was right and nothing went on. The clock of the look is
+// the test's: each of its pauses takes `step` ms, and `at` maps a pause's number to what happens in it
+const restoringLook = async ({ pauses = 3, closeInMs = Infinity, step = 500, at = {} } = {}) => {
+  const x = lookAt(), T0 = 1_800_000_000_000, seen = []; let now = T0, left = pauses, n = 0;
+  x.w.Date = class extends Date { static now() { return now; } };
+  x.pocket.ready = async () => ({ ok: true }); x.pocket.read = async () => null;
+  x.w.ARENA_WALLET_RESTORING = () => (left > 0 ? { percent: 40, words: 'Your wallet is being restored on this device: 40 % read.' } : null);
+  x.w.setTimeout = (f, ms) => { if (ms >= 1000) return 0; setTimeout(() => { n += 1; left -= 1; now += step; seen.push(x.join.lockWait); if (at[n]) at[n](x); f(); }, 0); return 0; };
+  const said = await x.w.ARENA_HOSTED_LOOK(PAID, { stakeMsat: 100000n, entryCloseMs: T0 + closeInMs }).then((k) => k.pkcs8Hex.slice(32), (e) => e.message);
+  return { said, seen, pauses: n, lockWait: x.join.lockWait, waitedMs: now - T0 };
+};
+test('#8259 the wallet is still being restored when the frame answers: the look waits, says so, and goes on by itself', async () => {
+  const r = await restoringLook();
+  assert.match(r.said, /^[0-9a-f]{64}$/); assert.equal(r.pauses, 3); assert.ok(r.seen.every((t) => /being restored/.test(t)), 'the tile says the wallet\'s words'); assert.equal(r.lockWait, '', 'the words are gone');
+});
+test('#8259 a wallet restored for longer than the wait: refused in its own words, nothing is placed', async () => {
+  const r = await restoringLook({ pauses: Infinity });
+  assert.match(r.said, /being restored.*Nothing was placed\.$/); assert.ok(r.waitedMs >= 90000 && r.waitedMs < 95000, String(r.waitedMs)); assert.equal(r.lockWait, '');
+});
+test('#8259 the round closes while the wallet is being restored, also over a sleep that ends with the wallet ready: it is not opened', async () => {
+  assert.match((await restoringLook({ pauses: Infinity, closeInMs: 2000 })).said, /being restored.*Nothing was placed\.$/);
+  for (const o of [{ closeInMs: 60000 }, {}]) { const r = await restoringLook({ pauses: 1, step: 300000, ...o }); assert.match(r.said, /took too long.*Nothing was placed\./); assert.equal(r.lockWait, ''); }
+});
+test('#8259 the player goes on to another round while the wallet is being restored: the look ends', async () => {
+  for (const move of [(x) => { x.w.ARENA_JOIN = otherJoin(); }, (x) => { x.join.cancelled = true; }]) {
+    const r = await restoringLook({ pauses: Infinity, at: { 2: move } }); assert.equal(r.said, 'you went on to another round'); assert.equal(r.pauses, 2); assert.equal(r.lockWait, '');
+  }
+});
+
 // kanban #8415: connected, but the frame names no node for this page: it would refuse the session key, which is asked only after the lock
 import { NO_HOSTER_WORDS as noHoster8415 } from '../src/pocket-lobby.js';
 const lobby8415 = (state, client = {}) => { const session = store(); keepPocketSeed(session); const p = startPocketLobby({ win: {}, doc: {}, session, local: nodeStorage(), mount: () => ({ client, state, ready: Promise.resolve() }) }); p.stop(); return p; };

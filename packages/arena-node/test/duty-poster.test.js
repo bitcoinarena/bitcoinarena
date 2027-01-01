@@ -444,13 +444,16 @@ test('#6183 the day\'s template is taken only from a grid of a known creator tha
   const own = { seriesGrid: true, networkId: NETWORK_ID_TESTNET4, gameId: fromHex(GID), startTimeMs: BigInt(nowMs + 24 * H), objectionWindowMs: 600000n, stakeMsat: 100000n,
     publicationRelays: ['https://ours'], creatorPubkey: ORDER[0] };
   const other = { ...own, startTimeMs: own.startTimeMs + 1000n, publicationRelays: ['https://theirs'] };   // later than ours: the newest held
-  const shape = (held, over = {}) => dayTemplate({ held, family: new Set([GID]), networkId: NETWORK_ID_TESTNET4, game: 'nextblock', relays: [], creators, nowMs, ...over }).contract.publicationRelays;
+  const shape = (held, over = {}) => dayTemplate({ held, family: new Set([GID]), networkId: NETWORK_ID_TESTNET4, game: 'nextblock', relays: [], creators, trusted: creators, nowMs, ...over }).contract.publicationRelays;
   assert.deepEqual(shape([own]), ['https://ours'], 'the honest day is carried on');
   assert.deepEqual(shape([own, { ...other, creatorPubkey: undefined }]), ['https://ours'], 'a series naming no creator');
   assert.deepEqual(shape([own, { ...other, creatorPubkey: new Uint8Array(32).fill(0x77) }]), ['https://ours'], 'a creator outside census and named creators');
   assert.deepEqual(shape([own, { ...other, startTimeMs: BigInt(nowMs + TEMPLATE_AHEAD_MS + 1) }]), ['https://ours'], 'a start far ahead, even by a census node');
   assert.deepEqual(shape([own, { ...other, objectionWindowMs: 1n }]), ['https://ours'], 'a window no round may have');
-  assert.deepEqual(shape([own, other]), ['https://theirs'], 'a newer day of a known creator is carried, as before');
+  assert.deepEqual(shape([own, other]), ['https://theirs'], 'a newer day of this node or a named creator is carried, as before');
+  // kanban #8455, the ruling on #6183: a census node that is neither may be the template, its relays never
+  const census = { ...other, creatorPubkey: ORDER[1] }, both = new Set([...creators, toHex(ORDER[1])]);
+  assert.deepEqual(shape([own, census], { creators: both, ownRelay: 'https://n.example' }), ['https://n.example'], 'a foreign grid\'s relays are not carried');
   assert.equal(dayTemplate({ held: [{ ...other, creatorPubkey: undefined }], family: new Set([GID]), networkId: NETWORK_ID_TESTNET4, game: 'nextblock', relays: [], creators, nowMs }).from, 'built-in');
   assert.equal(templateStands({ ...own, objectionWindowMs: 60000n }, { creators, nowMs }), true, 'a head-to-head day keeps standing');
   // the poster asks with its creators, for the shape and for the federations it names

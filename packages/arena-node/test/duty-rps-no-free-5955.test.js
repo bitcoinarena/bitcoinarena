@@ -42,9 +42,9 @@ test('#5955 another table game keeps the free table its manifest names', async (
   assert.deepEqual((await templateOfGame(`t-stacker-${DEV.slice(0, 16)}`, 'stacker')).stakesSat, [0n, 100n]);
 });
 
-test('#5955 the daily play test asks for no free Rock Paper Scissors round', () => {
+test('#5955 the daily play test asks for no free Rock Paper Scissors round (#8439: for none at all)', () => {
   assert.ok(!STEPS.some((s) => s[0] === 'rps-free'));
-  assert.ok(STEPS.some((s) => s[0] === 'rps-paid'));
+  assert.ok(!STEPS.some((s) => s[0].startsWith('rps')));   // kanban #8439: out of every automatic test
 });
 
 test('#5955 the legacy day takes no free held series as its template: the paid one before it, else the built-in paid shape', () => {

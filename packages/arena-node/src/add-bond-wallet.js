@@ -79,6 +79,8 @@ function advertInForce(cli, rt, bond, ownerRoles = null) {
 }
 const sameAction = (was, { key, what, nowMs }) => !!was && (key ? was.key === key : (!was.key && was.what === what && nowMs - Number(was.atMs || 0) < SAME_ACTION_MS));
 
+/** The advertisement's fields that describe its bond output, not what the node offers. */
+const OF_THE_OUTPUT = ['bondScriptTemplateVersion', 'bondMaturityHeight', 'censusKey', 'ownerPubkey', 'slashPresig'];
 /**
  * THE ADVERTISEMENT IN FORCE, READ AS THE CENSUS READS IT (kanban #1836; census.js newestPerNode, protocol 19): of the node's bond outputs
  * (`bondsOf` records, each with its own newest update as `advert`), the one whose advertisement is newest - its update's height, else the
@@ -115,17 +117,37 @@ export function inForceOf(bonds) {
   // update, re-bond and roles change is built on what inForceOf answers, and signed with the node key
   const signedOf = (b) => !!b.updatedBy || b.signed !== false;
   const any = (bonds || []).filter(Boolean);
-  const all = any.some(signedOf) ? any.filter(signedOf) : [];
+  const signed = any.some(signedOf) ? any.filter(signedOf) : [];
+  // AN OUTPUT THE CENSUS DOES NOT COUNT IS NOT BUILT ON (kanban #8450): a copy of the node's signed advertisement on an output whose maturity is
+  // short (`counts: false`, bondsOf) is left out while a counting record stands, with or without an update over it - the census reads no update
+  // there. A record without the field counts.
+  const countsOf = (b) => b.counts !== false;
+  const all = signed.some(countsOf) ? signed.filter(countsOf) : signed;
   const stamps = all.map((b) => tsOf(b.advert));
   const top = stamps.every((t) => t !== null) && stamps.length ? stamps.reduce((m, t) => (t > m ? t : m)) : null;
+  const newest = top === null ? all : all.filter((x, i) => stamps[i] === top);
+  // A COPY IS NEVER OLDER THAN WHAT IT COPIES (kanban #8450), read as the census reads it (advert-update.js newestUpdates): of the counting
+  // outputs' bodies with that one timestamp, an output's own body decides only where none of them, own or update, stands in an earlier block,
+  // and an update is none where an own body of that timestamp stands in its block or before. Two updates keep their order below
+  const ownBody = (b) => top !== null && !b.updatedBy && b.counts !== false;
+  const at = (b) => (b.updatedBy ? b.updatedBy.height : b.height);
+  const first = Math.min(...newest.map(at)), firstOwn = Math.min(...newest.filter(ownBody).map(at));
   let best = null;
-  for (const b of top === null ? all : all.filter((x, i) => stamps[i] === top)) {
+  for (const b of newest.filter((x) => (ownBody(x) ? at(x) === first : at(x) < firstOwn))) {
     const c = b.updatedBy
       ? { b, own: false, height: b.updatedBy.height, pos: Number.isInteger(b.updatedBy.position) ? b.updatedBy.position : null, tie: internalHex(b.updatedBy.txid) }
       : { b, own: true, height: b.height, pos: -1, tie: internalHex(b.txid) };
     if (!best || later(c, best)) best = c;
   }
-  return best ? best.b : null;
+  if (!best) return null;
+  // THE OUTPUT THE CENSUS COUNTS, THE NEWEST BODY THE NODE SIGNED (kanban #8450): a bond not counted yet (its slash_presig not mined) may carry a newer
+  // advertisement of the node. The next update hangs on the counting output, but is built on that body: built on the older one it would
+  // undo, under a newer timestamp, a role dropped or a step-out. What belongs to an output stays the counting output's
+  const ahead = signed.filter((b) => b.counts === false && tsOf(b.advert) !== null).sort((a, b) => (tsOf(a.advert) < tsOf(b.advert) ? 1 : -1))[0];
+  if (top === null || !ahead || best.b === ahead || tsOf(ahead.advert) <= top) return best.b;
+  const own = {};
+  for (const k of OF_THE_OUTPUT) own[k] = best.b.advert[k];
+  return { ...best.b, advert: { ...ahead.advert, ...own } };
 }
 
 export async function addBondFromWallet({ cli, wallet, network = 'testnet4', secret, pubkey, addSats, post = false, blockMs = 600000, now = Date.now(), censusKey = null, key = null, journal = null, waitFor = null }) {

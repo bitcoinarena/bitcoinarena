@@ -766,7 +766,7 @@ export function confirmCheck({ event, opener, record, round, nowMs = Date.now() 
   if (!d || typeof d !== 'object' || d.type !== CONFIRM_REQUEST || d.v !== HANDOFF_VERSION) return { ok: false, why: 'not a confirmation request' };
   if (typeof d.id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(d.id)) return { ok: false, why: 'a request names its id' };
   if (handoffHex(d.round, 32) !== record.round) return { ok: false, why: 'a request names this page\'s round' };
-  const fields = CONFIRM_FIELDS[d.kind];
+  const fields = typeof d.kind === 'string' && Object.hasOwn(CONFIRM_FIELDS, d.kind) ? CONFIRM_FIELDS[d.kind] : null;   // kanban #8451: ['order'] read as 'order' here and as nothing in the window
   if (!fields) return { ok: false, why: `this page confirms only ${CONFIRM_KINDS.join(', ')}` };
   const extra = Object.keys(d).filter((k) => !['type', 'v', 'id', 'round', 'kind', ...Object.keys(fields)].includes(k));
   if (extra.length) return { ok: false, why: `a ${d.kind} request carries no ${extra.join(', ')}` };

@@ -91,7 +91,7 @@ function panel(r, over = {}) {
     open: () => { Object.assign(ui.bar, { open: true, pct: 0, fail: null }); return { step: (x) => ui.bar.steps.push(x), fill: (p) => { if (p < ui.bar.pct) ui.back.push([ui.bar.pct, p]); ui.bar.pct = p; } }; },
     fail: (why) => { ui.bar.fail = why; ui.texts.push(why); }, close: () => { ui.bar.open = false; },
   };
-  ui.flow = nostrPanel({ $, bar, pool: () => poolTo(r), relays: [HOME], signerRelays: [HOME], tickMs: 20, seedOptions: FAST, closed: () => { ui.formShown++; }, finish: (seed, made) => { ui.done = { seed: hex(seed), made }; }, ...over });
+  ui.flow = nostrPanel({ $, bar, pool: () => poolTo(r), relays: [HOME], signerRelays: [HOME], tickMs: 20, seedOptions: FAST, closed: () => { ui.formShown++; }, finish: (seed, made, more) => { ui.done = { seed: hex(seed), made }; ui.created = more.created; }, ...over });
   // the owner's rule, looked at from outside: a login that runs has its bar on the screen, with words, moving
   let blind = 0, lastPct = -1, still = 0; ui.still = 0;
   ui.eye = setInterval(() => {
@@ -130,15 +130,14 @@ test('nsec: a wallet made earlier opens; the key is gone from the field and in n
   } finally { Object.assign(console, real); }
 });
 
-test('nsec, first login: the wallet is made, its words are offered, the bar runs through the settle wait', async () => {
+test('nsec, first login: the wallet is made and counts as created, no words are offered (#8435), the bar runs through the settle wait', async () => {
   const secret = generateSecretKey();
   await play({}, async (ui) => {
     ui.$('nostr-nsec').value = nip19.nsecEncode(secret); ui.press('nostr-nsec-go');
     const p0 = await until(() => ui.bar.steps.includes('Making sure your account has only one wallet…') && ui.bar.pct, 'settle');
     await sleep(400); assert.ok(ui.bar.pct > p0, 'the bar stands still in the known wait');
     await until(() => ui.done, 'the wallet');
-    assert.deepEqual(ui.done, { seed: hex(derivedSeed(secret)), made: true });
-    assert.equal(ui.bar.open, false, 'the words are under the window');
+    assert.deepEqual(ui.done, { seed: hex(derivedSeed(secret)), made: false }); assert.equal(ui.created, true);
   }, { seedOptions: { ...FAST, settle: 900 } });
 });
 
@@ -164,7 +163,7 @@ test('a new account: its key is shown once, nothing is made before "I saved it",
     assert.match(await until(() => ui.bar.fail, 'the refusal'), /none was made/);
     refuse = false; ui.flow.again();
     await until(() => ui.done, 'the wallet');
-    assert.deepEqual(ui.done, { seed: hex(derivedSeed(nip19.decode(nsec).data)), made: true });
+    assert.deepEqual(ui.done, { seed: hex(derivedSeed(nip19.decode(nsec).data)), made: false }); assert.equal(ui.created, true);   // #8435
   });
 });
 
@@ -177,7 +176,7 @@ test('signer app by QR: scanned, allowed, the wallet is made; the code is a pict
     assert.match(ui.$('nostr-act-text').textContent, /^Scan this code/); assert.match(ui.$('nostr-left').textContent, /^[45]:\d\d left$/);
     await until(() => r.live(24133) === 2, 'the page listens'); a.scan(uri);
     await until(() => ui.done, 'the wallet');
-    assert.equal(ui.done.made, true); assert.equal(r.seeds()[0].pubkey, a.pub);
+    assert.equal(ui.done.made, false); assert.equal(ui.created, true); assert.equal(r.seeds()[0].pubkey, a.pub);   // #8435: every keeper of the list holds it
     assert.equal(ui.$('nostr-qr').attrs.src === undefined || !ui.seen('nostr-act'), true);
     await until(() => r.live(24133) === 1, 'the page let go of the signer');
   });
@@ -260,7 +259,7 @@ test('extension: missing, late, without NIP-44, saying no, switched to another a
     let asked = 0; const other = getPublicKey(generateSecretKey());
     await failing({ ...ext, getPublicKey: async () => (++asked > 1 ? other : own.pubkey) }, /Another account was chosen/);
     delete globalThis.nostr;
-    await play({}, async (ui) => { ui.press('nostr-ext'); setTimeout(() => { globalThis.nostr = ext; }, 600); await until(() => ui.done, 'the wallet of a late extension'); assert.equal(ui.done.made, true); });
+    await play({}, async (ui) => { ui.press('nostr-ext'); setTimeout(() => { globalThis.nostr = ext; }, 600); await until(() => ui.done, 'the wallet of a late extension'); assert.equal(ui.done.made, false); assert.equal(ui.created, true); });   // #8435: both keepers took it: no words
   } finally { delete globalThis.nostr; }
 });
 
@@ -296,24 +295,24 @@ test('proof of work: the page stays alive, the clock stands still, the bar runs;
     assert.ok(gap < 500, `the page stood still for ${gap} ms`); assert.equal(ui.flow.state.at, 'wait', 'the time limit cut the work'); assert.equal(ui.flow.state.left, null);
     ui.press('nostr-stop'); assert.equal(ui.bar.open, false); await sleep(300); assert.equal(r.seeds().length, 1); assert.equal(ui.done, null);
   }, { limitMs: 1300 });
-  await play(works(12), async (ui, r) => { await login(ui); await until(() => ui.done, 'the wallet'); assert.equal(ui.done.made, true); assert.equal(r.seeds().length, 2); assert.ok(lib.POW_MINE_MAX >= 12); });
+  await play(works(12), async (ui, r) => { await login(ui); await until(() => ui.done, 'the wallet'); assert.equal(ui.done.made, false); assert.equal(ui.created, true); assert.equal(r.seeds().length, 2); assert.ok(lib.POW_MINE_MAX >= 12); });
 });
 
-test('the relay went silent before the wallet was sure: the next login finds it and still offers its words', async () => {
+test('the relay went silent before the wallet was sure: the next login finds it and it still counts as created', async () => {
   let went = false; const secret = generateSecretKey(), r = await relay({ onEvent: () => { went = true; return true; } }); let ui;
   const real = lib.seedFor; let first = true;
   try {
     ui = panel(r, { lib: { ...lib, seedFor: async (s, o) => { if (!first) return real(s, o); first = false; await real(s, o); throw new Error("your game's Nostr relay (x) stopped answering before your wallet was sure: try again"); } } });
     const login = () => { ui.$('nostr-nsec').value = nip19.nsecEncode(secret); ui.press('nostr-nsec-go'); };
     login(); assert.match(await until(() => ui.bar.fail, 'the refusal'), /if it was kept, it is found again/); assert.ok(went);
-    login(); await until(() => ui.done, 'the wallet'); assert.equal(ui.done.made, true); held(ui);
+    login(); await until(() => ui.done, 'the wallet'); assert.deepEqual([ui.done.made, ui.created], [false, true]); held(ui);
   } finally { if (ui) ui.end(); await r.close(); }
 });
 
 test('a first login that broke off after publishing is still a new wallet on the next try, until the words are taken or the page is reloaded', async () => {
   const real = lib.seedFor, store = mapStore(), got = []; let ui, broken = 0;
   const seedFor = async (s, o) => { const w = await real(s, o); if (broken-- > 0) throw new Error("your game's Nostr relay (x) stopped answering before your wallet was sure: try again"); return w; };
-  const r = await relay(), over = { store, lib: { ...lib, seedFor }, finish: (seed, made, more) => got.push([made, more]) };
+  const r = await relay(), two = await oneKeeperRefuses(r), over = { ...two.over, store, lib: { ...asSigner(lib), seedFor }, finish: (seed, made, more) => got.push([made, more]) };
   const breakOff = async (secret) => { broken = 1; ui.$('nostr-nsec').value = nip19.nsecEncode(secret); ui.press('nostr-nsec-go'); await until(() => ui.bar.fail, 'the refusal'); };
   try {
     ui = panel(r, over); const a = generateSecretKey(); await breakOff(a);
@@ -323,7 +322,7 @@ test('a first login that broke off after publishing is still a new wallet on the
     const [then, after] = await nsecLogin(ui, got, a); assert.deepEqual([then, after.created], [false, false]);
     const b = generateSecretKey(); await breakOff(b); ui.end(); ui = panel(r, over);
     const [owed, reloaded] = await nsecLogin(ui, got, b); assert.deepEqual([owed, reloaded.created], [true, false]);
-  } finally { if (ui) ui.end(); await r.close(); }
+  } finally { if (ui) ui.end(); await r.close(); await two.second.close(); }
 });
 const mapStore = () => { const m = new Map(); return { m, get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); }, del: (k) => { m.delete(k); } }; };
 /** Logs in with `secret` on a panel; what the page was handed: [made, more]. */
@@ -331,27 +330,48 @@ async function nsecLogin(ui, got, secret) {
   const n = got.length; if (ui.flow.state.at === 'closed') ui.press('nostr-go');
   ui.$('nostr-nsec').value = nip19.nsecEncode(secret); ui.press('nostr-nsec-go'); await until(() => got.length > n, 'the wallet'); return got.at(-1);
 }
+/** WORDS THAT ARE OWED (#8435): a signer's account (no nsec gives its seed again) and two keepers of our own, of which the second refuses every event. */
+const asSigner = (l) => ({ ...l, signerFromNsec: (n) => ({ ...localSigner(nip19.decode(n).data), secret: undefined, method: 'extension' }) });
+async function oneKeeperRefuses(r) {
+  const second = await relay({ onEvent: () => 'blocked: no' });
+  return { second, over: { lib: asSigner(lib), relays: [HOME, HOME2], seedOptions: { ...FAST, keepers: [HOME, HOME2] },
+    pool: () => { const p = new SimplePool(), real = p.ensureRelay.bind(p); p.ensureRelay = (u, o) => real(u.includes('second.test') ? second.url : r.url, o); return p; } } };
+}
 const handed = () => { const got = []; return { got, finish: (seed, made, more) => got.push([made, more]) }; };
 
+test('only a wallet drawn in this login is handed on as unused: it starts at this point of the history and is not read back from its beginning', async () => {
+  for (const [name, more, want] of [['a signer', { lib: asSigner(lib) }, [[true, true], [false, false]]], ['an nsec, whose wallet may have been used elsewhere', {}, [[true, false], [false, false]]]]) {
+    const r = await relay(), secret = generateSecretKey(), { got, finish } = handed(); let ui;
+    try {
+      ui = panel(r, { ...more, store: mapStore(), finish });
+      await nsecLogin(ui, got, secret); got[0][1].taken(); await nsecLogin(ui, got, secret);
+      assert.deepEqual(got.map(([, m]) => [m.created, m.unused]), want, name);
+    } finally { if (ui) ui.end(); await r.close(); }
+  }
+});
+
 test('words not yet taken are offered again after a reload, then no more; only public keys are kept', async () => {
-  const r = await relay(), secret = generateSecretKey(), store = mapStore(), { got, finish } = handed(); let ui;
-  const reload = () => { if (ui) ui.end(); ui = panel(r, { store, finish }); return nsecLogin(ui, got, secret); };
+  const r = await relay(), secret = generateSecretKey(), store = mapStore(), { got, finish } = handed(), two = await oneKeeperRefuses(r); let ui;
+  const reload = () => { if (ui) ui.end(); ui = panel(r, { ...two.over, store, finish }); return nsecLogin(ui, got, secret); };
   try {
     const [made, more] = await reload(); assert.equal(made, true); assert.equal(more.created, true);
     assert.deepEqual(JSON.parse(store.m.get('arena.verify.nostr-words')), [getPublicKey(secret)]);
     const [again, two] = await reload(); assert.equal(again, true, 'a reload lost the words'); assert.equal(two.created, false);
     two.taken(); assert.equal(store.m.has('arena.verify.nostr-words'), false);
     assert.equal((await reload())[0], false); held(ui);
-    assert.deepEqual([...store.m], [['arena.verify.nostr-words-taken', JSON.stringify([getPublicKey(secret)])]]);
-  } finally { if (ui) ui.end(); await r.close(); }
+    assert.deepEqual([...store.m].sort(), [['arena.verify.nostr-had', JSON.stringify([getPublicKey(secret)])], ['arena.verify.nostr-words-taken', JSON.stringify([getPublicKey(secret)])]]);
+  } finally { if (ui) ui.end(); await r.close(); await two.second.close(); }
 });
 test('blocked storage: the words are still owed in this page', async () => {
   const no = () => { throw new Error('blocked'); }, secret = generateSecretKey(), { got, finish } = handed();
-  await play({}, async (ui) => {
+  const r = await relay(), two = await oneKeeperRefuses(r); let ui;
+  try {
+    ui = panel(r, { ...two.over, store: { get: no, set: no, del: no }, finish });
     assert.equal((await nsecLogin(ui, got, secret))[0], true);
     const [again, more] = await nsecLogin(ui, got, secret); assert.equal(again, true); more.taken();
     assert.equal((await nsecLogin(ui, got, secret))[0], false);
-  }, { store: { get: no, set: no, del: no }, finish });
+    held(ui);
+  } finally { if (ui) ui.end(); await r.close(); await two.second.close(); }
 });
 test('a wallet found only on another relay offers its words; no to the replace question keeps them owed', async () => {
   const secret = generateSecretKey(), store = mapStore(), { got, finish } = handed(); let atHome = false, known = true;
@@ -375,7 +395,7 @@ async function refusedHome(store, n, secret = generateSecretKey()) {
 test('a home relay that never takes the seed: the words are offered until taken once, then not again on this browser', async () => {
   const store = mapStore(), secret = generateSecretKey(), pk = getPublicKey(secret);
   assert.deepEqual(await refusedHome(store, 3, secret), [true, false, false]);
-  assert.deepEqual([...store.m.values()], [JSON.stringify([pk])], 'only the public key is kept');
+  assert.deepEqual([...store.m.values()], [JSON.stringify([pk]), JSON.stringify([pk])], 'only the public key is kept, as seen and as taken (#8435)');
   assert.deepEqual(await refusedHome(store, 1, secret), [false], 'offered again after a reload');
   store.set('arena.verify.nostr-words', JSON.stringify([pk]));   // marked as owed: offered, taken or not
   assert.deepEqual(await refusedHome(store, 2, secret), [true, false]);
@@ -388,8 +408,8 @@ test('the page says "created" only for a wallet that was made now', () => {
   for (const [opts, created, how] of [[undefined, true, 'Account created.'], [{ created: false }, false, 'Opened with your Nostr account.']]) {
     const els = {}, said = []; let taken = 0;
     const $ = (id) => els[id] || (els[id] = { replaceChildren() {} });
-    const run = new Function('$', 'say', 'el', 'setMode', 'signed', 'phraseFromSeed', `let justCreated = false; ${src}; return { showWords, made: () => justCreated };`)(
-      $, () => {}, () => ({}), () => {}, (s, h) => said.push(h), () => ({ phrase: 'a b c' }));
+    const run = new Function('$', 'say', 'el', 'setMode', 'signed', 'theWords', `let justCreated = false; ${src}; return { showWords, made: () => justCreated };`)(
+      $, () => {}, () => ({}), () => {}, (s, h) => said.push(h), () => ({ words: ['a', 'b', 'c'], note: '' }));
     run.showWords(new Uint8Array(32), null, opts && { ...opts, taken: () => { taken++; } }); els['words-later'].onclick();
     assert.equal(run.made(), created, how); assert.deepEqual(said, [how]); assert.equal(taken, opts ? 1 : 0);
   }
@@ -401,7 +421,7 @@ test('the page: a Nostr login keeps the wallet link this device remembers for th
   const mine = new Uint8Array(32).fill(1), other = new Uint8Array(32).fill(2);
   const wire = ({ own = null, remembered = null, typed = null, mode = null } = {}) => {
     const seen = { modes: [] };
-    seen.page = new Function('nostrPanel', 'setMode', 'store', 'typedNwc', 'ownWallet', 'recallLogin', 'hex', `let nwc = null, nostrIn, seed = null; const rememberKv = {}, MODE_KEY = 'm', signed = () => {}, showWords = () => {}, closeSteps = () => {}, $ = () => ({}); ${src}; return { nwc: () => nwc };`)(
+    seen.page = new Function('nostrPanel', 'setMode', 'store', 'typedNwc', 'ownWallet', 'recallLogin', 'hex', `let nwc = null, nostrIn, seed = null, justCreated = false, how = null, newWalletMs = 0, seedMade = null, madeAgain = true; const rememberKv = {}, MODE_KEY = 'm', knowWords = () => {}, signed = (s, h) => { how = h; }, showWords = () => {}, closeSteps = () => {}, $ = () => ({}); ${src}; return { nwc: () => nwc, said: () => [justCreated, how], fresh: () => [newWalletMs > 0, seedMade, madeAgain] };`)(
       (o) => { seen.opts = o; }, (m) => seen.modes.push(m), { get: () => mode }, () => ({ uri: typed }), own, async () => remembered, hex);
     return seen;
   };
@@ -410,6 +430,8 @@ test('the page: a Nostr login keeps the wallet link this device remembers for th
   assert.equal(await login({ own: { seed: mine, nwc: 'kept' } }), 'kept');
   assert.equal(await login({ remembered: { seed: other, nwc: 'theirs' } }), null, 'the link of another wallet');
   assert.equal(await login({ remembered: { seed: mine, nwc: 'kept' }, typed: 'typed' }), 'typed');
+  for (const created of [true, false]) { const w = wire(); w.opts.finish(mine, false, { created }); assert.deepEqual(w.page.said(), [created, created ? 'Account created.' : 'Opened with your Nostr account.'], 'a new wallet whose words are not shown (#8435)'); }
+  for (const unused of [true, false]) { const w = wire(); w.opts.finish(mine, false, { created: true, unused }); assert.deepEqual(w.page.fresh(), unused ? [true, mine, false] : [false, null, true], 'handed on as just made (#6019)'); }
   for (const [mode, shows] of [[null, 'choice'], ['create', 'create']]) { const w = wire({ mode }); w.opts.closed(); assert.deepEqual(w.modes, [shows]); }
 });
 
@@ -422,4 +444,59 @@ test('the page: ended by log-out, node change and any other login; the wallet go
   const page = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
   for (const at of ['const logOut = async () => {\n', 'const changeNode = () => {', "$('back-to-list').onclick = () => {", 'const signed = async (s, how, unlocking = null, listed = null) => {\n']) { const i = page.indexOf(at); assert.ok(i > 0 && /^\s*if \(nostrIn\) nostrIn\.close\(\);/.test(page.slice(i + at.length)), at); }
   assert.match(page, /if \(made\) \{[^\n]*showWords\(s, null, more\); \} else signed\(s, /);
+});
+
+test('#8435: this browser saw the account\'s wallet before and no relay holds it now: a signer is refused in plain words, nothing published; an nsec opens its own again', async () => {
+  for (const way of ['signer', 'nsec']) {
+    const mem = new Map(), store = { get: (k) => mem.get(k) ?? null, set: (k, v) => mem.set(k, v), del: (k) => mem.delete(k) };
+    const secret = generateSecretKey();
+    await play({}, async (ui, r, app) => {
+      const a = way === 'signer' ? app(secret) : null; if (a) await until(() => r.live(24133) === 1, 'the app listens');
+      const login = () => { if (a) { ui.$('nostr-bunker').value = a.link; ui.press('nostr-bunker-go'); } else { ui.$('nostr-nsec').value = nip19.nsecEncode(secret); ui.press('nostr-nsec-go'); } };
+      login(); await until(() => ui.done, 'the first wallet');
+      assert.ok(mem.get('arena.verify.nostr-had').includes(getPublicKey(secret)));
+      r.kept.clear(); const sent = r.seeds().length; ui.done = null; ui.press('nostr-go'); login();
+      if (way === 'nsec') { await until(() => ui.bar.fail || ui.done, 'the answer'); assert.ok(!ui.bar.fail && ui.done, ui.bar.fail); assert.ok(mem.get('arena.verify.nostr-own').includes(getPublicKey(secret))); return; }
+      assert.equal(await until(() => ui.bar.fail || ui.done, 'the answer'), 'Your wallet was not found on the Nostr relays. No new one was made. Try again later, or open your wallet with your words.');
+      assert.equal(r.seeds().length, sent);
+    }, { store });
+  }
+});
+
+/** Home and a second keeper of our own, each at its own address; `fn` plays one login. */
+const HOME2 = 'wss://second.test/';
+async function twoRelays({ onSecond } = {}, fn) {
+  const second = await relay(onSecond ? { onEvent: onSecond } : {});
+  const both = (r) => { const p = new SimplePool(), real = p.ensureRelay.bind(p); p.ensureRelay = (u, o) => real(u.includes('second.test') ? second.url : r.url, o); return p; };
+  const r0 = await relay(); let ui; const apps = [];
+  try {
+    ui = panel(r0, { pool: () => both(r0), relays: [HOME, HOME2], seedOptions: { ...FAST, keepers: [HOME, HOME2] } });
+    await fn(ui, r0, second, (secret) => { const a = signerApp(r0, secret); apps.push(a); return a; });
+    held(ui);
+  } finally { if (ui) ui.end(); for (const a of apps) a.pool.destroy(); await r0.close(); await second.close(); }
+}
+const throughBunker = async (ui, r, a) => { await until(() => r.live(24133) === 1, 'the app listens'); ui.$('nostr-bunker').value = a.link; ui.press('nostr-bunker-go'); await until(() => ui.done, 'the wallet'); };
+
+test('#8435: a new signer account that both keepers took: no words', async () => {
+  await twoRelays({}, async (ui, r, second, app) => {
+    await throughBunker(ui, r, app(generateSecretKey()));
+    assert.equal(ui.done.made, false);
+    assert.deepEqual([r.seeds().length, second.seeds().length], [1, 1]);
+  });
+});
+
+test('#8435: a new signer account that the second keeper refuses: its words are shown', async () => {
+  await twoRelays({ onSecond: () => 'blocked: no' }, async (ui, r, second, app) => {
+    await throughBunker(ui, r, app(generateSecretKey()));
+    assert.equal(ui.done.made, true);
+  });
+});
+
+test('#8435: a new wallet of an nsec shows no words: the key gives the same seed again', async () => {
+  await twoRelays({ onSecond: () => 'blocked: no' }, async (ui) => {
+    const secret = generateSecretKey();
+    ui.$('nostr-nsec').value = nip19.nsecEncode(secret); ui.press('nostr-nsec-go');
+    await until(() => ui.done, 'the wallet');
+    assert.deepEqual(ui.done, { seed: hex(derivedSeed(secret)), made: false });
+  });
 });

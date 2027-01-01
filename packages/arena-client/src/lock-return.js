@@ -13,8 +13,17 @@ export const LOCKS_TAKEN_GRACE_MS = 30000;
 /** A join is over this long after its entry was named in the lock: the page has handed the locks to the seats by then, or stopped (client.js LOCK_HAND_MS). */
 export const JOIN_NAMED_MS = 120000;
 
+/** A market round: the seats hand an untraded order's locks on to each other after the close, and a seat that began a return takes that lock no more. So no return of
+ *  a market round is asked between its close and this long after it (kanban #6087). */
+export const MARKET_RETURN_AFTER_MS = 300000;
+
 /** The instant from which the seats take no lock for this round any more. */
 export const locksTakenUntilMs = (round) => (isLateJoinRound(round) ? lateJoinLastEntryMs(round) : Number(round.entryCloseMs)) + LOCKS_TAKEN_GRACE_MS;
+
+const isMarketRound = (round) => round.simCoreHash instanceof Uint8Array && round.simCoreHash.every((b) => b === 0);   // it names no game code
+
+/** Do the seats of this market round still hand its locks on? Always false in any other round. */
+export const handingOn = (round, nowMs) => isMarketRound(round) && nowMs >= Number(round.entryCloseMs) && nowMs < Number(round.entryCloseMs) + MARKET_RETURN_AFTER_MS;
 
 const joinNameOf = ({ roundId, playerPubkey }) => `arena.join.${toHex(roundId)}.${toHex(playerPubkey).slice(0, 16)}`;
 const joinsHere = new Map();   // name -> the joins of this tab that run
@@ -52,7 +61,7 @@ export function joinOver({ round, refused, entryOf, now = Date.now }) {
 }
 
 /**
- * THE PAGE'S ASK for one round's locks: { closed() -> the round takes no lock any more, may() -> is it time, sign(lockId, lock) -> the signature in hex, or null }.
+ * THE PAGE'S ASK for one round's locks: { closed() -> the round takes no lock any more, resting() -> nothing of it is asked for now, may() -> is it time, sign(lockId, lock) -> the signature in hex, or null }.
  * `own()`: the locks of the page's record [{ outpoint, fields }]; `held()`: does a seat hold the entry they name; `joining`: a join runs that this origin cannot see.
  */
 export function returnAsker({ round, roundId, player, curve, own, held, joining = false, now = Date.now, locks }) {
@@ -61,15 +70,16 @@ export function returnAsker({ round, roundId, player, curve, own, held, joining 
     && JSON.stringify(lockFieldsToJson(a.fields)) === JSON.stringify(lockFieldsToJson(b.fields));
   const closed = () => now() >= locksTakenUntilMs(round);
   const may = () => (time = time || (async () => !joining && !(await joinRuns({ roundId, playerPubkey: player.pubkey }, locks === undefined ? {} : { locks }))
-    && (closed() || !(await held())))());
+    && ((closed() && !handingOn(round, now())) || !(await held())))());
   return {
     closed,
+    resting: () => handingOn(round, now()),
     may,
     async sign(lockId, lock) {
       if (!/^[0-9a-f]{64}$/i.test(String(lockId))) return null;
       mine = mine || await own();
       const kept = mine.find((l) => same(l, lock));
-      if (!kept || !(await may())) return null;
+      if (!kept || handingOn(round, now()) || !(await may())) return null;
       return toHex(curve.signSchnorr(returnAskDigest({ networkId: round.networkId, roundId, lockId: fromHex(lockId), outpoint: kept.outpoint, fields: kept.fields }), player.secret));
     },
   };

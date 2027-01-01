@@ -211,11 +211,15 @@ async function gcmOpen(key, sealed, aad) {
 export const sealShare = (shareKey, share, id, rev, nonce) => gcmSeal(shareKey, need(share, 32, 'share'), cat(need(id, 32, 'lookup id'), u64(rev)), nonce);
 export const openShare = (shareKey, encShare, id, rev) => gcmOpen(shareKey, need(encShare, 60, 'enc_share'), cat(need(id, 32, 'lookup id'), u64(rev)));
 /**
- * blob (nonce 12, ciphertext <= 1024, tag 16): { v: 1, seed (hex), set: [node keys hex], created[, nwc] } under K, AAD "ARENA/v1/SyncBlob" || rev.
+ * blob (nonce 12, ciphertext <= 1024, tag 16): { v: 1, seed (hex), set: [node keys hex], created[, nwc][, entropy] } under K, AAD "ARENA/v1/SyncBlob" || rev.
  * nwc (kanban #4887): the player's Nostr Wallet Connect URI - a secret, so only here, inside the sealed blob, never beside it.
+ * entropy (#8435): the 16 bytes of the wallet's 12 words as 32 hex, as secret as the seed. Left out where it does not fit beside a long nwc;
+ * a blob without it opens the same wallet.
  */
-export async function sealBlob(K, { seed, set, created, nwc = null }, rev, nonce) {
-  const plain = utf8(JSON.stringify({ v: 1, seed, set, created, ...(typeof nwc === 'string' && nwc ? { nwc } : {}) }));
+export async function sealBlob(K, { seed, set, created, nwc = null, entropy = null }, rev, nonce) {
+  const fields = { v: 1, seed, set, created, ...(typeof nwc === 'string' && nwc ? { nwc } : {}) };
+  let plain = utf8(JSON.stringify(fields));
+  if (typeof entropy === 'string' && /^[0-9a-f]{32}$/.test(entropy)) { const more = utf8(JSON.stringify({ ...fields, entropy })); if (more.length <= SYNC_BLOB_MAX) plain = more; }
   if (plain.length > SYNC_BLOB_MAX) throw new Error(`the blob is ${plain.length} bytes, at most ${SYNC_BLOB_MAX}`);
   return gcmSeal(K, plain, cat(utf8(SYNC_TAGS.blob), u64(rev)), nonce);
 }

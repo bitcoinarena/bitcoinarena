@@ -243,7 +243,7 @@ export function scanTree(files, budget = { left: LEX_TREE_EXTRA_MOST }) {
     const inTree = (line) => {
       const stmt = lines.slice(line - 1, line + 40).join('\n');
       const m = /^\s*(?:import|export)\b[^;()'"`]*?\bfrom\s*(['"])([^'"\n]+)\1([^\n]*)/.exec(stmt);
-      if (!m || !/^\s*;?\s*$/.test(m[3])) return false;
+      if (!m || !['', ';'].includes(m[3].trim())) return false;   // kanban #8448: in linear time, a line of 2 MiB of blanks held the seat's thread for minutes
       const to = treeResolve(f.path, m[2]); return !!(to && paths.has(to));
     };
     for (const x of scanSource(src)) {

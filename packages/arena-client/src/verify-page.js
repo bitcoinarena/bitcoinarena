@@ -27,7 +27,7 @@ import { decodePageCheck, pageStateOf, pageStateLine, STATE } from './page-check
 import { BOOTSTRAP_HINTS } from './bootstrap-hints-compiled.js';
 import { setKnownSources, isKnownSource } from './headers.js';
 import { gatherHints } from './bootstrap.js';
-import { phraseFromSeed, seedFromPhrase, newShortWallet } from './bip39.js';
+import { phraseFromSeed, seedFromPhrase, newShortWallet, wordsFor } from './bip39.js';
 import { rememberLogin, recallLogin, forgetLogin, idbKv } from './remember-login.js';   // kanban #4887
 import { logoutArrives } from './logout-arrives.js';   // kanban #8110
 import { parseConnection } from './nwc.js';   // kanban #4887
@@ -794,7 +794,8 @@ function startLogin() {
   // iOS Safari sends no click for a tap on text that is not a control: the outside tap is read as it starts
   document.addEventListener('pointerdown', (e) => { if (tipFor && !(e.target && e.target.closest && (e.target.closest('button.info') || (tipBox && tipBox.contains(e.target))))) tipClose(); }, true);
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape') tipClose(); });
-  const show = (id) => { for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; $('how-general').className = id === 'nodes-step' || id === 'signin-step' ? 'card how' : 'card how hidden'; };   // kanban #4531 (owner 2026-12-13): the general explainer only beside the node list and the sign-in
+  let closeMyWords = () => {}; let paintMyWords = () => {};   // kanban #8435: set below; the words seen again never stay behind a step the player left
+  const show = (id) => { if (id !== 'nodes-step') closeMyWords(); paintMyWords(); for (const s of ['publisher-step', 'nodes-step', 'signin-step', 'app-step']) $(s).className = s === id ? 'step card' : 'hidden'; if (id === 'app-step') $('app-step').className = 'step'; $('how-general').className = id === 'nodes-step' || id === 'signin-step' ? 'card how' : 'card how hidden'; };   // kanban #4531 (owner 2026-12-13): the general explainer only beside the node list and the sign-in
   // THE PROGRESS BAR (kanban #4531, owner: "mach eine progress bar und er soll sagen was er gerade macht")
   // THE BREADCRUMB (kanban #4531, owner: "ein Breadcrumb was gerade passiert"): Find node > Check software > Sign in > Lobby, the current one
   // highlighted, the ones before it checked
@@ -1061,6 +1062,74 @@ function startLogin() {
     if (r && pocket && pocket.on) sha256(r.seed).then((h) => { if (pocketForWallet({ asked: pocketAsked, runs: runsOf(store.get(POCKET_RUNS_KEY + h.slice(0, 16))), relay: 'none' })) { b.className = 'link'; if (!pocketAsked) pocketSaid.tell(r.seed).catch(() => { /* at the next load */ }); } }).catch(() => { /* not shown */ });
   };
   rememberedP.then(showMyWallet, () => {});
+  // WHAT IS KNOWN OF A WALLET'S WORDS (#8435), seed hex -> { entropy (32 hex or null), derived }: from a wallet made, 12 words typed, the Nostr
+  // answer, the sign-in by name and the remembered record. In memory only; the entropy is as secret as the seed
+  const wordsKnown = new Map();
+  const knowWords = (s, { entropy = null, derived = false } = {}) => { const had = wordsKnown.get(hex(s)) || {}; wordsKnown.set(hex(s), { entropy: wordsFor(s, entropy) ? entropy : had.entropy || null, derived: !!(derived || had.derived) }); };
+  // what is known of `s`, with the entropy of 12 words made in this visit
+  const knownOf = (s) => {
+    const k = wordsKnown.get(hex(s)) || {}, made = wordsMade.get(hex(s));
+    const p = !k.entropy && made ? seedFromPhrase(made) : null;
+    return p && p.ok && p.entropy && hex(p.seed) === hex(s) ? { ...k, entropy: hex(p.entropy) } : k;
+  };
+  // the words to show: the 12 of its entropy; none for the seed an nsec gives; else the 24
+  const theWords = (s) => {
+    const k = knownOf(s), twelve = k.entropy ? wordsFor(s, k.entropy) : null;
+    if (twelve) return { words: twelve, note: '' };
+    if (k.derived) return { words: null, note: 'You open this wallet with your Nostr secret key (nsec). That key is your backup: keep it safe.' };
+    return { words: phraseFromSeed(s).phrase.split(' '), note: 'This wallet was made with an older version. If you wrote down 12 words, they still open it. These 24 words open the same wallet.' };
+  };
+  // THE WORDS, SEEN AGAIN (kanban #8435): those of the wallet signed in on this page, else of the login remembered on this device; asked
+  // first, never in a frame. What is remembered is read at the tap, shown in the words' box moved here, and out of the document when closed, left, or hidden for more than 60 s. Nothing is signed in,
+  // sent or kept
+  const WORDS_AWAY_MS = 60000;
+  let wordsTap = 0, wordsOpen = false, wordsAway = 0, wordsTimer = null, wordsOnce = '', wordsKept = false;   // wordsKept: a login is remembered here
+  paintMyWords = () => { const b = $('my-words'); if (b) b.className = (seed || wordsKept) && window.top === window ? 'link' : 'hidden'; };
+  const whose = (t) => { const l = $('words-whose'); if (l) { l.textContent = t; l.className = t ? 'note' : 'hidden'; } };
+  closeMyWords = () => {
+    wordsTap++; clearTimeout(wordsTimer); wordsAway = 0;
+    const ask = $('my-words-ask'); if (ask) ask.className = 'hidden';
+    if (!wordsOpen) return;
+    wordsOpen = false;
+    whose('');
+    $('words-box').className = 'hidden'; $('words').replaceChildren(); $('words-ask').replaceChildren(); say('words-copied', ''); say('words-why', '');
+    for (const id of ['words-copy', 'words-done', 'words-check', 'words-later', 'words-later2']) $(id).onclick = null;
+    say('words-later', 'Verify later'); say('words-later2', 'Verify later'); say('words-sub', wordsOnce);
+    $('signin-form').appendChild($('words-box'));
+  };
+  const openMyWords = async () => {
+    const tap = ++wordsTap;
+    let r = null; try { r = await recallLogin(rememberKv); } catch { /* none to show */ }
+    if (tap !== wordsTap) return;   // closed or left meanwhile
+    $('my-words-ask').className = 'hidden';
+    wordsKept = !!(r && r.seed);   // false: forgotten meanwhile (a log out in another tab)
+    paintMyWords();
+    if (wordsKept) knowWords(r.seed, r);
+    // the wallet the player is in goes before the remembered one: with "Keep me signed in" off the record here is an older wallet's
+    const mine = seed, s = mine || (wordsKept ? r.seed : null);
+    if (!s) return;
+    const shown = theWords(s);
+    whose(!mine ? 'The wallet remembered on this device. If you signed in without \'Keep me signed in\', your words are others: they were shown when you made that wallet.' : 'The wallet you are signed in to.' + (wordsKept && hex(r.seed) !== hex(mine) ? ' Another wallet is remembered on this device.' : ''));
+    wordsOpen = true; wordsOnce = $('words-sub').textContent;
+    $('my-words-at').appendChild($('words-box'));
+    $('words-note').className = 'hidden';
+    say('words-later', 'Close'); say('words-later2', 'Close'); say('words-sub', shown.note || 'Write them down, in order. They open your wallet even without any server.');
+    fillWords(shown.words, closeMyWords);
+  };
+  if ($('my-words')) {
+    $('my-words').onclick = () => { closeMyWords(); $('my-words-ask').className = ''; };
+    $('my-words-no').onclick = () => closeMyWords();
+    $('my-words-yes').onclick = openMyWords;
+    rememberedP.then((r) => { wordsKept = !!(r && r.seed); paintMyWords(); }, () => {});
+    document.addEventListener('visibilitychange', () => {
+      clearTimeout(wordsTimer);
+      if (document.hidden) { if (wordsOpen) { wordsAway = Date.now(); wordsTimer = setTimeout(() => closeMyWords(), WORDS_AWAY_MS); } return; }
+      if (wordsAway && Date.now() - wordsAway > WORDS_AWAY_MS) closeMyWords();
+      wordsAway = 0;
+    });
+    window.addEventListener('pagehide', () => closeMyWords());
+    for (const id of ['bar-logout', 'nodes-logout', 'home-logout']) { const b = $(id); if (b) b.addEventListener('click', () => { closeMyWords(); wordsKept = false; const w = $('my-words'); if (w) w.className = 'hidden'; }); }
+  }
   // "Change node" (kanban #4530), in the node bar on every step and below the sign-in: the page again, with the list - the frame and the
   // wallet this tab holds go with the old page
   const changeNode = () => { if (nostrIn) nostrIn.close(); const q = new URLSearchParams(location.search); q.set('choose', '1'); q.delete('returned'); q.delete('via'); location.assign(`${location.pathname}?${q.toString()}`); };
@@ -1643,7 +1712,7 @@ function startLogin() {
     if (!(seedMade && hex(seedMade) === hex(s))) newWalletMs = 0;   // signed in to another wallet than the one just made
     seed = s; say('signin-state', how);
     // kanban #4887: kept on this device (the box is ticked by default), sealed under a key this browser cannot hand out
-    if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
+    if (rememberKv && (!$('remember') || $('remember').checked)) { try { await rememberLogin(rememberKv, { seed: s, nwc, ...knownOf(s) }); } catch (e) { console.log(`[arena] #4887 login not remembered: ${e.message}`); } }
     // kanban #6131: the unlock after the words would be lost with the page - waited for 4 s from when the server list is there, at most 8 s in
     // all (not after a log out meanwhile)
     if (unlocking) { const after = (ms) => new Promise((res) => setTimeout(res, ms)); await Promise.race([unlocking, Promise.resolve(listed).then(() => after(4000), () => {}), after(8000)]); if (seed !== s) return; }
@@ -1755,6 +1824,7 @@ function startLogin() {
       // kanban #6131: records under the name that could not all be read - kept for this wallet until a sign-in reads them or its words are typed
       const unreadKey = `arena.sync.unread.${W.walletMarkOf(r.seed).slice(0, 16)}`;
       if (r.unread) store.set(unreadKey, '1'); else store.del(unreadKey);
+      if (r.entropy) knowWords(r.seed, { entropy: r.entropy });   // #8435
       signed(r.seed, how);
     }
     catch (e) { const m = String((e && e.message) || e); st.fail(m); stateBad(m); }
@@ -1762,7 +1832,7 @@ function startLogin() {
   // ONE CREATION AT A TIME (kanban #6115): Enter pressed twice on the button clicks it twice, and two creations under one name and password
   // leave two wallets no sign-in can tell apart. The words of each press are kept in memory: a creation may go on with an earlier press's wallet
   let creating = false;
-  const wordsMade = new Map();   // seed hex -> the 12 words
+  const wordsMade = new Map();   // seed hex -> the 12 words made in this visit
   $('create').onclick = async () => {
     if (refusal || creating) return;
     const name = $('name').value.trim().toLowerCase(), pin = $('pin').value;
@@ -1784,7 +1854,7 @@ function startLogin() {
       const step = (x, detail) => { if (detail) console.log(`[arena] #5186 ${detail}`); for (const li of list.querySelectorAll('li.now')) li.className = 'done'; list.append(el('li', { cls: 'now', text: x })); stepsProgress(); };
       step('Finding nodes to keep your wallet backup…', 'finding the sync servers');
       let made, found;
-      try { found = await servers(); made = await W.createPortableWallet({ name, pin, seed: s, servers: found, fewOk: onTestnet(), onStep: step, nwc });
+      try { found = await servers(); made = await W.createPortableWallet({ name, pin, seed: s, servers: found, fewOk: onTestnet(), onStep: step, nwc, entropy: w.entropy ? hex(w.entropy) : null });
         W.keepAccountServers({ name, store, servers: found, set: made.set });
         W.forgetWalletMark({ name, store }); }   // kanban #6131: a new wallet under this name - an old mark would refuse it
       catch (e) { if (e && e.detail) console.log(`[arena] #5186 create: ${e.detail}`); for (const li of list.querySelectorAll('li.now')) { li.className = 'fail'; li.textContent += ` - ${String(e.message || e)}`; } throw e; }
@@ -1796,20 +1866,28 @@ function startLogin() {
       // kanban #6115: the wallet of an earlier press, found again - its seed, words and wallet connection, not this press's
       madeAgain = !!made.seed;   // found again, it may have been used elsewhere since the failed press: not sealed as new (kanban #5414)
       if (!made.seed) { newWalletMs = madeMs; seedMade = w.seed; } else if (wordsMade.has(hex(made.seed))) { newWalletMs = madeMs; seedMade = made.seed; }
-      if (made.seed) { nwc = made.nwc; showWords(made.seed, wordsMade.get(hex(made.seed)) || null); }
+      if (made.seed) { nwc = made.nwc; if (made.entropy) knowWords(made.seed, made); showWords(made.seed, wordsMade.get(hex(made.seed)) || null); }
       else showWords(w.seed, w.words);
     } catch (e) { stateBad(String(e.message || e)); }
     finally { creating = false; }
   };
   // THE 24 WORDS, SHOWN ONCE, THEN ASKED BACK (kanban #4532): a numbered grid with a copy button; "I wrote them down" asks three of them at
   // random; "Verify later" goes on without
-  const showWords = (s, shown = null, { created = true, taken = () => {} } = {}) => {
-    const words = shown || phraseFromSeed(s).phrase.split(' ');
-    say('words-title', `Your ${words.length} words`);
-    $('words').replaceChildren(...words.map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
-    $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden'; $('signin-main').className = 'hidden';
-    $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
+  const showWords = (s, words = null, { created = true, taken = () => {} } = {}) => {
+    const shown = words ? { words, note: '' } : theWords(s);
+    $('signin-main').className = 'hidden';
     const done = () => { $('words-box').className = 'hidden'; $('words').replaceChildren(); setMode('signin'); if (created) justCreated = true; taken(); signed(s, created ? 'Account created.' : 'Opened with your Nostr account.'); };
+    fillWords(shown.words, done);
+    if (shown.note) say('words-sub', shown.note);
+  };
+  // THE WORDS' BOX (kanban #4532, #8435): a numbered grid with a copy button; "I wrote them down" asks three of them at random; `done` by a
+  // right check or by the link beside
+  function fillWords(words, done) {
+    say('words-title', words ? `Your ${words.length} words` : 'Your backup');
+    $('words-done').className = $('words-copy').className = words ? '' : 'hidden';
+    $('words').replaceChildren(...(words || []).map((w, i) => el('li', {}, el('span', { cls: 'n', text: String(i + 1) }), el('span', { text: w }))));
+    $('words-box').className = 'words'; $('words-shown').className = ''; $('words-verify').className = 'hidden';
+    $('words-copy').onclick = async () => { try { await navigator.clipboard.writeText(words.join(' ')); say('words-copied', 'Copied.'); } catch { say('words-copied', 'Copy is not allowed here - write them down.'); } };
     $('words-later').onclick = done;
     $('words-done').onclick = () => {
       const ask = [...crypto.getRandomValues(new Uint32Array(words.length))].map((v, i) => [v, i]).sort((a, b) => a[0] - b[0]).slice(0, 3).map(([, i]) => i).sort((a, b) => a - b);
@@ -1822,7 +1900,7 @@ function startLogin() {
       };
       $('words-later2').onclick = done;
     };
-  };
+  }
   for (const id of ['name', 'pin']) $(id).addEventListener('input', () => { if ($('signin-state').className !== 'bad') say('signin-state', ''); });
   $('words-go').onclick = () => {
     if (refusal) return;
@@ -1830,6 +1908,7 @@ function startLogin() {
     if (!r || !r.ok) { say('signin-state', (r && r.why) || 'those are not the 12 or 24 words of a wallet'); return; }
     const tn = typedNwc(); if (tn.why) { stateBad(tn.why); return; }
     nwc = tn.uri;
+    if (r.entropy) knowWords(r.seed, { entropy: hex(r.entropy) });
     // kanban #6131: with a name typed, the owner key asks every record under it to unlock (those wrong passwords locked open again; signed()
     // waits for that a moment before the page moves on). Only a server that takes it shows that this wallet has a record under this name -
     // the browser fills the name in - and only then this device keeps which wallet it is; the next sign-in then asks all servers
@@ -1848,7 +1927,8 @@ function startLogin() {
     bar: { open: (title, again) => { say('signin-state', ''); nostrSteps = stepsList(title, again); return { step: nostrSteps.step, fill: (p) => { $('steps-fill').style.width = `${p}%`; $('steps-fill').className = 'wait'; } }; },
       fail: (why) => { nostrSteps.fail(why); stateBad(why); }, close: closeSteps },
     known: async (s) => { linked = null; const r = seed ? { seed, nwc } : ownWallet || (rememberKv ? await recallLogin(rememberKv) : null); if (r && hex(r.seed) === hex(s)) linked = r.nwc || null; return !!r && hex(r.seed) !== hex(s); },
-    finish: (s, made, more) => { nwc = typedNwc().uri || linked; if (made) { $('words-note').className = 'hidden'; showWords(s, null, more); } else signed(s, 'Opened with your Nostr account.'); },
+    // #8435: a new wallet whose words are not shown is created all the same
+    finish: (s, made, more) => { nwc = typedNwc().uri || linked; knowWords(s, more || {}); const created = !!(more && more.created); if (more && more.unused) { newWalletMs = Date.now(); seedMade = s; madeAgain = false; } if (!made && created) justCreated = true; if (made) { $('words-note').className = 'hidden'; showWords(s, null, more); } else signed(s, created ? 'Account created.' : 'Opened with your Nostr account.'); },
   });
   // 6. the app, in a frame of its own origin, from this page's own directory; 7. what crosses
   // A LOBBY THAT CANNOT START HERE (kanban #4531, owner 2026-12-12 07:53 local on seat2: "Not started: this page's own directory holds another

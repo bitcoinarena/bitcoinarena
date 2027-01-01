@@ -20,12 +20,22 @@ export const SHORT_SEED_TAG = 'arena/wallet-seed/12-words/v1';
 const SHORT_ENTROPY_BYTES = 16;
 const seedOfShort = (entropy) => taggedHash(SHORT_SEED_TAG, entropy);
 const wordsOfEntropy = (bytes) => { const bits = bitsOf(bytes) + checksumBits(bytes); const words = []; for (let at = 0; at < bits.length; at += 11) words.push(BIP39_ENGLISH[parseInt(bits.slice(at, at + 11), 2)]); return words; };
-/** A NEW WALLET (kanban #4889): 16 random bytes as 12 words, and the seed they open. `random(n)` -> n bytes. */
-export function newShortWallet(random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n))) {
-  const entropy = random(SHORT_ENTROPY_BYTES);
+/** THE 12-WORD WALLET OF 16 BYTES (#8435): { entropy, words, phrase, seed }. The entropy is as secret as the seed. */
+export function shortWalletOf(entropy) {
   if (!(entropy instanceof Uint8Array) || entropy.length !== SHORT_ENTROPY_BYTES) throw new Error('a 12-word wallet starts from 16 random bytes');
   const words = wordsOfEntropy(entropy);
   return { entropy, words, phrase: words.join(' '), seed: seedOfShort(entropy) };
+}
+/** THE 12 WORDS OF A SEED (#8435), or null: a seed is a hash of its 16 bytes, so only `entropy` that gives this very seed counts. Takes bytes or 32 hex. */
+export function wordsFor(seed, entropy) {
+  const bytes = typeof entropy === 'string' && /^[0-9a-f]{32}$/.test(entropy) ? Uint8Array.from(entropy.match(/../g), (x) => parseInt(x, 16)) : entropy;
+  if (!(seed instanceof Uint8Array) || !(bytes instanceof Uint8Array) || bytes.length !== SHORT_ENTROPY_BYTES) return null;
+  const made = shortWalletOf(bytes);
+  return seed.length === made.seed.length && made.seed.every((b, i) => b === seed[i]) ? made.words : null;
+}
+/** A NEW WALLET (kanban #4889): 16 random bytes as 12 words, and the seed they open. `random(n)` -> n bytes. */
+export function newShortWallet(random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n))) {
+  return shortWalletOf(random(SHORT_ENTROPY_BYTES));
 }
 const ENTROPY_BYTES = 32;
 const INDEX_OF = new Map(BIP39_ENGLISH.map((w, i) => [w, i]));
@@ -74,7 +84,7 @@ export function seedFromPhrase(phrase) {
   if (bits.slice(size * 8) !== checksumBits(entropy))
     return { ok: false, why: 'that phrase does not check out - one of the words is wrong' };
   // kanban #4889: 12 words are the wallet's 16 bytes, its seed their tagged hash; 24 words are the seed itself
-  return { ok: true, seed: size === SHORT_ENTROPY_BYTES ? seedOfShort(entropy) : entropy, words: words.length };
+  return size === SHORT_ENTROPY_BYTES ? { ok: true, seed: seedOfShort(entropy), entropy, words: words.length } : { ok: true, seed: entropy, words: words.length };
 }
 
 /**

@@ -247,7 +247,7 @@ if (ln.given) options.lightning = ln.lightning;
 // book is open a census of 41 is "not yet", never derived without the filter. The day: the UTC day, or a regtest devnet's ARENA_DUTY_DAY_MS.
 const hostingDayMs = process.env.ARENA_DONATION_NETWORK === 'regtest' && Number(process.env.ARENA_DUTY_DAY_MS) > 0 ? Number(process.env.ARENA_DUTY_DAY_MS) : HOSTING_DAY_MS;
 const hostingHolder = { book: null, dayMs: hostingDayMs,
-  verdict(root) { return this.book ? this.book.verdict(root) : { ok: false, notYet: true, why: 'the hosting book is not open yet' }; } };
+  verdict(root, how) { return this.book ? this.book.verdict(root, how) : { ok: false, notYet: true, why: 'the hosting book is not open yet' }; } };
 if (process.env.ARENA_CLOSE_AT_END === '1') options.closeAtEnd = true;
 // THE COMMITTEE'S PRICE FEED (§11): read BTC/USD every 5 s and lead / sign the attested price samples
 if (process.env.ARENA_PRICE_FEED === '1') options.priceFeed = true;

@@ -11,3 +11,5 @@ Kept for their history only: nothing runs them, no release archives them, and no
 - `tools/release/build-linux.sh`: replaced by `tools/release/build-release.sh <version> linux <arch> <out>`.
 - `workflows/core.yml` (kanban #5065): the deterministic-core workflow for packages/core and packages/protocol on branch master - none of
   them exist any more; `.github/workflows/ci.yml` runs the suites now.
+- `tests/objective-markers.test.js` (kanban #3919): read the three markers of a running Next Block inside the lobby page (`?game=nextblock`). Since the lobby between
+  tap and game went (ruling of 2026-12-22) that page never holds a running game; the markers are looked at in the version's own live round.

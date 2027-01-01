@@ -81,7 +81,7 @@ test('delete: this tab\'s phrase, its wallets and the Nostr login are forgotten;
   assert.equal(q.local.getItem('arena.nostr'), '{"npub":"npub1x"}', 'the Nostr login stays during a run');
 });
 
-test('the Account card asks before it deletes: the balance said, "I have my 24 words or my Nostr key" ticked first', () => {
+test('the Account card asks before it deletes: the balance said, "I have my words or my Nostr key" ticked first', () => {
   // the card is React's (kanban #564, arena-web SettingsCards: AccountCard); the page hands it what the wallet holds and the delete
   const src = readFileSync(new URL('../../arena-web/src/arena/SettingsCards.jsx', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('export class AccountCard'));
@@ -89,7 +89,7 @@ test('the Account card asks before it deletes: the balance said, "I have my 24 w
   assert.match(card, /<button id="arena-acct-go" type="button" className="primary danger" disabled=\{!saved\}/, 'disabled until the box is ticked');
   // since #4406 (7c6659865) the app framed by the login page signs out through the frame after a delete; on its own it reloads as before
   assert.match(HTML, /onDelete: \(\) => window\.ARENA_DELETE_ACCOUNT\(\), onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);
-  assert.match(card, /I have my 24 words or my Nostr key/);
+  assert.match(card, /I have my words or my Nostr key/);
 });
 
 // A PAYMENT STILL OUT IS SAID BEFORE THE DELETE, AND ANSWERED BY IT (kanban #7958)

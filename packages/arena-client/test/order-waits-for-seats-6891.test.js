@@ -8,6 +8,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { postHandout, handoutRefusalWords, h2hLockRecheck } from '../src/join.js';
+import { NOT_PLAYED_WORDS } from '../src/played-now.js';
 import { identityProofDigest, forgetProofs } from '../src/seat-identity.js';
 import { identityBoundDigest, bindsIdentity } from '../../arena-protocol/src/identity-proof.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -132,6 +133,21 @@ test('#6891 a full table and a closed round are named, when enough seats say so'
   const mixed = async (u, o) => { const i = Number(new URL(u).pathname.split('/')[1].slice(1)); return u.endsWith('/handout') && i <= 3 ? new Response(i <= 2 ? full : 'busy', { status: i <= 2 ? 409 : 503 }) : seats()(u, o); };
   assert.match(await words(mixed), /too few of this round's nodes .* try again/);
   assert.match(await words(mixed, { entryCloseMs: Date.now() - 1 }), /takes no more entries/);
+});
+
+test('#8411 a round not played in its window is named, when enough seats say so', async () => {
+  const primary = 'handout refused: this window is played on its primary grid, whose committee is drawn (the backup rule, §5A.5)';
+  const backup = 'handout refused: this window\'s backup round already holds entries on this seat (the backup rule, §5A.5)';
+  const says = (why, n, busy = 0) => async (u, o) => { const i = Number(new URL(u).pathname.split('/')[1].slice(1));
+    return u.endsWith('/handout') && i <= n + busy ? new Response(i <= n ? why : 'busy', { status: i <= n ? 409 : 503 }) : seats()(u, o); };
+  const words = async (f, x) => { forgetProofs(); const put = await strict(nodes, { fetcher: f }); assert.equal(put.ok, false); return handoutRefusalWords(put, x); };
+  assert.equal(await words(says(primary, 7)), NOT_PLAYED_WORDS);
+  assert.equal(await words(says(backup, 7)), NOT_PLAYED_WORDS);
+  // three of seven leave four of the five needed: enough; two are no reason
+  assert.equal(await words(says(primary, 3)), NOT_PLAYED_WORDS);
+  assert.match(await words(says(primary, 2, 1)), /too few of this round's nodes .* try again/);
+  // a round past its entry close is said to be closed
+  assert.match(await words(says(primary, 7), { entryCloseMs: Date.now() - 1 }), /takes no more entries/);
 });
 
 // A LINK MAY NAME ADDRESSES THAT ARE NO SEATS (kanban #6891): each passes on the proof an honest seat gives for that seat's own host, and takes any handout. From

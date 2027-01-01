@@ -26,9 +26,21 @@ const auth = (body = '') => { const secret = randomBytes(32); const e = { pubkey
   tags: [['u', `${BASE}/link`], ['method', 'POST'], ['payload', sha3881(body)]], content: '' }; e.id = eventId(e); e.sig = hex(schnorr.sign(Buffer.from(e.id, 'hex'), secret));
   return `Nostr ${Buffer.from(JSON.stringify(e)).toString('base64')}`; };
 
-// 2.0's site Worker has no Season 2 doors (only the stage Worker opens them): the site case runs where it has them
+// 2.0's site Worker has no Season 2 doors (only the stage Worker opens them): there, whatever it still passes on carries the caller's own address
 const SITE_S2 = readFileSync(new URL('../../../src/website/worker.js', import.meta.url), 'utf8').includes('S2_DOORS');
-test('audit-faucet-r2-2: one stranger through the site Worker does not use up every reporter\'s link codes', { skip: !SITE_S2 && 'the site Worker has no Season 2 doors on this line' }, async () => {
+test('audit-faucet-r2-2: one stranger through the site Worker does not use up every reporter\'s link codes', async () => {
+  if (!SITE_S2) {
+    const worker = (await import('../../../src/website/worker.js')).default, real = globalThis.fetch, passed = [];
+    globalThis.fetch = async (u, init = {}) => { passed.push(new Headers(init.headers || (u instanceof Request ? u.headers : {}))); return new Response('{}', { headers: { 'content-type': 'application/json' } }); };
+    try {
+      const r = await worker.fetch(new Request(`${BASE}/link`, { method: 'POST', headers: { authorization: auth(), 'cf-connecting-ip': '203.0.113.5', origin: 'https://testnet.bitcoinarena.io' } }),
+        { FAUCET_ORIGIN: 'https://faucet.example', FAUCET_WORKER_KEY: KEY, ASSETS: { fetch: async () => new Response('', { status: 404 }) } }, { waitUntil() {} });
+      assert.ok(r instanceof Response);
+      console.log(`  the site Worker passed on ${passed.length}, answered ${r.status}`);
+      for (const h of passed) assert.deepEqual([h.get('x-arena-ip'), h.get('x-arena-worker')], ['203.0.113.5', KEY]);
+    } finally { globalThis.fetch = real; }
+    return;
+  }
   const dir = mkdtempSync(join(tmpdir(), 'audit-faucet-r2-2-'));
   const faucet = await faucetFixture(dir, { FAUCET_FEEDBACK_DB: join(dir, 'feedback.db'), FAUCET_BOOK: join(dir, 'book.json'),
       FAUCET_FOUNDING_FILE: join(dir, 'founding.jsonl'), FAUCET_BOUNTY_S2_DB: join(dir, 's2.db'), FAUCET_BOUNTY_S2_BASES: BASE, FAUCET_WORKER_KEY: KEY });

@@ -249,8 +249,14 @@ test('a heartbeat claim against an honest node is refused by the seat and by the
     assert.equal(atClient.ok, false, `${proof}: the client refuses`);
     assert.match(atClient.why, why);
   }
-  // a seat that held the node's HEARTBEAT in the 24 h refuses whatever the claim names
+  // a HEARTBEAT only this seat holds decides nothing (kanban #8449): its sender chose who got it, and the next seat holds none
+  const before = W.book.check(claimOf(STOPPED, three), { census, w: W.w });
+  assert.equal(before.ok, true, before.why);
   W.round.db.prepare('INSERT INTO hb_beats (round_id, slot, node, close_ms, bytes) VALUES (?, ?, ?, ?, ?)').run(W.rids[4], 0, STOPPED, Number(W.w.toMs) - 1000, new Uint8Array(132));
+  assert.deepEqual(W.book.check(claimOf(STOPPED, three), { census, w: W.w }), before);
+  assert.ok(W.book.presentsIn(W.w).has(STOPPED), 'held, and counted where this seat posts');
+  // a window certificate that lists the node refuses whatever the claim names: the door through which an honest node is heard
+  assert.equal(W.book.takeCert(fromHex(certOf(W.rids[4], 0, LIVE, [...LIVE, STOPPED]))).ok, true);
   assert.equal(W.book.check(claimOf(STOPPED, three), { census, w: W.w }).proof, 'seen');
 });
 

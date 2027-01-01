@@ -46,7 +46,7 @@ test('#1489 r51 h2h-1: every seat names the certified pair in a protocol-33 roun
       const sa = salt(), sb = salt();
       const a = await lockAndPlay(w, player(), { hidden: { move: 0, salt: sa }, noMarks: true });
       const cw = player();
-      const c = await lockAndPlay(w, cw, { hidden: { move: 2, salt: salt() }, noMarks: true, only: [] });
+      const c = await lockAndPlay(w, cw, { hidden: { move: 2, salt: salt() }, noMarks: true, only: [], below: a.eid });   // under A's: drawn by chance alone, one run in 80 had none in four rounds
       const b = await lockAndPlay(w, player(), { hidden: { move: 1, salt: sb }, noMarks: true });
       // A and B name their identities at the join (consented name records), as the page does
       for (const d of w.nodes) for (const [played, who] of [[a, ALICE], [b, BOB]]) {

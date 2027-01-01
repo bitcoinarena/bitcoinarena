@@ -29,7 +29,7 @@ test('#5199 the first loading screen: no backup line for a wallet brought in (th
   assert.deepEqual(run({ from: 'imported' }), { text: '', shown: false }, 'the login page\'s wallet: no "write your 24 words"');
   assert.deepEqual(run({ from: 'pocket' }), { text: '', shown: false }, 'the pocket\'s wallet: as before');
   const minted = run({ from: 'minted' });
-  assert.equal(minted.shown, true); assert.match(minted.text, /write your 24 words down now/);
+  assert.equal(minted.shown, true); assert.match(minted.text, /write your words down now/);
   assert.equal(run({}).shown, true, 'no wallet known yet: as before');
   assert.equal(run({ from: 'minted', quiet: '1' }).shown, false, 'the last paint found a backup: as before');
 });

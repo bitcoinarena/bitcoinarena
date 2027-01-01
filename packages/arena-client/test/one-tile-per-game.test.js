@@ -3,7 +3,7 @@
 //: each game showed twice on the v2 page - its 2026.0.1 manifest and its 2026.0.2 update
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { oneTilePerGame } from '../src/games.js';
+import { oneTilePerGame, inLobby, enteredRound, linkedGame, OUT_OF_LOBBY } from '../src/games.js';
 
 const g = (id, name, version, rounds, devKey = 'dev') => ({ id, name, devKey, manifest: { version }, live: { rounds, players: 0 }, nodes: [] });
 
@@ -57,4 +57,44 @@ test('#5121b the tile plays the newest version with rounds; its title and icon c
   // agreed: its own words
   [t] = oneTilePerGame([old, v('ud30', 30, 1, { title: 'Bitcoin Up or Down v30', titleAgreed: true, icon: 'https://seat1/x' })]);
   assert.deepEqual([t.title, t.icon], ['Bitcoin Up or Down v30', 'https://seat1/x']);
+});
+
+// kanban #8439 (owner 2027-01-01): Rock Paper Scissors has no tile and no way in by a link until the owner brings it back; a round the player is in still opens
+const OUT_GAMES = [g('rps1', 'rock-paper-scissors', 1, 3), g('rps2', 'rock-paper-scissors', 2, 0), g('rpsx', 'rock-paper-scissors', 1, 1, 'dev2'), g('nb1', 'nextblock', 1, 2), g('ud1', 'btc-updown-15m', 1, 0)];
+
+test('#8439 inLobby drops every tile of Rock Paper Scissors, every version and developer, and nothing else', () => {
+  const all = oneTilePerGame(OUT_GAMES);
+  assert.equal(all.filter((t) => t.name === 'rock-paper-scissors').length, 2);
+  assert.deepEqual(inLobby(all), all.filter((t) => t.name !== 'rock-paper-scissors'));
+  assert.deepEqual(inLobby(all).map((t) => t.name), ['nextblock', 'btc-updown-15m']);
+  assert.deepEqual(inLobby(null), []);
+  assert.deepEqual([...OUT_OF_LOBBY], ['rock-paper-scissors']);
+});
+
+test('#8439 linkedGame: by name and by version id, a game out of the lobby only with an entry', () => {
+  const all = oneTilePerGame(OUT_GAMES);
+  for (const named of ['rock-paper-scissors', 'rps2', 'RPS1']) {
+    assert.equal(linkedGame(named, OUT_GAMES, all, false), null, `${named} without an entry`);
+    assert.equal(linkedGame(named, OUT_GAMES, all, true)?.name, 'rock-paper-scissors', `${named} with an entry`);
+  }
+  assert.equal(linkedGame('rps2', OUT_GAMES, all, true).id, 'rps2', 'the version named, not the tile shown');
+  for (const entered of [false, true]) {
+    assert.equal(linkedGame('nextblock', OUT_GAMES, all, entered).id, 'nb1');
+    assert.equal(linkedGame('ud1', OUT_GAMES, all, entered).id, 'ud1');
+    assert.equal(linkedGame('no-such-game', OUT_GAMES, all, entered), null);
+    assert.equal(linkedGame(null, OUT_GAMES, all, entered), null);
+  }
+});
+
+test('#8439 enteredRound: the round of returned=, of round=, or of this tab\'s own link, with a stake out', () => {
+  const asked = [], out = (id) => { asked.push(id); return id === 'aa11'; };
+  assert.equal(enteredRound('?returned=AA11', null, out), true, 'returned=');
+  assert.equal(enteredRound('?game=rock-paper-scissors&round=aa11', null, out), true, 'round=');
+  assert.equal(enteredRound('?game=rock-paper-scissors', 'aa11', out), true, 'consent');
+  asked.length = 0;
+  assert.equal(enteredRound('?game=rock-paper-scissors', null, out), false, 'none');
+  assert.equal(enteredRound('?game=rock-paper-scissors', undefined, () => true), false, 'no round named: nothing is asked for');
+  assert.deepEqual(asked, []);
+  assert.equal(enteredRound('?round=bb22', null, out), false, 'a round without a stake of the player');
+  assert.equal(enteredRound('?round=aa11', null, undefined), false, 'nothing to ask yet');
 });

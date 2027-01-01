@@ -363,16 +363,20 @@ export function hostingCensus(census, view, contract, hosting) {
   // (one tx: "ARN" 'D' + k 'H' of the census day) were judged missing one after another - every census of 41 pending k x BUNDLE_MISSING_MS. The
   // walk goes on asking (verdict starts the background ask) past a root not judged yet, up to the first root that stands - none after it can
   // govern - and at most HOSTING_ROOTS_ASKED_AT_ONCE roots not judged yet per derivation; the governing root is chosen exactly as before
+  // MORE CANDIDATES THAN THAT (kanban #8453): the walk names every one of them to the book, and the book's queue limits the work (hosting-ask.js) -
+  // 64 at a time, each for BUNDLE_MISSING_MS, 600 made-up roots kept a round without seats for hours. Same candidates, same order, same verdicts
   let gov = null, v = null, waiting = 0;
-  for (const c of hostingRootCandidates(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) })) {
-    const cv = hosting.verdict(c.root);
+  const candidates = hostingRootCandidates(view, Number(contract.censusHeight), { censusDay: t === null ? null : hostingDayOf(Number(t), hosting.dayMs || HOSTING_DAY_MS) });
+  const many = candidates.length > HOSTING_ROOTS_ASKED_AT_ONCE && new Set(candidates.map((c) => c.root)).size > HOSTING_ROOTS_ASKED_AT_ONCE;
+  for (const c of candidates) {
+    const cv = hosting.verdict(c.root, { many });
     if (cv && cv.refused) continue;
     // A MARKER GOVERNS ONLY WITH THE BUNDLE OF ITS OWN DAY (kanban #4549): the duty poster's marker names the day its bundle tests (server.js
     // hostingMarkerFor). A stranger's marker of the census day over an old bundle re-cut to drop nodes (its attests pruned here, so the absence
     // rule cannot see them) stood and governed before the honest root; a root whose judged bundle is of another day than its marker is passed over
     if (cv && cv.ok && cv.day !== undefined && Number(cv.day) !== Number(c.day)) continue;
     if (!gov) { gov = c; v = cv; }
-    if ((cv && cv.ok) || ++waiting >= HOSTING_ROOTS_ASKED_AT_ONCE) break;
+    if ((cv && cv.ok) || (++waiting >= HOSTING_ROOTS_ASKED_AT_ONCE && !many)) break;
   }
   if (!gov) return census;
   if (v && v.notYet) return { ok: false, pending: true, notYet: true, why: `the hosting root ${gov.root.slice(0, 16)} of day ${gov.day} that governs this census is not judged here yet` };

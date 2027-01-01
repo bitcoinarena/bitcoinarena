@@ -94,7 +94,7 @@ export function verifyAndRecord({ typed, phrase, storage, seed }) {
 
 /** What the lobby's first line and the Settings screen say until a verification has succeeded. */
 export const NO_BACKUP_LINE = 'This wallet has no backup. Lose this browser and the money in it is gone - '
-  + 'write your 24 words down now.';
+  + 'write your words down now.';
 export function backupLine(storage, seed) {
   return isVerified(storage, seed) ? '' : NO_BACKUP_LINE;
 }

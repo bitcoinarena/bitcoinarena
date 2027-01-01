@@ -17,14 +17,19 @@ export const REMEMBER_STORE = 'login';
 export const REMEMBER_ID = 'remembered';
 export const REMEMBER_MS = 30 * 24 * 3600 * 1000;   // a remembered login is asked again after 30 days
 
+import { wordsFor } from './bip39.js';
+
 const hexOf = (b) => Array.from(b, (x) => x.toString(16).padStart(2, '0')).join('');
 const bytesOf = (h) => Uint8Array.from(String(h).match(/../g) || [], (x) => parseInt(x, 16));
 
-/** Seal { seed (32 bytes), nwc } on this device under a fresh non-extractable key; the key and the sealed bytes go to `kv`. */
-export async function rememberLogin(kv, { seed, nwc = null }, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), nowMs = () => Date.now() } = {}) {
+/** Seal { seed (32 bytes), nwc, entropy (the 12 words' 16 bytes as 32 hex, kept only when they give this seed), derived (#8435) } on this device under a fresh non-extractable key; the key and the sealed bytes go to `kv`. */
+export async function rememberLogin(kv, { seed, nwc = null, entropy = null, derived = false }, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)), nowMs = () => Date.now() } = {}) {
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
+  // the same wallet remembered again without its words' bytes keeps those the record holds (#8435)
+  const had = await recallLogin(kv, { subtle, nowMs });
+  if (had && hexOf(had.seed) === hexOf(seed)) { if (!wordsFor(seed, entropy)) entropy = had.entropy; derived = derived || had.derived; }
   const iv = random(12), atMs = nowMs();
-  const plain = new TextEncoder().encode(JSON.stringify({ seed: hexOf(seed), nwc: typeof nwc === 'string' && nwc ? nwc : null, atMs }));
+  const plain = new TextEncoder().encode(JSON.stringify({ seed: hexOf(seed), nwc: typeof nwc === 'string' && nwc ? nwc : null, entropy: wordsFor(seed, entropy) ? entropy : null, derived: !!derived, atMs }));
   const key = await subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
   const sealed = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, key, plain));
   try { await kv.put(REMEMBER_ID, { key, iv, sealed, atMs }); return { kept: true, keyProtected: true }; } catch (e) {
@@ -40,7 +45,7 @@ export async function rememberLogin(kv, { seed, nwc = null }, { subtle = globalT
   }
 }
 
-/** The remembered login, opened: { seed, nwc, atMs } - or null when none is kept, it is older than REMEMBER_MS, or it does not open. */
+/** The remembered login, opened: { seed, nwc, entropy, derived, atMs } - or null when none is kept, it is older than REMEMBER_MS, or it does not open. */
 export async function recallLogin(kv, { subtle = globalThis.crypto.subtle, nowMs = () => Date.now() } = {}) {
   let r; try { r = await kv.get(REMEMBER_ID); } catch { return null; }
   if (!r || !(r.key || r.rawKey) || !r.iv || !r.sealed) return null;
@@ -49,7 +54,8 @@ export async function recallLogin(kv, { subtle = globalThis.crypto.subtle, nowMs
     const key = r.key || await subtle.importKey('raw', r.rawKey, { name: 'AES-GCM' }, false, ['decrypt']);
     const j = JSON.parse(new TextDecoder().decode(await subtle.decrypt({ name: 'AES-GCM', iv: r.iv }, key, r.sealed)));
     if (!/^[0-9a-f]{64}$/.test(String(j.seed))) return null;
-    return { seed: bytesOf(j.seed), nwc: typeof j.nwc === 'string' && j.nwc ? j.nwc : null, atMs: Number(j.atMs) };
+    const seed = bytesOf(j.seed);
+    return { seed, nwc: typeof j.nwc === 'string' && j.nwc ? j.nwc : null, entropy: wordsFor(seed, j.entropy) ? j.entropy : null, derived: j.derived === true, atMs: Number(j.atMs) };
   } catch { return null; }
 }
 

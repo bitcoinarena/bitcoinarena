@@ -575,16 +575,18 @@ function claimTakesBack(round, entry, entryIdBytes, kind, outpoint, heldBy, { yi
   if (!heldBy || typeof round.yieldEntryLocks !== 'function' || typeof round.entry !== 'function') return false;
   const me = hexOf(entryIdBytes);
   const claimed = claimedHere(round, entry, kind, outpoint).map((c) => hexOf(c.entryId)).filter(claimsThatCount(round, entry, kind, outpoint, inLockSet, me));
-  const bySet = !claimed.length && !!outsideSetOf(inLockSet, me)?.(hexOf(heldBy));
+  // a claim of the named entry changes nothing of how the holder's stake is read (kanban #7903)
+  const passedOver = !!outsideSetOf(inLockSet, me)?.(hexOf(heldBy));
+  const bySet = !claimed.length && passedOver;
   if ((!bySet && !claimed.includes(me)) || claimed.includes(hexOf(heldBy))) return false;
   const held = round.entry(heldBy);
   let e; try { e = held ? decodeEntryContract(new Uint8Array(held)) : null; } catch { e = null; }
   if (!e || !Buffer.from(e.playerPubkey).equals(Buffer.from(entry.playerPubkey))) return false;
   if (keptByItsSet(round, hexOf(heldBy), e.roundId)) return false;   // kanban #7903, whoever asks
   if (kind === 'stake' && (zero(entry.stakePoint) || hexOf(e.stakePoint) !== hexOf(entry.stakePoint))) return false;   // kanban #3808 (1)
-  if (!yieldable(round, heldBy, e.roundId, { peerStakedLower: bySet })) return false;
+  if (!yieldable(round, heldBy, e.roundId, { peerStakedLower: passedOver })) return false;
   if (!yieldNow) return true;   // kanban #3808 (2)
-  return round.yieldEntryLocks(heldBy, e.roundId, { peerStakedLower: bySet });
+  return round.yieldEntryLocks(heldBy, e.roundId, { peerStakedLower: passedOver });
 }
 
 // ONE CONTRACT ID, ONE LOCK - BUT NOT AGAINST AN ENTRY THE CERTIFIED SET NAMES, FOR ITS OWN PLAYER'S SECOND ENTRY (kanban #7903): for a named asker, the

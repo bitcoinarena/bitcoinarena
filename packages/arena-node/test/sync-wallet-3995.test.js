@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as S from '../../arena-client/src/sync-crypto.js';
 import * as W from '../../arena-client/src/sync-wallet.js';
+import { shortWalletOf, wordsFor } from '../../arena-client/src/bip39.js';
 import { createSyncService, SYNC_TRY_SPACING_MS } from '../src/sync-service.js';
 import { openStore } from '../src/store.js';
 import { DatabaseSync } from 'node:sqlite';
@@ -1100,4 +1101,56 @@ test('kanban #6131: my wallet moved, the servers this device keeps are locked: t
   new Function(...Object.keys(env), pageCut(pageSrc(), "  $('signin').onclick", '  // ONE CREATION AT A TIME'))(...Object.values(env));
   for (let k = 0; k < 2; k++) await $('signin').onclick();
   assert.equal(shown, 'OPENED');
+});
+
+// #8435: the 12 words' 16 bytes travel sealed in the backup, so another device shows the same 12 words
+const ENT = '11'.repeat(16), SHORT = shortWalletOf(fill(16, 0x11));
+const signIn = (net, name, pin = PIN) => W.signInPortableWallet({ name, pin, servers: net.servers, fetcher: net.fetcher });
+const make = (net, name, more) => W.createPortableWallet({ name, pin: PIN, seed: SHORT.seed, servers: net.servers, fetcher: net.fetcher, random: rng, ...more });
+const sameWords = (got, why) => { assert.deepEqual(got.seed, SHORT.seed, why); assert.equal(got.entropy, ENT, why); assert.deepEqual(wordsFor(got.seed, got.entropy), SHORT.words, why); };
+
+test('#8435: name and password made here, signed in elsewhere: the same 12 words; a re-share and a changed password keep them', async () => {
+  const net = network(5);
+  const c = await make(net, 'gina', { entropy: ENT });
+  const a = await signIn(net, 'gina');
+  sameWords(a, 'another device');
+  net.down.add(net.nodes.find((x) => toHex(x.node.pubkey) === c.set[0]).host);
+  const b = await signIn(net, 'gina');
+  assert.equal(b.needsReshare, true);
+  assert.equal((await W.resharePortableWallet({ name: 'gina', pin: PIN, signedIn: b, servers: net.servers, fetcher: net.fetcher, random: rng })).failed, null);
+  const d = await signIn(net, 'gina');
+  sameWords(d, 'after the re-share');
+  assert.equal((await W.resharePortableWallet({ name: 'gina', pin: PIN, newPin: 'correct horse battery', signedIn: d, servers: net.servers, fetcher: net.fetcher, random: rng })).failed, null);
+  sameWords(await signIn(net, 'gina', 'correct horse battery'), 'under the new password');
+});
+
+test('#8435: a backup without the words\' bytes opens; a long wallet connection leaves them out and the wallet still opens', async () => {
+  const net = network(3);
+  await make(net, 'hugo', {});
+  const old = await signIn(net, 'hugo');
+  assert.deepEqual(old.seed, SHORT.seed); assert.equal(old.entropy, null);
+  // a connection that fills the sealed backup up to 1000 of its 1024 bytes
+  const bare = JSON.stringify({ v: 1, seed: '0'.repeat(64), set: Array(3).fill('0'.repeat(64)), created: Date.now(), nwc: '' });
+  const nwc = 'n'.repeat(1000 - bare.length);
+  await make(net, 'ines', { entropy: ENT, nwc });
+  const got = await signIn(net, 'ines');
+  assert.deepEqual(got.seed, SHORT.seed); assert.equal(got.nwc, nwc); assert.equal(got.entropy, null);
+});
+
+test('#8435: bytes that do not give the wallet are never written, and ignored where a backup holds them', async (t) => {
+  const net = network(3), wrong = '22'.repeat(16), sealed = [];
+  const subtle = globalThis.crypto.subtle, encrypt = subtle.encrypt.bind(subtle);
+  let plant = false;
+  t.mock.method(subtle, 'encrypt', (alg, key, data) => {
+    let j = null; try { j = JSON.parse(new TextDecoder().decode(data)); } catch { /* a share */ }
+    if (!j || j.v !== 1) return encrypt(alg, key, data);
+    sealed.push(j.entropy ?? null);
+    return encrypt(alg, key, plant ? new TextEncoder().encode(JSON.stringify({ ...j, entropy: wrong })) : data);
+  });
+  await make(net, 'jana', { entropy: wrong });
+  assert.deepEqual(sealed, [null], 'not written');
+  plant = true;
+  await make(net, 'kurt', { entropy: ENT });
+  const got = await signIn(net, 'kurt');
+  assert.deepEqual(got.seed, SHORT.seed); assert.equal(got.entropy, null, 'not taken from the backup');
 });

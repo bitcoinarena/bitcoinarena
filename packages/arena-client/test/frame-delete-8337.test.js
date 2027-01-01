@@ -8,6 +8,7 @@ const src = readFileSync(new URL('./frame-mint-8306.test.js', import.meta.url), 
 const helpers = src.replace(/^test\('[\s\S]*?^\}\);\n/gm, '');
 const cases = `
 import { tabSeed } from '../src/join.js';
+import { newShortWallet, wordsFor } from '../src/bip39.js';
 const SIGN_IN = 'Sign in on the login page.';
 const keeperRun = (d) => vm.runInNewContext(KEEPER + '; arenaSeedKeeper({ L, T, now: () => Date.now(), every: () => 0, on: () => {}, random: () => "ab12" })', { L: d.kept.local, T: d.kept.session, console, setTimeout });
 const all = (d) => JSON.stringify([[...d.kept.session.m], [...d.kept.local.m]]);
@@ -18,7 +19,7 @@ function page(d, mode) {
     ...(mode === 'staged' ? { ARENA_TO_LOGIN: (why, href) => { asks.push([why, href]); } } : {}),
     ...(mode === 'sandbox' ? { ARENA_FRAME: { signOut: () => { did.signOut++; } } } : {}) };
   const ctx = { window, location: { reload: () => { did.reload++; } }, vault: () => d.kept.local, sessionStorage: d.kept.session, console, crypto, Uint8Array,
-    setTimeout: () => 0, done: () => {}, ARENACLIENT: { tabSeed, forgetPhrase: () => 0, shutWalletStores: () => {} } };
+    setTimeout: () => 0, done: () => {}, ARENACLIENT: { tabSeed, newShortWallet, wordsFor, toHex: (b) => Buffer.from(b).toString('hex'), forgetPhrase: () => 0, shutWalletStores: () => {} } };
   vm.createContext(ctx);
   const run = (code) => vm.runInContext(code, ctx);
   // the account card's two functions, as the page hands them to the card
@@ -62,7 +63,7 @@ const nostrLogin = async (mode) => {
   const d = device(), p = page(d, mode), before = all(d), did = { seedFor: 0, busy: 0, restored: [] };
   p.window.ARENA_RESTORE_SEED = (hex) => { did.restored.push(hex); return { ok: true }; };
   p.ctx.N = { seedFor: async () => { did.seedFor++; return { seed: new Uint8Array(32).fill(7), created: true }; }, npubOf: () => 'npub1x', profileOf: async () => null };
-  p.run(lifted('async function login(signer, how, made, busy) {', 'if (!r.ok) throw new Error(r.why);\\n      }'));
+  p.run(lifted('async function login(signer, how, made, busy) {', '// THE PANES IN REACT'));
   let why = null;
   try { await p.ctx.login({ pubkey: 'aa', close: async () => {} }, 'nsec', { name: 'n' }, () => { did.busy++; }); } catch (e) { why = e.message; }
   return { d, p, before, did, why };
@@ -101,8 +102,8 @@ await import(pathToFileURL(out.pathname).href);
 // start screen. A file of its own beside the cases above (their helpers, not their tests).
 const more = `
 import { restoreSeed } from '../src/join.js';
-const RESTORE_WHY = 'Your 24 words are typed on your login page only: log out here and open them there.';
-const APP_WHY = 'In this app your 24 words are typed on your login page only: sign out there and open them.';
+const RESTORE_WHY = 'Your 12 or 24 words are typed on your login page only: log out here and open them there.';
+const APP_WHY = 'In this app your 12 or 24 words are typed on your login page only: sign out there and open them.';
 const WORDS = 'zoo '.repeat(23) + 'vote', HEX = 'ee'.repeat(32), OWN = '11'.repeat(32);
 // the page's own restore, with the real restoreSeed; the tab holds a seed of the login page's
 function withRestore(mode) {

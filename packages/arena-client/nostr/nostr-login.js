@@ -125,11 +125,16 @@ export async function publishWithPow(pool, relays, ev, signer, { onMining = () =
 }
 import { sha256 } from '@noble/hashes/sha2.js';
 import { ARENA_RELAY } from '../../arena-protocol/src/nostr-relays.js';
+import { newShortWallet, wordsFor } from '../src/bip39.js';
 
 export const SEED_KIND = 30078;
 export const SEED_D = 'bitcoin-arena/seed';
+// kanban #8435: the second relay of our own
+export const ARENA_RELAY_2 = 'wss://relay2.bitcoinarena.io';
+/** The relays of our own that keep the wallet seed (kanban #8435). */
+export const SEED_KEEPERS = Object.freeze([ARENA_RELAY, ARENA_RELAY_2]);
 // OURS FIRST, then three public relays that keep app data and pass NIP-46 messages (measured from the test host 2026-10-10; relay.damus.io answers 520/521 since, kanban #854)
-export const NOSTR_RELAYS = Object.freeze([ARENA_RELAY, 'wss://relay.snort.social', 'wss://nos.lol', 'wss://relay.primal.net']);
+export const NOSTR_RELAYS = Object.freeze([ARENA_RELAY, ARENA_RELAY_2, 'wss://relay.snort.social', 'wss://nos.lol', 'wss://relay.primal.net']);
 // a remote signer listens on these unless its bunker:// link names its own (nsec.app's relay is where most bunkers sit)
 export const SIGNER_RELAYS = Object.freeze([ARENA_RELAY, 'wss://relay.nsec.app', 'wss://relay.snort.social']);
 
@@ -231,6 +236,8 @@ export function nostrConnect({ relays = SIGNER_RELAYS, name = 'Bitcoin Arena', u
   return { uri, signer };
 }
 
+export const NOT_FOUND = 'Your wallet was not found on the Nostr relays. No new one was made. Try again later, or open your wallet with your words.';
+
 /** The relays that answer, of `relays` (at most `ms` each): a seed is never made on a page no relay answered. */
 async function reachable(pool, relays, ms) {
   const got = await Promise.all(relays.map((u) => Promise.race([pool.ensureRelay(u, { connectionTimeout: ms }).then(() => u, () => null), new Promise((r) => setTimeout(() => r(null), ms + 200))])));
@@ -272,7 +279,8 @@ class SeedThere extends Error { constructor(event) { super('the account has a se
 /**
  * THE GAME SEED OF THIS NOSTR ACCOUNT: its seed event's, decrypted; else a new one - derived from an nsec, random for a
  * signer - encrypted to the account's own key, signed and published. Answers { seed (32 bytes), created, from ('relays' |
- * 'derived' | 'random'), relays: [those that took it], atHome: the game's relay holds it }.
+ * 'derived' | 'random'), relays: [those that took it], atHome: the game's relay holds it, `entropy` (32 hex or null: the 12 words) and `derived` (the nsec gives this seed) too (#8435), kept: how many of the `keepers` (a count, kanban
+ * #8435) hold it }.
  *
  * TWO FIRST LOGINS AT ONCE END ON ONE SEED (kanban #6418): two devices both heard "nothing", both published, the relay kept the newer event and the
  * other device went on with - and was paid into - a wallet the account no longer led to. The game's relay (the list's first) decides now:
@@ -287,8 +295,9 @@ class SeedThere extends Error { constructor(event) { super('the account has a se
 // FRESH: a key made on this page a moment ago (newAccount) has no seed event anywhere - the relays are not asked for one (kanban
 //: the ask waited up to maxWait for every relay's answer before a new account's seed was made)
 export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_RELAYS, random = (n) => crypto.getRandomValues(new Uint8Array(n)), maxWait = 5000, fresh = false,
-  signal = undefined, recheck = 3000, settle = 7500, onStep = () => {}, onSent = () => {}, onMining = undefined, onWork = undefined } = {}) {
+  signal = undefined, recheck = 3000, settle = 7500, onStep = () => {}, onSent = () => {}, onMining = undefined, onWork = undefined, keepers = undefined, hadWallet = false } = {}) {
   const wait = held(signal), home = relays[0], nsec = signer.method === 'nsec';
+  const keep = [...new Set([home, ...(keepers ?? relays.filter((u) => SEED_KEEPERS.includes(u)))])];   // kanban #8435: home first
   const filter = { kinds: [SEED_KIND], authors: [signer.pubkey], '#d': [SEED_D] };
   // kanban #7191: an extension is asked again which account is chosen - encrypted for one and signed by the other, nobody could read the seed
   const sameAccount = async () => {
@@ -301,7 +310,15 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
     try { plain = await wait(signer.decrypt(signer.pubkey, ev.content)); } catch (e) { wait.check(); throw new Error(`your game seed is on the relays but did not decrypt (${why(e)}) - it is left as it is`); }
     let j; try { j = JSON.parse(plain); } catch { j = null; }
     if (!j || !/^[0-9a-f]{64}$/.test(j.seed || '')) throw new Error('your game seed event does not hold a seed - it is left as it is');
-    return unhex(j.seed);
+    const seed = unhex(j.seed);
+    // THE 16 BYTES OF THE 12 WORDS (#8435): taken only when they give this very seed
+    const entropy = wordsFor(seed, j.entropy) ? j.entropy : null;
+    return { seed, entropy };
+  };
+  // what an answer says of the words: `entropy` (hex or null), and `derived` for the seed the nsec itself gives (its backup is the nsec: no words)
+  const answer = ({ seed, entropy }, rest) => {
+    const derived = nsec && hex(derivedSeed(signer.secret)) === hex(seed);
+    return { seed, entropy: derived ? null : entropy, derived, ...rest };
   };
   onStep('relays');
   wait.check();
@@ -312,22 +329,28 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
     const asked = await wait(askEach(pool, up, filter, maxWait));
     const found = seedEventOf(asked.events, signer.pubkey);
     if (found) {
-      const seed = await read(found), own = seedEventOf(asked.by.get(home) || [], signer.pubkey);
-      let atHome = !!own && own.content === found.content;
+      const got = await read(found), holding = (u) => seedEventOf(asked.by.get(u) || [], signer.pubkey);
+      const has = new Set(keep.filter((u) => holding(u)?.content === found.content));
+      let atHome = holding(home)?.content === found.content;
       // A SEED ONLY ANOTHER RELAY HOLDS IS BROUGHT TO THE GAME'S RELAY (kanban #7855): public relays drop app data, and a signer's login that then
-      // finds nothing makes a second wallet. Only when the game's relay finished its answer with none; the very event found, never signed anew
-      // (mineFor null: no proof of work, it would change the event). It refuses or is away: the login goes on, atHome: false
-      if (!own && up.includes(home) && !asked.unanswered.includes(home)) {
+      // finds nothing makes a second wallet. Every keeper that finished its answer with none, or with an older one (kanban #8435), gets the very
+      // event found, never signed anew (mineFor null: no proof of work, it would change the event). It refuses or is away: the login goes on
+      const behind = keep.filter((u) => up.includes(u) && !asked.unanswered.includes(u) && (!holding(u) || newestFirst(found, holding(u)) < 0));
+      if (behind.length) {
         onStep('spread');
         const { id, pubkey, created_at, kind, tags, content, sig } = found;
-        atHome = (await publishWithPow(pool, [home], { id, pubkey, created_at, kind, tags, content, sig }, signer, { mineFor: null, signal })).includes(home);
-        // HOME IS ASKED AGAIN (kanban #7855): another device may have made a wallet there while this login waited. Home then keeps that newer event,
-        // also when it answers OK to the older one, and that one is the wallet. No answer, or none held: the found seed, not sure at home
-        const now = await wait(askEach(pool, [home], filter, maxWait)), holds = seedEventOf(now.events, signer.pubkey);
-        if (holds && holds.content !== found.content) return { seed: await read(holds), created: false, from: 'relays', relays: up, atHome: true };
-        if (!holds || now.unanswered.length) atHome = false;
+        const took = await publishWithPow(pool, behind, { id, pubkey, created_at, kind, tags, content, sig }, signer, { mineFor: null, signal });
+        for (const u of took) has.add(u);
+        if (behind.includes(home)) {
+          atHome = took.includes(home);
+          // HOME IS ASKED AGAIN (kanban #7855): another device may have made a wallet there while this login waited. Home then keeps that newer
+          // event, also when it answers OK to the older one, and that one is the wallet. No answer, or none held: the found seed, not sure at home
+          const now = await wait(askEach(pool, [home], filter, maxWait)), holds = seedEventOf(now.events, signer.pubkey);
+          if (holds && holds.content !== found.content && newestFirst(holds, found) < 0) return answer(await read(holds), { created: false, from: 'relays', relays: up, atHome: true, kept: 1, keepers: keep.length });
+          if (!holds || holds.content !== found.content || now.unanswered.length) { atHome = false; has.delete(home); }
+        }
       }
-      return { seed, created: false, from: 'relays', relays: up, atHome };
+      return answer(got, { created: false, from: 'relays', relays: up, atHome, kept: has.size, keepers: keep.length });
     }
     // kanban #1574: no seed event found is "a new account" only when EVERY relay reached finished its answer (EOSE) - one that
     // timed out or closed the query may hold the seed, and a new event would replace it (newest per author and d); and when
@@ -338,13 +361,21 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
     // only for our default list - a list (the account's own relays) whose first relay, the one the seed is kept on, did not even connect let
     // another relay's empty answer mint a second random seed, published and taken by every later login: the wallet funded under the first
     // was no longer the account's. The list's first relay is the game's own (NOSTR_RELAYS[0] by default); without its answer no random seed
-    // is made. An nsec's seed is derived (the same every time), so for it a relay out changes nothing.
-    if (!nsec && relays.length && !up.includes(home))
-      throw new Error(`your game's Nostr relay (${home}) did not answer: try again in a moment (no new wallet is made, so it cannot replace yours)`);
+    // is made.
+    // EVERY KEEPER MUST HAVE SAID "NOTHING" (kanban #8435): one that is away may hold the wallet - for an nsec too: its account may have been
+    // opened by a signer before, with a random seed, and the derived one would be a second, empty wallet written over it
+    const silent = keep.filter((u) => !up.includes(u) || asked.unanswered.includes(u));
+    if (silent.length)
+      throw new Error(`your game's Nostr relay (${silent.join(', ')}) did not answer: try again in a moment (no new wallet is made, so it cannot replace yours)`);
+    // AN ACCOUNT THAT HAD A WALLET GETS NO NEW ONE (kanban #8435), whatever its signer. `hadWallet` 'derived': the one seen was the nsec's own, which the
+    // nsec gives again
+    if (hadWallet && !(nsec && hadWallet === 'derived')) throw new Error(NOT_FOUND);
   }
   onStep('signer');
-  const seed = nsec ? derivedSeed(signer.secret) : random(32);
-  const text = JSON.stringify({ v: 1, game: 'bitcoin-arena', seed: hex(seed) });
+  // A SIGNER'S NEW WALLET IS 12 WORDS (#8435): the event holds their 16 bytes beside the seed; v, game and seed stay, so an older page opens it
+  const short = nsec ? null : newShortWallet(random);
+  const seed = short ? short.seed : derivedSeed(signer.secret), entropy = short ? hex(short.entropy) : null;
+  const text = JSON.stringify({ v: 1, game: 'bitcoin-arena', seed: hex(seed), ...(entropy ? { entropy } : {}) });
   await sameAccount();
   // WHAT THE SIGNER CALLS ENCRYPTED IS READ BACK BEFORE ANYBODY SEES IT (kanban #7855): plain text would hand the wallet to every relay, and
   // something the account cannot read back would be a wallet nobody can open again
@@ -363,9 +394,10 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
   // NIP-78 data, and the next login minted a second random seed. The game's relay is asked first and alone; only when it kept the event does it
   // go to the others, so a refused seed is spread nowhere and no relay can later hand it out. An nsec's seed is derived - any relay will do.
   const opts = { mineFor: home, signal, ...(onMining ? { onMining } : {}), ...(onWork ? { onWork } : {}) };   // kanban #2847: with proof of work where the game's relay asks for it, #4278: only there
+  const keptBy = (took) => keep.filter((u) => took.includes(u)).length;   // kanban #8435: how many of our own hold it
   const made = (took) => {
     if (!took.length) throw new Error('no relay took your game seed: nothing was made, try again');
-    return { seed, created: true, from: nsec ? 'derived' : 'random', relays: took, atHome: took.includes(home) };
+    return { seed, entropy, derived: nsec, created: true, from: nsec ? 'derived' : 'random', relays: took, atHome: took.includes(home), kept: keptBy(took), keepers: keep.length };
   };
   if (nsec && (fresh || !up.includes(home))) {   // nobody else has this key, or the list's first relay is out: the derived seed, any relay will do
     onStep('publish');
@@ -391,7 +423,7 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
   onStep('publish');
   let refused = false;
   try { await publishWithPow(pool, [home], ev, signer, { ...opts, before, onNo: () => { refused = true; } }); }
-  catch (e) { if (e instanceof SeedThere) return { seed: await read(e.event), created: false, from: 'relays', relays: [home], atHome: true }; throw e; }
+  catch (e) { if (e instanceof SeedThere) return answer(await read(e.event), { created: false, from: 'relays', relays: [home], atHome: true, kept: 1, keepers: keep.length }); throw e; }
   // the relay SAID no: a signer's seed is dropped and nothing has to settle. An OK that is lost or late is no no - the relay may hold ours, and another
   // device's may still arrive. An nsec goes on with its derived seed, so it must know what the relay ends on
   if (!refused || nsec) { onStep('settle'); await wait(new Promise((r) => setTimeout(r, settle))); }
@@ -400,12 +432,12 @@ export async function seedFor(signer, { pool = new SimplePool(), relays = NOSTR_
   const ours = !!holds && holds.content === content;
   if (!holds && !nsec) throw new Error(`your game's Nostr relay (${home}) did not keep your new wallet seed: try again in a moment (no wallet was made)`);
   const other = holds && !ours ? await read(holds) : null;
-  const rest = up.filter((u) => u !== home);
+  const rest = [...new Set([...keep, ...up])].filter((u) => u !== home && up.includes(u));   // the other keepers first
   if (holds) ev = holds;
   onStep('spread');
   const spread = rest.length ? await publishWithPow(pool, rest, ev, signer, opts) : [];
   const at = holds ? [home, ...spread] : spread;
-  return other ? { seed: other, created: false, from: 'relays', relays: at, atHome: true } : made(at);
+  return other ? answer(other, { created: false, from: 'relays', relays: at, atHome: true, kept: keptBy(at), keepers: keep.length }) : made(at);
 }
 
 /** The account's profile (kind 0): { name, picture } or null. */

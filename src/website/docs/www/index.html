@@ -287,7 +287,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <div class="grid intro-grid">
     <a class="box link" href="#start"><h4>Play</h4><p>Make a wallet, deposit test sats, join a round.</p></a>
     <a class="box link" href="#wallet"><h4>Wallet and federations</h4><p>Where your sats are.</p></a>
-    <a class="box link" href="#games"><h4>The games</h4><p>Tick Tock, Next Block · Rock Paper Scissors · Bitcoin Up or Down.</p></a>
+    <a class="box link" href="#games"><h4>The games</h4><p>Tick Tock, Next Block · Bitcoin Up or Down.</p></a>
     <a class="box link" href="#run"><h4>Run a node</h4><p>Download, set up, bond, earn.</p></a>
     <a class="box link" href="https://docs.bitcoinarena.io/api/"><h4>Node API reference</h4><p>Every request a node answers.</p></a>
     <a class="box link" href="#game"><h4>Build</h4><p>Your own game or market.</p></a>
@@ -384,7 +384,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
 
   </div></details>
   <details class="sec" open><summary><h2 id="games">The games</h2></summary><div class="sec-body">
-  <p>Four games run on testnet4.</p>
+  <p>Three games can be played on testnet4.</p>
 
   <h3 id="nextblock">Tick Tock, Next Block</h3>
   <p>Drive a truck through the next Bitcoin block. Load transactions, drive close to the price war front for points, and deliver before time runs out. Everyone in a round gets the same block, and the runs are ranked by score.</p>
@@ -396,6 +396,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   </ul>
 
   <h3 id="rps">Rock Paper Scissors</h3>
+  <p>Not in the lobby at present. Its rules:</p>
   <p>Both players pick a hidden move, then reveal. The winner takes both stakes less 10 % fees, and a draw gives each player 90 % of their stake back.</p>
   <ul>
     <li>A new table starts every minute, for 100 sat. A third player gets a second table.</li>
@@ -514,7 +515,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <tr><td>Path B</td><td>The node key's signature given in advance, and the network's census key</td><td>With a proof of cheating: the start of the slash. A panel of the round's seats then pays it out</td></tr>
   </tbody></table></div>
   <p>A mature bond still counts until it is spent. Every node reads the same bonds and gets the same <a href="#census">census</a>, and your app can derive it too.</p>
-  <p>A slash names the proof on chain (<code>OP_RETURN = H(fraud_proof) ‖ slash_height ‖ hint</code>), so anyone can recheck it. From the 2026.2.0 release, each harmed player gets back their real loss and the rest goes to the protocol reserves, so no one in the round can profit from a cheat. Nodes on 1.9 still use the older split: half to the harmed players, and of the rest 75% to the other active nodes and 25% to the developers.</p>
+  <p>A slash names the proof on chain (<code>OP_RETURN = H(fraud_proof) ‖ slash_height ‖ hint</code>), so anyone can recheck it. From the 2027.1.0 release, each harmed player gets back their real loss and the rest goes to the protocol reserves, so no one in the round can profit from a cheat. Nodes on 1.9 still use the older split: half to the harmed players, and of the rest 75% to the other active nodes and 25% to the developers.</p>
   <p>This is the 2.0 bond (template 3). It has no key path and no arbitration set: no key that sits on a running node can move a bond. A bond from before it (template 2) has a key path of the node and an arbitration set together, and a path B of 5 of 7 arbitration keys.</p>
   <p><b>The limits:</b> 5 arbitration keys could take a bond of the older template, and on testnet4 anyone can derive those keys. No live bond has been slashed. Your stake never depends on any of this.</p>
 
@@ -693,7 +694,7 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
       <dt>Earns</dt><dd>1 % of each round, shared by weight: more coins, bigger share.</dd></dl>
     </div>
   </div>
-  <p class="ncap">The installer also asks which apps (games) your node hosts; all are chosen by default. Every role except liquidity needs a <a href="#bond">bond</a>. From version 2026.2.0 a node that signs something false loses it (<a href="https://bitcoinarena.io/security/">slashed</a>); 1.9 on testnet does not slash yet.</p>
+  <p class="ncap">The installer also asks which apps (games) your node hosts; all are chosen by default. Every role except liquidity needs a <a href="#bond">bond</a>. From version 2027.1.0 a node that signs something false loses it (<a href="https://bitcoinarena.io/security/">slashed</a>); 1.9 on testnet does not slash yet.</p>
 
   </div></details>
   <details class="sec" open><summary><h2 id="run">Run a node</h2></summary><div class="sec-body">
@@ -1310,7 +1311,7 @@ await client.createAndPostOrder({ tokenID: data[0].tokens[0].token_id, price: 0.
   <details><summary>What is the smallest deposit?</summary><p>5 sat.</p></details>
   <details><summary>Why does my federation show a load above 1?</summary><p>It holds more than its guardians' bonds cover. On testnet4 that is only a warning.</p></details>
   <details><summary>Which federation?</summary><p>You don't have to choose. The page picks for you.</p></details>
-  <details><summary>Are there free rounds?</summary><p>Yes. On 2.0, Tick Tock, Next Block and Rock Paper Scissors have free rounds beside the 100 sat ones, and Orange Pill Run is always free.</p></details>
+  <details><summary>Are there free rounds?</summary><p>Yes. On 2.0, Tick Tock, Next Block has free rounds beside the 100 sat ones, and Orange Pill Run is always free.</p></details>
   <details><summary>What is taken from a paid stake?</summary><p>10 %: 4 % to the nodes, 2 % to the game's developer, 2 % to the protocol developers and 2 % to the reserves. Up or Down takes 1 % instead. See <a href="#money">Where the money goes</a>.</p></details>
   <details><summary>Who can ask for money from the reserves?</summary><p>Anyone, with a proposal the bonded nodes vote on. See <a href="#proposals">Funding proposals</a> and <a href="https://testnet.bitcoinarena.io/proposals/">testnet.bitcoinarena.io/proposals</a>.</p></details>
   <details><summary>What if a node cheats?</summary><p>One node decides nothing. 5 of 7 must sign the same result, and anyone can object for 10 minutes (60 s in a head-to-head round). If they can't agree, you get your stake back. See <a href="#cheat">When a node cheats</a>.</p></details>

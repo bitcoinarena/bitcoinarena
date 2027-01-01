@@ -28,7 +28,7 @@ import { deriveCensus } from '../../arena-protocol/src/census.js';
 import { parseTransaction } from '../../arena-protocol/src/tx.js';
 import { bondSetFor } from '../src/curve.js';
 import { committeeFromChain, absenceFromChain } from '../../arena-protocol/src/client-committee.js';
-import { presenceWindow, censusTimeMs } from '../../arena-protocol/src/presence.js';
+import { presenceWindow, censusTimeMs, checkAbsenceProof } from '../../arena-protocol/src/presence.js';
 import { signSeatingBound, signSeen, seatingId, encodeSeatingCertificate, signPresent } from '../../arena-protocol/src/seating.js';
 import { PRESENCE_VERSION } from '../../arena-protocol/src/constants.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
@@ -381,6 +381,63 @@ test('the presence book: the posting node leaves out the node its certificates p
 });
 
 // ---- the page's own function, over what the seats serve (GET /headers, /census, /absent) ----
+// KANBAN #8449 (the rest of #1351): a PRESENT of a node the seating did not draw, handed to chosen seats only, made those seats alone refuse the census
+// that leaves it out. What refuses is the same at every seat: the claim's proofs, and a certificate that lists the node.
+/** A seating of an earlier round that did not draw the stopped node, and its PRESENT for it as a seat keeps one that came before the close. */
+const undrawnOf = (W) => {
+  const rids = W.round.db.prepare('SELECT round_id FROM rounds').all().map((r) => toHex(new Uint8Array(r.round_id))).filter((h) => h !== toHex(W.rid)).sort();
+  for (const roundId of rids) for (const role of ['settlement', 'game']) {
+    const drawn = W.roster.committeeFor(fromHex(roundId), role).drawn.map((e) => toHex(e.pubkey));
+    if (!drawn.includes(STOPPED)) return { roundId, role, drawn, seated: drawn };
+  }
+  return null;
+};
+const holdPresent = (W, s, node) => W.round.db.prepare('INSERT INTO seat_presents (round_id, role, node, bytes) VALUES (?, ?, ?, ?)').run(fromHex(s.roundId), s.role, node,
+  signPresent({ roundId: fromHex(s.roundId), role: s.role, nodePubkey: fromHex(node) }, signBy(node)));
+
+test('kanban #8449: a PRESENT handed to one seat alone, by a node not drawn there: both seats derive the same census; the posting seat still keeps the node for it', async () => {
+  const chosen = world(), other = world(), s = undrawnOf(chosen);
+  assert.ok(s, 'a seating that did not draw the stopped node');
+  holdPresent(chosen, s, STOPPED);
+  assert.ok(chosen.book.presentsIn(chosen.w).has(STOPPED) && !other.book.presentsIn(other.w).has(STOPPED), 'one seat holds it, in time, the other does not');
+  const claim = claimOf(STOPPED, chosen.seatings.slice(0, 3)), root = toHex(chosen.contract.censusRoot);
+  const [a, b] = [chosen, other].map((W) => { assert.equal(W.book.keepClaim(root, claim).ok, true); return W.roster.censusFor(W.rid); });
+  assert.equal(b.ok, true, b.why);
+  assert.equal(a.ok, true, a.why);
+  assert.deepEqual(a.entries.map((e) => toHex(e.pubkey)), b.entries.map((e) => toHex(e.pubkey)));
+  for (const role of ['settlement', 'game']) assert.deepEqual(chosen.roster.committeeFor(chosen.rid, role).drawn.map((e) => toHex(e.pubkey)), other.roster.committeeFor(other.rid, role).drawn.map((e) => toHex(e.pubkey)));
+  // the same claim checked off the sliced read, as a live seat does
+  assert.deepEqual(chosen.book.check(claim, { census: null, w: chosen.w, read: await chosen.book.readWindow(chosen.w) }), { ok: true });
+  // posting: the seat that holds the PRESENT leaves the node in, the other one out
+  const chain = [1, 2, 3, 4, 5, 6].map((n) => toHex(keyFor(n)));
+  for (const W of [chosen, other]) for (const x of W.seatings.slice(0, 3)) W.round.db.prepare('INSERT INTO seat_certs (round_id, role, cert) VALUES (?, ?, ?)').run(fromHex(x.roundId), x.role, fromHex(certOf(x)));
+  const posts = (W) => W.book.absentForPosting({ census: chain, w: W.w, ask: async () => ({ presents: [], certs: [] }) }).then((c) => c.claims.map((x) => x.node));
+  assert.deepEqual(await posts(chosen), []);
+  assert.deepEqual(await posts(other), [STOPPED]);
+});
+
+test('kanban #8449: nobody attacks - every claim is answered as by the rule before, and a node that came back is heard through the certificate that lists it', async () => {
+  const W = world(), s = undrawnOf(W);
+  // the rule before: the same check, with the PRESENTs held counted too
+  const before = (claim, w) => checkAbsenceProof(claim.claims, { census: null, window: w, verify, drawOf: W.book.drawOf, dutyOf: W.book.dutyOf, seen: W.book.seenIn(w),
+    certOf: (ridHex, role) => { const h = claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : null; } });
+  const same = (claim, what) => { const now = W.book.check(claim, { census: null, w: W.w }); assert.deepEqual(now, before(claim, W.w), what); return now; };
+  const three = W.seatings.slice(0, 3);
+  // the live nodes said PRESENT where drawn, and the certificates of the day are held
+  for (const x of W.seatings) for (const h of x.seated) holdPresent(W, x, h);
+  for (const x of three) assert.equal(W.book.takeCert(fromHex(certOf(x))).ok, true);
+  assert.equal(same(claimOf(STOPPED, three), 'the absent node').ok, true);
+  assert.equal(same(claimOf(three[0].seated[0], three), 'a node that is there').proof, 'seen');
+  // the stopped node is back: its PRESENT went to the seating's drawn in time, and the seated list it
+  holdPresent(W, s, STOPPED);
+  assert.equal(W.book.takeCert(fromHex(certOf(s, { present: [...s.seated, STOPPED] }))).ok, true);
+  assert.equal(same(claimOf(STOPPED, three), 'the node that came back').proof, 'seen');
+  // a seat that holds the certificate alone, as every seat can fetch it, refuses too
+  const far = world();
+  assert.equal(far.book.takeCert(fromHex(certOf(s, { present: [...s.seated, STOPPED] }))).ok, true);
+  assert.equal(far.book.check(claimOf(STOPPED, three), { census: null, w: far.w }).proof, 'seen');
+});
+
 import { clientCommittee } from '../../arena-client/src/committee.js';
 import { pageCurve } from '../../arena-client/src/page-curve.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';

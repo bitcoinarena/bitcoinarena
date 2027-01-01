@@ -6192,15 +6192,18 @@ function askerOf({ round, roundId, player, curve, kept = null, storage, nodes, f
     own: async () => [...await keptLocksOf({ kept, storage, roundId, player }), ...orphanLocksOf(storage, { ...who, seed: player.seed }).filter((l) => l.fields)],
     held: async () => { const id = entry(); return !!id && (await entryHeldAt({ entryId: id, nodes, fetcher })).heldBy.length > 0; } });
 }
+// NOT WHILE THE SEATS HAND AN ORDER'S LOCKS ON (kanban #6087): an unsigned ask begins a return too, at a seat that holds the entry's claim
+const RESTING = 'the round closed less than 5 minutes ago and its seats are still handing the locks on: the return is asked for after that';
 /** One named lock's forfeit. A refused lock is asked for with the page's signature or not at all: a node of before #7819 begins that return for anybody. An entry's
  *  lock is signed for once the round takes none any more: a seat that holds the entry without the page's claim (lock-claim.js) returns it on that alone. */
 async function returnOf({ ask, lock, ...rest }) {
+  if (ask.resting()) return { ok: false, why: RESTING };
   const sig = lock.refused || ask.closed() ? await ask.sign(lock.entryId, lock) : null;
   if (lock.refused && !sig) return { ok: false, why: 'the seats keep that lock as refused, and this page does not ask for it back now: it is not in its record, or its entry may still go in' };
   return forfeitOf({ ...rest, entryId: lock.entryId, named: isArenaLock(lock.fields), sig });
 }
 /** The fee lock's return under its entry: signed when it is time; a seat that holds the entry's stake lock and its claim needs no signature. */
-const feeReturnOf = async ({ ask, entryId, fee, ...rest }) => forfeitOf({ ...rest, entryId, lock: 'fee', named: isArenaLock(fee.fields), sig: await ask.sign(entryId, fee) });
+const feeReturnOf = async ({ ask, entryId, fee, ...rest }) => ask.resting() ? { ok: false, why: RESTING } : forfeitOf({ ...rest, entryId, lock: 'fee', named: isArenaLock(fee.fields), sig: await ask.sign(entryId, fee) });
 
 // THE TAB'S KEPT FEE LOCK, WHILE THE FEDERATION STILL HOLDS IT (kanban #1642): null when there is none or it is spent; else the fee's own
 // state, read the way the stake's is - { state: 'owed', how: 'refund', locks } past its expiry, { state: 'owed', how: 'forfeit', entryId } when

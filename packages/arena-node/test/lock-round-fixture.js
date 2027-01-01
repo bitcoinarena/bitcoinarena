@@ -43,7 +43,7 @@ import { claimKeyRefFor } from '../tools/entry-locks.mjs';
 import { encodeInputBatch, signedBatchOf, batchId } from '../../arena-protocol/src/batch.js';
 import { encodeCheckpoint, checkpointId, joinSigned, NO_PREVIOUS } from '../../arena-protocol/src/checkpoint.js';
 import { SIGNED_RECEIPT_BYTES } from '../../arena-protocol/src/receipt.js';
-import { init, step } from '../../nextblock/src/sim.js';
+import { init, step, submitSample } from '../../nextblock/src/sim.js';
 import { loaded, bedFrom } from './window-fixture.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
 import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
@@ -293,7 +293,7 @@ const reservesOf = (w) => { const f = pluginForRound(w.c, (w.a || w.nodes[0]).ro
 // outputs are split over when the test names no `donation.target`
 const donationTargetOf = (w) => { const d = (w.a || w.nodes[0]); const t = d.settlements && d.settlements.donationTargetFor ? d.settlements.donationTargetFor(w.c) : null; return t && t.ok ? t.target : null; };
 // `order`: { price (PRICE_SCALE units), expiryMs } - a market order: the entry buys `pick` at that limit
-export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null, below = null } = {}) {
+export async function lockAndPlay(w, who, { session: fixedSession = null, feeLock = true, feeFirst = false, address = false, noMarks = false, fork = null, staleMarks = 1, game = null, priced = null, donation = null, pick = undefined, hidden = null, order = null, only = null, unreached = [], expirySpan = null, frontendPk = null, lockHeaders = null, lockFirst = true, lockClaim = true, stakeHeld = true, sessionPub = null, proof = 'sign', commit = null, below = null } = {}) {
   const session = fixedSession || ed25519.utils.randomSecretKey();   // `session`: a fixed session key, for a test that enters twice with one (kanban #1479)
   const preimage = secretScalar();
   const e = rand(32);
@@ -369,6 +369,8 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
   if (feeLock && stakeHeld) await w.port.put(feeOutpoint, feeFields);
   const input = { roundId: w.rid, entryId: eid, previousHash: GENESIS_HASH, firstTick: 0,
     ticks: Array.from({ length: who.ticks }, (_, t) => play.words(t)), liquidations: [], loads: game ? [] : bedFrom(0) };
+  // `priced(eid)`: the samples and their attestations the run's one batch carries, as a price round's page sends them (kanban #8447)
+  if (priced) Object.assign(input, priced(eid));
   let endHash;
   // A GAME'S RUN IN TWO BATCHES: a first mark at `game.firstMark` (before the round's start deadline - a run
   // that only ends at its run length cannot make its first mark at its end), then the rest and the last mark.
@@ -392,7 +394,8 @@ export async function lockAndPlay(w, who, { session: fixedSession = null, feeLoc
     endHash = game.adapter.stateHash(gs);
   } else {
     const st = loaded(init(seedWordForEntry(entry, w.randomness || RANDOMNESS)));
-    for (let t = 0; t < who.ticks; t++) step(st, ...play.words(t));
+    const priceAt = new Map(input.samples || []);   // a sample lands before the tick it names, as the replay applies it
+    for (let t = 0; t < who.ticks; t++) { if (priceAt.has(t)) submitSample(st, priceAt.get(t)); step(st, ...play.words(t)); }
     endHash = stateHash(st);
   }
   const mark = { roundId: w.rid, entryId: eid, tick: who.ticks,

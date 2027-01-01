@@ -112,6 +112,7 @@ walk(SRC + 'winnings.js');
 walk(SRC + 'item-buy.js');
 // COPY GAME REPLAY (2026-09-25 18:39): the link a player copies from the result screen.
 walk(SRC + 'replay-link.js');
+walk(SRC + 'unplayed.js');   // kanban #8603: a round entered and never played, in the history
 walk(SRC + 'market.js');   // a market in the page: the Arena's, for every attested market (kanban #568; it was in btc-updown/page)
 // AND A HEAD-TO-HEAD ROUND'S HIDDEN MOVE AND ITS REVEAL
 walk(SRC + 'head-to-head.js');
@@ -371,7 +372,7 @@ out += '         lookOwed: lookOwed, collectWithin: collectWithin, COLLECT_RECOR
 // THE LOBBY (M3.3-34): a link that names nodes and no round lists what they
 // hold, every row checked against its own contract; Join is the join link.
 out += '         lobbyQuery: lobbyQuery, fetchLobby: fetchLobby, handoutRefusalWords: handoutRefusalWords, warmHandoutProofs: warmHandoutProofs, playedNow: playedNow, saysNotPlayed: saysNotPlayed, NOT_PLAYED_WORDS: NOT_PLAYED_WORDS, PLAYED_FRESH_MS: PLAYED_FRESH_MS, PLAYED_WAIT_MS: PLAYED_WAIT_MS, PLAYED_WAIT_BACKUP_MS: PLAYED_WAIT_BACKUP_MS, PLAYED_OUT_MS: PLAYED_OUT_MS, lobbySeatHint: lobbySeatHint, lobbyAskNow: lobbyAskNow, lobbyReadsNow: lobbyReadsNow, gameParts: gameParts, lobbyLine: lobbyLine, lobbyJoinSearch: lobbyJoinSearch,\n';
-out += '         fetchGames: fetchGames, oneTilePerGame: oneTilePerGame, checkedGameInfoOfTile: checkedGameInfoOfTile, checkedGameInfo: checkedGameInfo, rowsOfGame: rowsOfGame, gameClientFile: gameClientFile,\n';
+out += '         fetchGames: fetchGames, oneTilePerGame: oneTilePerGame, OUT_OF_LOBBY: OUT_OF_LOBBY, inLobby: inLobby, linkedGame: linkedGame, enteredRound: enteredRound, newShortWallet: newShortWallet, shortWalletOf: shortWalletOf, wordsFor: wordsFor, checkedGameInfoOfTile: checkedGameInfoOfTile, checkedGameInfo: checkedGameInfo, rowsOfGame: rowsOfGame, gameClientFile: gameClientFile,\n';
 out += '         censusEndpoints: censusEndpoints, mergeNodes: mergeNodes,\n';
 out += '         roundKnown: roundKnown, censusConfirmed: censusConfirmed,\n';   // kanban #8013
 out += '         gatherHints: gatherHints, hintLobbySearch: hintLobbySearch, moreSeatsForStake: moreSeatsForStake, hintsOfAnswer: hintsOfAnswer, checkedAnnouncements: checkedAnnouncements, fetchAnnouncements: fetchAnnouncements, seatEndpointsOf: seatEndpointsOf, BOOTSTRAP_HINTS: BOOTSTRAP_HINTS, BOOTSTRAP_HINTS_AT: BOOTSTRAP_HINTS_AT, BOOTSTRAP_OPERATORS_NEEDED: BOOTSTRAP_OPERATORS_NEEDED,\n';
@@ -422,7 +423,7 @@ out += '         parseConnection: parseConnection,\n';
 out += '         walletBudget: walletBudget, budgetLine: budgetLine,\n';
 out += '         decodeRoundContract: decodeRoundContract, decodeEntryContract: decodeEntryContract,\n';
 // COPY GAME REPLAY: the link, and the endpoint as the https origin it names.
-out += '         replayLinkFor: replayLinkFor, httpsOfEndpoint: httpsOfEndpoint,\n';
+out += '         replayLinkFor: replayLinkFor, httpsOfEndpoint: httpsOfEndpoint, neverPlayed: neverPlayed, lookUnplayed: lookUnplayed, replayEndpoints: replayEndpoints,\n';
 // WHERE A WINNER'S WINNINGS ARE SENT (ruled 2026-09-23): the run-over hook's one question, the resend at every load,
 // and the address check the bridge's signing call makes before it signs anything.
 out += '         askForWinnings: askForWinnings, resendWinnings: resendWinnings, winningsAddressOf: winningsAddressOf,\n';

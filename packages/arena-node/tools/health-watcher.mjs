@@ -73,7 +73,7 @@ import { botsConfig, gatherBots, botProblems, signalSend, BOT_KEYS } from './hea
 import { walletConfig, readWallet, assessWallet, walletLine } from './health-watcher-wallet.mjs';   // kanban #4475
 import { silentConfig, watchSilent } from './health-watcher-silent.mjs';   // kanban #6104
 import { keyEpochConfig, assessKeyEpochs, clockOff } from './health-watcher-keyepochs.mjs';   // kanban #6202
-import { playableProblems, refusalHint, playableLines } from './health-watcher-playable.mjs';   // kanban #5114
+import { playableProblems, refusalHint, playableLines, OUT_OF_LOBBY } from './health-watcher-playable.mjs';   // kanban #5114
 import { gatherShortfalls, shortfallProblems } from './health-watcher-shortfall.mjs';   // kanban #6095
 import { gatherCensusNumbers, censusNumberProblems } from './health-watcher-census-number.mjs';   // kanban #7945
 import { pubsConfig, gatherPubs, assessPubs, pubMemTxs, doResend, doCpfp, doPublicMine, lookScript, parseLook, callsScript, parseCalls, opsPublished, esploraCalls } from './health-watcher-pubs.mjs';
@@ -287,6 +287,7 @@ export function assess(f, prev, cfg) {
   // a. THE NEXT HOUR'S ROUNDS (#757/#758)
   const postedToday = postedApps(f.duty, 'today');
   const cells = roundSeating({ games: dedupeGames(f.games), lists: f.lists, nowMs, answering: f.answering, posted: (name) => postedToday.has(name) });
+  for (const name of OUT_OF_LOBBY) cells.delete(name);
   const bad = [...cells].filter(([, c]) => c.c === 'bad'), notOpen = [...cells].filter(([, c]) => c.c === 'warn' && /none open yet/.test(c.t)), unknown = [...cells].filter(([, c]) => c.t === 'no seat answered');
   if (bad.length) {
     const n = streak('seating', true);
@@ -313,6 +314,7 @@ export function assess(f, prev, cfg) {
   // one of its rounds, unseen ~2 days): the app posted today, no seat listing a round of it open for entry since; red, to the chat AND Signal
   st.openSeen = st.openSeen || {};
   for (const name of postedToday) {
+    if (OUT_OF_LOBBY.has(name)) continue;
     const open = (f.lists || []).some((b) => ((b && b.rounds) || []).some((r) => r && r.entryOpen === true && (r.game && r.game.name) === name && Number(r.entryCloseMs) > nowMs));
     if (open || !(name in st.openSeen)) { st.openSeen[name] = nowMs; if (open) continue; }
     const since = st.openSeen[name];
@@ -396,6 +398,7 @@ export function assess(f, prev, cfg) {
       const byApp = new Map();
       for (const a of day.apps || []) { if (!byApp.has(a.name)) byApp.set(a.name, []); byApp.get(a.name).push(a); }
       for (const [name, roles] of byApp) {
+        if (OUT_OF_LOBBY.has(name)) continue;
         // kanban #6778 (2026-12-22): a day whose own primary and backup were missed can still be served by another posting (an emergency grid, another
         // node's). The seat holds its series and its client reads them (clientCheck): nothing is missing then, and "no posting" was a false alarm
         const held = (day.clientCheck || []).some((c) => c && c.ok && c.game === name);
