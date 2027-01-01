@@ -22,7 +22,7 @@ import { pathToFileURL } from 'node:url';
 const acorn = createRequire(new URL('../packages/arena-node/package.json', import.meta.url))('acorn');
 
 /** A test file as ci.yml runs it: directly in the test folder of one of these packages. */
-const TEST = /^packages\/(arena-node|arena-client|arena-protocol|arena-installer|arena-web|orange-pill-run)\/test\/[^/]+\.test\.m?js$/;
+const TEST = /^packages\/(arena-node|arena-client|arena-protocol|arena-installer|arena-web|orange-pill-run|arena-sdk|arena-donor|arena-attestor)\/test\/[^/]+\.test\.m?js$/;
 export const isTest = (path) => TEST.test(path);
 const CODE = /\.[cm]?jsx?$/;
 /** Read for what they name, although they are no JavaScript: pages, scripts, and an app's list of the modules it registers. */
