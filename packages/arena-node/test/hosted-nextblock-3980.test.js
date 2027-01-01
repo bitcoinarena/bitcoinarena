@@ -149,9 +149,10 @@ test('#3980 a seat hosts the hosted client with every asset and serves it for a 
     assert.equal(r.status, 200, body.toString().slice(0, 300));
     assert.equal(sha(body), p.client, 'the pinned file, byte for byte');
     assert.equal(r.headers.get('content-security-policy'), playCsp({ origin: `http://127.0.0.1:${d.port}`, client: body, peers: [`ws://127.0.0.1:${d.port}`, 'https://other-node.example'] }));
-    // the framework, unpacked, and the wasm as released: served by hash, content type from the type
-    const b = buildOf();
-    for (const [hash, type] of [[b.framework.hash, 'text/javascript; charset=utf-8'], [b.code.hash, 'application/octet-stream']]) {
+    // the framework, unpacked, and the wasm in the parts it is carried in (#7566): served by hash, content type from the type
+    const b = buildOf(), parts = Object.values(PARTS[b.code.hash].parts);
+    assert.ok(parts.length > 1, 'the wasm is carried in parts');
+    for (const [hash, type] of [[b.framework.hash, 'text/javascript; charset=utf-8'], ...parts.map((x) => [x.hash, 'application/octet-stream'])]) {
       const a = await fetch(`http://127.0.0.1:${d.port}/asset/${hash}`);
       assert.equal(a.status, 200);
       assert.equal(a.headers.get('content-type'), type);
