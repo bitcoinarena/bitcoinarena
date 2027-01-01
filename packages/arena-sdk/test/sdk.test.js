@@ -55,10 +55,19 @@ test('rock-paper-scissors imports only itself and arena-sdk (plugin, tools, test
   assert.deepEqual(ids, { v1: '1e9ab4b7d402d51f', '-v2': 'a75f54fd4f978a29', '-v3': '90f462c823bdd382', '-v4': '13699356aae534ee' });
 });
 
+// kanban #8073: what a TEST of Up or Down at its pinned commit (apps.lock.json) imports of the Arena beyond arena-sdk, as exact pairs of
+// file and import. Only its test folder is read against this list: any other pair, there or elsewhere in the game, is red.
+const UP_DOWN_TEST_IMPORTS = [
+  'test/audit-attest-a10-3-1.test.js: ../../arena-client/src/page-lock.js',   // findLock: the attack is on the client's own lock search
+  'test/audit-attest-a10-3-1.test.js: ../../arena-client/src/market.js',   // myOrdersFromEntries, pickRecord: the client's own reading of the orders
+  'test/audit-attest-a10-3-1.test.js: ../../arena-protocol/src/contracts.js',   // encodeEntryContract, entryId: builds the locks the client is shown
+  'test/audit-attest-a10-3-1.test.js: ../../arena-protocol/src/hash.js',   // toHex, fromHex for those locks
+];
+
 test('bitcoin up or down imports only itself and arena-sdk (plugin, tools, tests, page); the frozen testnet4 market\'s id is the network\'s', async () => {
   assert.deepEqual(outside('btc-updown', 'plugin'), []);
   assert.deepEqual(outside('btc-updown', 'tools'), []);
-  assert.deepEqual(outside('btc-updown', 'test'), []);
+  assert.deepEqual(outside('btc-updown', 'test').filter((s) => !UP_DOWN_TEST_IMPORTS.includes(s)), []);
   assert.deepEqual(outside('btc-updown', 'page'), []);
   const { GAME } = await import('../../btc-updown/plugin/btc-updown.js');
   assert.equal(Buffer.from(GAME.gameId).toString('hex').slice(0, 16), '672415c814e61b47', 'the frozen testnet4 market');
