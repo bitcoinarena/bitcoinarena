@@ -48,7 +48,7 @@ import {
 import { verifyEd25519Strict, verifyEd25519Compat } from './ed25519.js';
 import { requiresRevealProof, revealProofHolds, revealProofNeeded, UNSIGNED_REVEAL_GAMES } from '../../arena-protocol/src/entry-proof.js';
 import { resultFinality as finalityOf, chainIndex, resultWindow } from './finality.js';
-import { holdsRun, objectionWaitEndsMs } from './finality.js';
+import { holdsRun, objectionWaitEndsMs, evidenceWindow } from './finality.js';
 
 let retryJobs = 0;                     // each re-tried close is its own pool job
 export const MOVED_TRIES = 5;           // how often one run's close is read again because the run changed under its replay (kanban #7400)
@@ -293,6 +293,8 @@ const NAMED_TRANSCRIPT_RETRY_MS = 5000, NAMED_TRANSCRIPT_NEXT_PEER_MS = 1500;
 const NO_TIME_TO_ASK = Symbol('no time to ask');
 /** Entries whose objection-door memory (reference run, variants replayed) is kept at once; the oldest goes first. */
 const OBJECTION_MEMORY_ENTRIES = 512;
+/** The longest one pull of a first-mark proof takes: its three doors asked one after the other, at every peer at once (#equivocationProven). */
+const PULL_LONGEST_MS = 3 * PEER_WAIT_MS;
 async function peerFetch(url, waitMs = PEER_WAIT_MS, headers = undefined) {
   return fetch(url, { signal: AbortSignal.timeout(waitMs), ...(headers ? { headers } : {}) });
 }
@@ -458,6 +460,8 @@ export class Verifier {
     // BOUNDED (kanban #4288, audit #4138 q93-longrun-play-1): a report was kept for every run ever closed (6000 runs: 6000 reports) until the
     // daemon restarted. The newest CARRIED_MAX are kept (a report set again moves to the newest end); one gone reads as no peers' carry
     this.carried = new CarriedMap(CARRIED_MAX);
+    /** The first-mark pulls other doors have open, by `round:entry` (kanban #8051). */
+    this.openPulls = new Map();
     this.round = round;
     this.randomnessFor = randomnessFor;
     /** The chain this node has, so the beacon it closes on can be checked. */
@@ -1955,16 +1959,19 @@ export class Verifier {
     const line = this.round.startLine(roundIdBytes, entryId);
     if (!line) return null;
     // THE PROOF THIS SEAT HOLDS WHEN IT DECIDES, after asking the peers for theirs.
-    const proven = await this.#equivocationProven(roundIdBytes, entryId, null, rw.window);
+    let proven = await this.#equivocationProven(roundIdBytes, entryId, null, rw.window);
     // FROM PROTOCOL 22 THIS DOOR HOLDS TO THE RE-RUN WINDOW'S END, FORFEIT FIRST, WHILE THE ENTRY HAS A RUN (RULED 2026-11-02, kanban #1047 point 3, #1060): a signed result or a
     // receipted mark, here or at a peer. A peer's receipts this seat could not take name marks it does not hold, and that is a run too. A seat just back asks the peers what they
     // signed first. With no run anywhere it decides now, as before. Past the window's end a seat that was out asks for the re-runs first: five may have agreed without it.
-    if (noQuorumGoesToRerun(contract) && !proven) {
-      if (!holdsRun(this.round, roundIdBytes, entryId)) { try { await this.gather(roundIdBytes, entryId); } catch { /* a peer that cannot answer shows nothing */ } }
+    const maybeRerun = noQuorumGoesToRerun(contract) && !proven;
+    if (maybeRerun && !holdsRun(this.round, roundIdBytes, entryId)) { try { await this.gather(roundIdBytes, entryId); } catch { /* a peer that cannot answer shows nothing */ } }
+    if (!proven) proven = await this.#provenAfterOpenPulls(roundIdBytes, entryId, rw.window);
+    if (maybeRerun && !proven) {
       const carried = this.carried.get(`${hex(roundIdBytes)}:${hex(entryId)}`);
       if (holdsRun(this.round, roundIdBytes, entryId) || (carried && (carried.taken > 0 || carried.refused.length > 0))) {
         if (BigInt(this.round.now()) < windowsOf(contract).rerunDeadlineMs) return null;
         await this.gatherReruns(roundIdBytes, entryId);
+        proven = await this.#provenAfterOpenPulls(roundIdBytes, entryId, rw.window);
         if ((finalityOf(this.round, roundIdBytes, entryId).rerun || {}).runId) return null;
       }
     }
@@ -2002,9 +2009,11 @@ export class Verifier {
     const signerNodes = this.round.signerNodes(roundIdBytes).length;
     const declined = new Set((gathered.noQuorumPeers || []).map((p) => p.peer)).size;
     if (signerNodes - declined >= line.needed) return null;          // a quorum can still form
+    const proven = await this.#equivocationProven(roundIdBytes, entryIdBytes, null, rw.window)
+      || await this.#provenAfterOpenPulls(roundIdBytes, entryIdBytes, rw.window);
     const signers = new Set(this.round.results(roundIdBytes, entryIdBytes).map((r) => hex(r.nodePubkey))).size;
     const d = noQuorumRule({ signatures: signers, needed: line.needed,
-      equivocationProven: await this.#equivocationProven(roundIdBytes, entryIdBytes, null, rw.window),
+      equivocationProven: proven,
       state: finalityOf(this.round, roundIdBytes, entryIdBytes).state });
     if (!d.outcome) return null;
     const why = `${d.why} - past the result window (closed ${new Date(Number(rw.closesAtMs)).toISOString()}) with ${signers} of ${line.needed} signatures, and `
@@ -2114,9 +2123,11 @@ export class Verifier {
     if (!rw.ok)
       return { entryId, stored: false, waiting: true, noQuorumPending: true,
         why: `no quorum yet: ${evidence} - decided only once the result window ends on the chain: ${rw.why}` };
+    const proven = twoFirst || await this.#equivocationProven(roundIdBytes, entryId, null, win)
+      || await this.#provenAfterOpenPulls(roundIdBytes, entryId, win);
     const signers = new Set(this.round.results(roundIdBytes, entryId).map((r) => hex(r.nodePubkey))).size;
     const d = noQuorumRule({ signatures: signers, needed: line.needed,
-      equivocationProven: twoFirst || await this.#equivocationProven(roundIdBytes, entryId, null, win),
+      equivocationProven: proven,
       state: finalityOf(this.round, roundIdBytes, entryId).state });
     if (!d.outcome) return null;
     this.round.putNoQuorum({ entryId, roundId: roundIdBytes, outcome: d.outcome, why: `${d.why} - ${evidence}` });
@@ -2190,11 +2201,14 @@ export class Verifier {
 
   /**
    * BEFORE A §13C OUTCOME IS READ FROM THE RE-RUN WINDOW (RULED 2026-09-24): the peers' evidence records and their pairs,
-   * kept here, so the window's proof is read off the same records a holder that asked would hold.
+   * kept here, so the window's proof is read off the same records a holder that asked would hold. In the window, as a close asks (kanban
+   * #8051): a pair new here gets the times it reached the peers, and a pair held already that does not count does not end the search.
    */
   async pullEvidence(roundIdBytes, entryIdBytes) {
-    await this.#pullEvidenceBlocks(roundIdBytes, entryIdBytes);
-    await this.#equivocationProven(roundIdBytes, entryIdBytes);
+    const contract = decodeRoundContract(new Uint8Array(this.round.get(roundIdBytes).contract));
+    const window = evidenceWindow(this.round, roundIdBytes, contract, windowsOf(contract).rerunDeadlineMs);
+    if (await this.#asOpenPull(roundIdBytes, entryIdBytes, this.#equivocationProven(roundIdBytes, entryIdBytes, null, window))) return;
+    await this.#provenAfterOpenPulls(roundIdBytes, entryIdBytes, window);
   }
 
   /**
@@ -2205,7 +2219,7 @@ export class Verifier {
    */
   /** Pull the other signer nodes' proof of two first marks and keep it here if it verifies (M3.3-34). */
   async pullFirstMarkProof(roundIdBytes, entryId) {
-    return this.#equivocationProven(roundIdBytes, entryId);
+    return this.#asOpenPull(roundIdBytes, entryId, this.#equivocationProven(roundIdBytes, entryId));
   }
 
   /**
@@ -2217,8 +2231,32 @@ export class Verifier {
    */
   async pullFirstMarkProofReach(roundIdBytes, entryId) {
     const report = { peers: 0, reached: 0 };
-    const proven = await this.#equivocationProven(roundIdBytes, entryId, report);
+    const proven = await this.#asOpenPull(roundIdBytes, entryId, this.#equivocationProven(roundIdBytes, entryId, report));
     return { proven, peers: report.peers, reached: report.reached };
+  }
+
+  /**
+   * NO ENDING IS WRITTEN WHILE A PULL FOR THE ENTRY IS OPEN (kanban #8051, RULED 2026-12-31; model spec/tla/close-pull). A pull another door
+   * started stores the pair under this seat's own time, now; a close that was asking meanwhile judged it by that time as too late and wrote VOID
+   * where the other seats wrote FORFEIT. So before a VOID the open pulls end first, each by its own time limits, and a pair that is held then is
+   * asked for once more with the times it reached the peers. Only a pair that was in time counts, as ever.
+   */
+  async #provenAfterOpenPulls(roundIdBytes, entryId, window) {
+    await this.#openPullsEnd(roundIdBytes, entryId);
+    return this.round.provenEquivocation(roundIdBytes, entryId) && this.#equivocationProven(roundIdBytes, entryId, null, window);
+  }
+
+  async #asOpenPull(roundIdBytes, entryId, pull) {
+    const key = `${hex(roundIdBytes)}:${hex(entryId)}`;
+    const open = this.openPulls.get(key) || new Set();
+    this.openPulls.set(key, open.add(pull));
+    try { return await pull; } finally { open.delete(pull); if (!open.size) this.openPulls.delete(key); }
+  }
+
+  /** Every pull open now, and those started while waiting for up to one pull's longest time, so that no row of pulls keeps an entry open. */
+  async #openPullsEnd(roundIdBytes, entryId) {
+    const key = `${hex(roundIdBytes)}:${hex(entryId)}`;
+    for (const from = Date.now(); this.openPulls.has(key) && Date.now() - from <= PULL_LONGEST_MS;) await Promise.allSettled([...this.openPulls.get(key)]);
   }
 
   async #equivocationProven(roundIdBytes, entryId, report = null, window = null) {
@@ -2283,7 +2321,7 @@ export class Verifier {
     // stored) is not verified again, and the later-parent limb's provenFork is asked once, after the pairs are kept.
     const seen = new Set();
     let laterParent = false;
-    let repulled = false;
+    const repulled = new Set();
     for (const [a, b, from] of pairs) {
       try {
         const key = Buffer.compare(Buffer.from(a), Buffer.from(b)) < 0 ? hex(a) + hex(b) : hex(b) + hex(a);
@@ -2306,8 +2344,9 @@ export class Verifier {
           // A PULLED PAIR (`from`, its peer) IS KEPT WITHIN THAT PEER'S BOUND, its marks' records as pulled (kanban #2060)
           if (!kept && !this.round.putFirstMarkPair({ a, b, peer: from })) this.round.putForkPair({ a, b, peer: from });
           // A PAIR FIRST HELD HERE NOW (kanban #1561): the peers' records of its marks were passed over above (a pull keeps records
-          // only of marks this seat holds), so they are pulled once more before the pair is placed in the window.
-          if (!kept && window && !repulled) { repulled = true; await this.#pullEvidenceBlocks(roundIdBytes, entryId); }
+          // only of marks this seat holds), so they are pulled once more before the pair is placed in the window - also a pair another pull
+          // stored while this one was asking (kanban #8051). Once for the pairs new here and once for those held.
+          if (!(counts(a) && counts(b)) && !repulled.has(kept)) { repulled.add(kept); await this.#pullEvidenceBlocks(roundIdBytes, entryId); }
           // WHAT A PAIR PROVES (RULED 2026-10-05 (b)): two first marks, or two marks at one tick - as ever; two chains
           // from one later parent only when both marks were receipted by a seat (the store's own ruled check, provenFork) -
           // a page stuck on an old head sends refused marks naming that head, and those forfeit nothing

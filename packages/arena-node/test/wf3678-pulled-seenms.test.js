@@ -10,6 +10,9 @@ import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Verifier } from '../src/verify.js';
+import { enteredRound } from './entered-round-fixture.js';
+import { COUNTER_GAME } from './cores/counter.js';
+import { testNow } from './test-clock.js';
 
 const b = (n) => new Uint8Array(32).fill(n);
 const hex = (u) => Buffer.from(u).toString('hex');
@@ -24,15 +27,15 @@ function withPeer(answer, run) {
 }
 
 for (const same of [true, false]) test(`one peer's seenMs: 1 does not make a late-recorded mark count (${same ? 'same block: merge' : 'other block: new row'})`, async () => {
-  let now = 5000;
-  const round = new Round(openStore(':memory:'), () => now);
+  const clock = { ms: testNow() }, round = new Round(openStore(':memory:'), () => clock.ms, { plugins: [COUNTER_GAME] });
   const v = new Verifier(round, { peers: ['http://evil.peer'], pool: {} });
-  const rid = b(1), eid = b(2), mark = b(3), block = b(9);
-  const untilMs = 4000n;            // the decision instant; this seat first held the mark at 5000, after it
+  const { rid, eid } = enteredRound(round, clock, 'in time'), mark = b(3), block = b(9);
+  const untilMs = BigInt(clock.ms - 1000);            // the decision instant; this seat first held the mark a second after it
   round.noteEvidenceBlock(rid, eid, mark, block);
   assert.equal(round.markCounts(eid, mark, null, { untilMs }), false, 'control: recorded after the instant, it does not count');
   await withPeer({ marks: [{ mark: hex(mark), block: hex(same ? block : b(10)), seenMs: 1 }] }, () => v.pullEvidence(rid, eid));
   const rows = round.db.prepare('SELECT seen_ms, pulled_from FROM evidence_blocks WHERE entry_id = ?').all(eid);
   console.log('  FACTS:', JSON.stringify(rows));
+  assert.ok(same || rows.length === 2, 'the peer\'s record was not taken: nobody was asked');
   assert.equal(round.markCounts(eid, mark, null, { untilMs }), false, 'one peer\'s seenMs: 1 made a mark this seat recorded late count in the window');
 });

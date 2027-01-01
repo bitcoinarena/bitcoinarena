@@ -9,9 +9,18 @@ import assert from 'node:assert/strict';
 import { openStore } from '../src/store.js';
 import { Round } from '../src/round.js';
 import { Verifier } from '../src/verify.js';
+import { enteredRound } from './entered-round-fixture.js';
+import { COUNTER_GAME } from './cores/counter.js';
+import { testNow } from './test-clock.js';
 
 const b = (n) => new Uint8Array(32).fill(n);
 const hex = (u) => Buffer.from(u).toString('hex');
+
+/** A seat that holds the round and the entry, as both callers of the pull do. */
+function seat() {
+  const clock = { ms: testNow() }, round = new Round(openStore(':memory:'), () => clock.ms, { plugins: [COUNTER_GAME] });
+  return { round, ...enteredRound(round, clock, 'in time') };
+}
 
 function withPeer(answer, run) {
   const real = globalThis.fetch;
@@ -23,21 +32,20 @@ function withPeer(answer, run) {
 }
 
 test('one peer\'s /evidence-blocks list of made-up mark ids is bounded', async () => {
-  const round = new Round(openStore(':memory:'), () => 1000);
+  const { round, rid, eid } = seat();
   const v = new Verifier(round, { peers: ['http://evil.peer'], pool: {} });
-  const eid = b(2);
   const marks = [];
   for (let i = 0; i < 20000; i++) { const m = Buffer.alloc(32); m.writeUInt32BE(i + 1); marks.push({ mark: m.toString('hex'), block: hex(b(9)), seenMs: 1 }); }
-  await withPeer({ marks }, () => v.pullEvidence(b(1), eid));
+  await withPeer({ marks }, () => v.pullEvidence(rid, eid));
   const kept = round.evidenceBlocks(eid).length;
   assert.ok(kept < 20000, `one peer's answer wrote ${kept} evidence rows for one entry, none of them a mark this seat knows`);
   assert.equal(kept, 0, 'no listed mark is one this seat holds');
 });
 
 test('a peer\'s record of a mark this seat holds is kept, at most a bounded number of blocks a mark', async () => {
-  const round = new Round(openStore(':memory:'), () => 1000);
+  const { round, rid, eid } = seat();
   const v = new Verifier(round, { peers: ['http://peer'], pool: {} });
-  const rid = b(1), eid = b(2), mark = b(3);
+  const mark = b(3);
   round.noteEvidenceBlock(rid, eid, mark);            // this seat's own record (no chain here: the zero block)
   const marks = [{ mark: hex(mark), block: hex(b(9)) }];
   for (let i = 0; i < 5000; i++) { const blk = Buffer.alloc(32, 0x11); blk.writeUInt32BE(i + 1); marks.push({ mark: hex(mark), block: blk.toString('hex') }); }
@@ -51,9 +59,9 @@ test('a peer\'s record of a mark this seat holds is kept, at most a bounded numb
 // under the entry's session key (carried.refusedMarks) - takes the peers' records too (one-signer-node-refused (8) stayed HOLDING
 // at the seat the mark never reached), still bounded per mark; the made-up ids listed beside it still write nothing.
 test('a peer\'s record of a mark this seat checked itself is kept, bounded; made-up ids beside it are not', async () => {
-  const round = new Round(openStore(':memory:'), () => 1000);
+  const { round, rid, eid } = seat();
   const v = new Verifier(round, { peers: ['http://peer'], pool: {} });
-  const rid = b(1), eid = b(2), mark = b(4);
+  const mark = b(4);
   v.carried.set(`${hex(rid)}:${hex(eid)}`, { refusedMarks: [{ peer: 'http://peer', why: 'refused', markId: mark }] });
   const marks = [{ mark: hex(mark), block: hex(b(9)), seenMs: 5 }];
   for (let i = 0; i < 5000; i++) { const blk = Buffer.alloc(32, 0x11); blk.writeUInt32BE(i + 1); marks.push({ mark: hex(mark), block: blk.toString('hex') }); }
