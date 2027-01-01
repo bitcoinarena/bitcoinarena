@@ -13,6 +13,9 @@ import { randomBytes } from 'node:crypto';
 import { Round } from '../src/round.js';
 import { openStore } from '../src/store.js';
 import { Verifier } from '../src/verify.js';
+import { enteredRound } from './entered-round-fixture.js';
+import { COUNTER_GAME } from './cores/counter.js';
+import { testNow } from './test-clock.js';
 
 test('wf1489-v1-refute-55-s2-1: one peer seat cannot grow an entry\'s evidence_blocks without bound through the evidence pull', async () => {
   const N = 5000;
@@ -30,13 +33,14 @@ test('wf1489-v1-refute-55-s2-1: one peer seat cannot grow an entry\'s evidence_b
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const peer = `http://127.0.0.1:${srv.address().port}`;
   try {
-    const round = new Round(openStore(':memory:'));
+    const clock = { ms: testNow() }, round = new Round(openStore(':memory:'), () => clock.ms, { plugins: [COUNTER_GAME] });
     const v = new Verifier(round, { peers: [peer], pool: {} });
-    const rid = randomBytes(32); const eid = randomBytes(32);
+    const { rid, eid } = enteredRound(round, clock, 'in time');
     // the close retries: three pulls (each close attempt / the re-run window pulls again)
-    for (let i = 0; i < 3; i++) { try { await v.pullEvidence(rid, eid); } catch { /* the rest of the pull */ } }
+    for (let i = 0; i < 3; i++) await v.pullEvidence(rid, eid);
     const n = round.evidenceBlocks(eid).length;
     console.log('  FACTS:', JSON.stringify({ served, evidenceRows: n }));
+    assert.ok(served >= 3 * N, 'the peer was not asked');
     assert.ok(n <= 256, `one peer seat wrote ${n} evidence_blocks rows for one entry at this seat (of ${served} it served) - no bound`);
   } finally { srv.close(); }
 });
