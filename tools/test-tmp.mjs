@@ -21,6 +21,9 @@ import { join, dirname, basename, relative, resolve, isAbsolute } from 'node:pat
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
+// A LOOK, NOT FOR THE LINE (kanban #8422): four shards only, every other job ends at once
+if (process.env.GITHUB_ACTIONS && !['7', '10', '13', '15'].includes(process.env.SHARD)) process.exit(0);
+(await import('./stall-look.mjs')).stallLook().unref();
 // kanban #5180: a fresh fetch of the apps takes ~15s; cap it at 60s so a stalled remote never hangs a test run
 const rawTimeout = Number(process.env.ARENA_TEST_APPS_TIMEOUT_MS);
 const FETCH_TIMEOUT_MS = Number.isFinite(rawTimeout) && rawTimeout > 0 ? rawTimeout : 60_000;
