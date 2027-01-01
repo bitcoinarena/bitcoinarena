@@ -6809,6 +6809,9 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     window.ARENA_STAKES_ON = (id) => { if (typeof ARENACLIENT === 'undefined' || goneOn.has(id) || !nextKept(id, true)) return goneOn.get(id) || null; goneOn.set(id, (async () => {
       const lobbyAt = () => { const at = window.ARENA_ROW_SEARCH; return (at && (at.get(id) || [...at.values()][0])) || window.ARENA_LOBBY_AT; };   // kanban #6120: with no game chosen there is no list of rows, and the stake goes in all the same
       while (!lobbyAt()) await new Promise((go) => setTimeout(go, 200));
+      // its key is the wallet frame's: before the frame is connected (Safari waits for a tap) no key here matches, and the one look there is would refuse the stake. Waited for until the entry closes, 15 s at least
+      const l = nextKept(id, true), pocket = window.ARENA_POCKET;
+      if (l && l.framed && pocket && pocket.ready) await Promise.race([Promise.resolve().then(() => pocket.ready()).catch(() => {}), new Promise((go) => setTimeout(go, Math.min(Math.max(15000, (Number(l.record.closeMs) || 0) - Date.now()), 2 ** 31 - 1)))]);
       await otherKeptLocks(id, ARENACLIENT.lobbyJoinSearch(lobbyAt(), id), true);
       return window.ARENA_STAKES(id).some((x) => x.doubt && x.who === 'tab');
     })()); return goneOn.get(id); };

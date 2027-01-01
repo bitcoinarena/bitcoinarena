@@ -268,6 +268,12 @@ test('#6120 the list of apps after a reload right after the lock: the kept stake
     if (first.sent) assert.equal(bytes(got.all[0]), bytes(first.sent));
   }
 });
+test('#6120 the same with a stake whose key is the wallet frame\'s, and the frame connected only later: it is waited for, and the stake goes in', async () => {
+  const disk = store(), first = await join('asked', { disk, closed: 'lock', frameSeed: F.fill(0x5a) }); later(disk); assert.equal(recordsOf(disk)[0].owner.framed, true);
+  const there = first.window.ARENA_POCKET; let paired = false; const connects = new Promise((go) => setTimeout(() => { paired = true; go({ ok: true }); }, 400));
+  const got = await join('asked', { disk, lobby: 'no game yet', frameSeed: F.fill(0x5a), more: { ARENA_POCKET: { ...there, ready: () => connects, framedKeys: async () => paired } } });
+  assert.deepEqual([got.threw, got.moved, got.all.length, got.notices, got.done], [null, [], 1, [], false]); assert.equal(recordsOf(disk)[0].state, 'committed');
+});
 /** The stake as a page leaves it that closed while the wallet was handing it over: no transaction is named. `found` puts back what the guardians hold. */
 const cutOff = async (way = 'asked') => {
   const disk = store(); await join(way, { disk, closed: 'lock' }); later(disk);
