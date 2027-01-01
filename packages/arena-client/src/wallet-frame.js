@@ -898,17 +898,30 @@ const aesKey = (hex, use, subtle) => subtle.importKey('raw', fromHex(hex), { nam
  */
 export const MADE_NEW_MS = 120000;
 export const madeJustNow = (made, nowMs = Date.now()) => Number.isSafeInteger(made) && made <= nowMs && nowMs - made < MADE_NEW_MS;
+/**
+ * THE NODES A WALLET IS HANDED, THE CHOSEN ONE ALWAYS AMONG THEM (kanban #8415): the frame finds its hoster by the origin of the node's page in this list, so a
+ * node typed by its address and missing here has every ask refused. `verifiedAt` (node hex -> address, from the node list) is only read: its other readers keep
+ * the address a listed node is known at. `chosen` { node, endpoint }, the node picked and checked, or null. It goes at the address it was chosen at, marked
+ * `keep` (sealWallet drops it last of none); where it is not listed so, it stands first, and an entry of another key at its origin is left out.
+ */
+export function nodesForWallet(verifiedAt, chosen = null) {
+  const listed = [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint }));
+  if (!chosen || !chosen.node || !chosen.endpoint) return listed;
+  const at = walletOriginOf(chosen.endpoint), same = (n) => n.node === chosen.node && n.endpoint === chosen.endpoint;
+  if (listed.some(same)) return listed.map((n) => (same(n) ? { ...n, keep: true } : n));
+  return [{ node: chosen.node, endpoint: chosen.endpoint, keep: true }, ...listed.filter((n) => !at || walletOriginOf(n.endpoint) !== at || n.node === chosen.node)];
+}
 /** The longest sealed wallet the frame opens, and the longest address of a node sealed with it (kanban #6714). */
 const SEALED_MOST = 16000, NODE_ADDRESS_MOST = 512;
 /** THE WALLET SEALED FOR THE HAND-OVER: { seed, nwc, nodes, federation, before?, made? } (`before`: where the login page knows this wallet was; `elsewhere`: it does not know, and there is more than one place, kanban #7202) under the wallet key (AES-GCM), "v1.<base64 iv || ciphertext>". */
 export async function sealWallet(keyHex, w, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
   if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^[0-9a-f]{64}$/.test(String(w && w.seed))) throw new Error('a wallet is sealed by a 32-byte key and names a 32-byte seed');
   // ONE NODE'S ADDRESS DOES NOT KEEP THE WALLET SHUT (kanban #6714): the frame opens at most SEALED_MOST characters. A node with an address longer than any real one is left out, and where
-  // it is still too much the longest ones go first: the wallet opens at every other node
+  // it is still too much the longest ones go first: the wallet opens at every other node. The chosen one (`keep`, #8415) is not dropped for its length
   let nodes = (w.nodes || []).filter((n) => n && String(n.endpoint || '').length <= NODE_ADDRESS_MOST);
   const textOf = () => new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes, federation: w.federation || null, ...(typeof w.before === 'string' ? { before: w.before } : {}), ...(w.elsewhere === true ? { elsewhere: true } : {}), ...(Number.isSafeInteger(w.made) ? { made: w.made } : {}) }));
   let plain = textOf(); const most = Math.floor(SEALED_MOST * 3 / 4) - 32;   // base64 of iv, text and the cipher's tag
-  while (plain.length > most && nodes.length) { const longest = nodes.reduce((a, n) => (String(n.endpoint).length >= String(a.endpoint).length ? n : a)); nodes = nodes.filter((n) => n !== longest); plain = textOf(); }
+  while (plain.length > most && nodes.some((n) => !n.keep)) { const longest = nodes.filter((n) => !n.keep).reduce((a, n) => (String(n.endpoint).length >= String(a.endpoint).length ? n : a)); nodes = nodes.filter((n) => n !== longest); plain = textOf(); }
   if (plain.length > most) throw new Error('its wallet connection is too long');
   const iv = random(12);
   const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyHex, 'encrypt', subtle), plain));
@@ -960,7 +973,7 @@ export function mountWalletFrame({ doc = globalThis.document, win = globalThis.w
     const was = state.paired; if (was && !d.paired) wait();
     const why = d.paired ? null : typeof d.stopped === 'string' && d.stopped ? (d.stopped === WALLET_STOPPED ? WALLET_STOPPED : WALLET_STOPPED_AGAIN) : state.stopped;
     if (d.paired) client.gone(null); else if (why) client.gone(why, { drop: !!d.fresh }); else if (was && d.fresh) client.gone('it was loaded again', { drop: true });
-    Object.assign(state, { stopped: why, paired: !!d.paired, hoster: d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
+    Object.assign(state, { stopped: why, paired: !!d.paired, hoster: d.hoster === undefined ? undefined : d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
     onState({ ...state });
     if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }
   });

@@ -45,7 +45,7 @@ import { identitySecretFor } from '../../arena-protocol/src/player-key.js';   //
 import { pocketWord } from './wallet-point.js';
 import { provenKeyAt } from './seat-identity.js';   // kanban #4618
 import { installPocket, pocketFlag, withoutPocket, handoverWallet, pocketForNode, pocketNodeElsewhere, POCKET_SWITCH, POCKET_PAUSED, POCKET_RUNS_KEY, pocketForWallet, runsOf, walletSays, isChromium, stageWay, stageNew, keptFederation, LAST_FEDERATION_KEY } from './verify-pocket.js';   // kanban #4895, #5086, #5412
-import { pairedMessage } from './wallet-frame.js';
+import { pairedMessage, nodesForWallet } from './wallet-frame.js';
 import { decodeRoundContract, roundId as roundIdOf } from '../../arena-protocol/src/contracts.js';
 import { servedFileStands, SERVED_FILE_HEADER, SERVED_FILE_WINDOW_MS } from '../../arena-protocol/src/served-file.js';   // kanban #4894
 import { NETWORK_ID_TESTNET4, NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
@@ -850,6 +850,8 @@ function startLogin() {
   // THE WAY HOME (kanban #4887, the owner 2026-12-13): a return visit with a kept node and a remembered login checks that node (its ping and
   // release check) and goes straight to its /site/ - no list, no form; a node that does not answer within HOME_WAIT_MS gets a red card
   let homeRun = false;
+  // kanban #8415: the node picked and checked goes to the wallet with the listed ones; one whose guard files failed (goNodeSite) does not
+  const unsafe = new Set(), walletNodes = () => nodesForWallet(verifiedAt, checked && picked && !unsafe.has(picked.endpoint) ? picked : null);
   const HOME_WAIT_MS = 3000;
   // A CONFIRMATION WINDOW (kanban #4501, RULED comment 13888): opened by a hosted game as ?confirm=<round>; the PIN unlocks this window's wallet and is the
   // proof the player is here; with the game page gone nothing is asked (point 6)
@@ -867,7 +869,7 @@ function startLogin() {
   const pocket = installPocket(   // kanban #5090: imported, always a function; `pocket` is startLogin's own const
     { win: window, on: pocketFlag({ search: location.search, store, testnet: auto }),
     way: stageWay(window) ? 'stage' : 'move',   // kanban #5414: Safari and the like frame the lobby
-    pairing: () => (seed || ownWallet ? { seedHex: hex(seed || ownWallet.seed), nwc, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), ...(ownWallet ? { federation: ownWallet.federation, before: ownWallet.before } : {}) } : null) });
+    pairing: () => (seed || ownWallet ? { seedHex: hex(seed || ownWallet.seed), nwc, nodes: walletNodes(), ...(ownWallet ? { federation: ownWallet.federation, before: ownWallet.before } : {}) } : null) });
   if (/[?&]pocket=/.test(location.search)) { try { history.replaceState(null, '', location.pathname + withoutPocket(location.search) + location.hash); } catch { /* the address keeps it for this visit */ } }   // kanban #6937
   // THE ROOT IS THE LOGIN PAGE (kanban #4531, the owner 2026-12-13: arena-verify.github.io/ showed a white "Open your login page"): with no
   // frame (the redirect to the node's guarded /site/, the default here) the app never runs from this page's directory, so only arena-client.js
@@ -990,7 +992,7 @@ function startLogin() {
     return applyPick(n, c, { holdForm });
   };
   const applyPick = (n, c, { holdForm = false } = {}) => {
-    picked = n; checked = c;
+    picked = n; checked = c; unsafe.delete(n.endpoint);
     { const h = $('home-offline'); if (h) h.className = 'hidden'; }   // kanban #4887: the offline card goes once another node is picked
     if (auto && onTestnet()) store.set(CHOSEN_KEY, JSON.stringify({ node: n.node, endpoint: n.endpoint }));   // kanban #4530: kept for the next visit
     show('signin-step'); say('check-step', ''); say('signin-state', '');
@@ -1053,7 +1055,7 @@ function startLogin() {
       const fed = at.federation || fedHeld;   // none named just now: the one this wallet had (kanban #7094)
       if (!fed) { w.close(); say('my-wallet-state', 'No node named the wallet\'s federation yet. Try again in a moment.'); return; }
       ownWallet = { seed: r.seed, federation: fed, before: at.before }; say('my-wallet-state', '');   // both: it opens in the old one and goes on once that is empty
-      try { w.postMessage(pairedMessage({ seedHex: hex(r.seed), nwc: r.nwc || null, nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), federation: ownWallet.federation, before: ownWallet.before }), location.origin); } catch { /* it asks by itself once it has loaded */ }
+      try { w.postMessage(pairedMessage({ seedHex: hex(r.seed), nwc: r.nwc || null, nodes: walletNodes(), federation: ownWallet.federation, before: ownWallet.before }), location.origin); } catch { /* it asks by itself once it has loaded */ }
     };
     // only for a wallet that runs on a pocket: another one's sats are moved by the copy at its node, which tells nobody (kanban #5414)
     if (r && pocket && pocket.on) sha256(r.seed).then((h) => { if (pocketForWallet({ asked: pocketAsked, runs: runsOf(store.get(POCKET_RUNS_KEY + h.slice(0, 16))), relay: 'none' })) { b.className = 'link'; if (!pocketAsked) pocketSaid.tell(r.seed).catch(() => { /* at the next load */ }); } }).catch(() => { /* not shown */ });
@@ -1552,9 +1554,11 @@ function startLogin() {
     const pocketOn = runs.on;
     const pocketP = pocketOn ? step(pocketForNode({ base, readJson: (u) => getJson(u, { ms: 8000 }), readBytes: (u) => get(u, { ms: 8000 }) })) : null;
     if (!(await guardP).every(Boolean)) {
+      unsafe.add(n.endpoint);
       if (seed !== who) return;
       stopped = true; progress(null); stateBad(`${nodeName(n.endpoint)} did not pass the safety check, so we stopped. Please choose another node.`); return;
     }
+    unsafe.delete(n.endpoint);   // kanban #8415: a check that failed on one read and passes now: the node goes to the wallet again
     if (seed !== who) return;
     const [alt, federation] = await Promise.all([altP, fedP]);
     if (seed !== who) return;
@@ -1624,7 +1628,7 @@ function startLogin() {
       ...(pocketOn ? { pocketPlayer: hex(pageCurve.pointX(identitySecretFor(who))) } : {}), ...(justCreated ? { welcome: true } : {}), list: c.listText, release: c.release.version || '', bundle: c.bundle, selfHash: c.files.get('verify-sw.js').sha256,
       // kanban #4894: the node's key (the guard serves only what it signed), the release id and files (kept with any evidence), the submitter's payout script
       node: n.node, releaseId: c.releaseId, sums: c.sumsText, sigs: c.sigsText, ...(c.trust ? { trust: c.trust } : {}),
-      nodes: [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint })), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}), ...(place ? { search: place } : {}), ...staging };
+      nodes: walletNodes(), back: `${location.origin}${location.pathname}${location.search}`, ...(pocket && pocketOn ? pocket.handover() : {}), ...(place ? { search: place } : {}), ...staging };
     stateOk(`All good - opening ${nodeName(n.endpoint)}…`); progress(100, `All good - opening ${nodeName(n.endpoint)}…`);
     T(`guard checked at ${hostName(n.endpoint)} - to its /site/`);
     // the sha256 of the fragment goes with it (?h=): the node's page takes the fragment this page made and no other. The node learns nothing by it: with a seed

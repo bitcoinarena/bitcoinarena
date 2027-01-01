@@ -241,3 +241,24 @@ test('#8259 the join still in place through the later waits, or none of this rou
   for (const stakeMsat of [100000n, 0n]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', () => {}, { stakeMsat })).handed, [PAID], `join kept, stake ${stakeMsat}`);
   for (const start of [null, otherJoin()]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', replaced, { stakeMsat: 0n, start })).handed, [PAID], 'no join of this round');
 });
+
+// kanban #8415: connected, but the frame names no node for this page: it would refuse the session key, which is asked only after the lock
+import { NO_HOSTER_WORDS as noHoster8415 } from '../src/pocket-lobby.js';
+const lobby8415 = (state, client = {}) => { const session = store(); keepPocketSeed(session); const p = startPocketLobby({ win: {}, doc: {}, session, local: nodeStorage(), mount: () => ({ client, state, ready: Promise.resolve() }) }); p.stop(); return p; };
+test('#8415 a connected frame that names no node for this page: ready refuses in the player\'s words, so the join stops before a lock', async () => {
+  for (const ms of [null, 0, 200]) assert.deepEqual(await lobby8415({ paired: true, hoster: null }).ready(ms), { ok: false, why: noHoster8415 }, String(ms));
+});
+test('#8415 the newer node list on its way is waited for; a hoster named, or a frame that says no such field, is ready as before', async () => {
+  const late = { paired: true, hoster: null }; setTimeout(() => { late.hoster = 'aa'.repeat(32); }, 80);
+  assert.deepEqual(await lobby8415(late).ready(), { ok: true });
+  assert.deepEqual(await lobby8415({ paired: true, hoster: 'aa'.repeat(32) }).ready(), { ok: true });
+  assert.deepEqual(await lobby8415({ paired: true }).ready(), { ok: true });
+});
+test('#8415 a connected frame that names no node refuses hello: framedKeys throws in those words, so no lock is made for a key of this tab; no such ask, or a frame that says no hoster field: false as before', async () => {
+  const elsewhere = 'https://seat3.example', real = { hello: () => ask(frameAt(elsewhere), elsewhere, {}, 'hello') };
+  assert.equal((await real.hello()).ok, false, 'the real frame refuses at a node it has no hoster for');
+  await assert.rejects(lobby8415({ paired: true, hoster: null }, real).framedKeys(), { message: noHoster8415 });
+  assert.equal(await lobby8415({ paired: true }, real).framedKeys(), false);
+  assert.equal(await lobby8415({ paired: true, hoster: null }, { hello: async () => ({ ok: false, why: 'no such ask: hello' }) }).framedKeys(), false);
+  assert.equal(await lobby8415({ paired: true, hoster: 'aa'.repeat(32) }, { hello: () => ask(frameAt(SEAT1), SEAT1, {}, 'hello') }).framedKeys(), true);
+});

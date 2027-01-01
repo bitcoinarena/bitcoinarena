@@ -4,7 +4,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { startPocketLobby } from '../src/pocket-lobby.js';
+import { startPocketLobby, NO_HOSTER_WORDS } from '../src/pocket-lobby.js';
 
 const page = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const MINE = 'ab'.repeat(32), NEXT = 'cd'.repeat(32), PLAYER = '12'.repeat(32);
@@ -281,4 +281,41 @@ test('#8261 control: a Withdraw that ends before it collects leaves the next pre
     await assert.rejects(threw.press(), /boom/); await assert.rejects(threw.press(), /boom/);
     assert.equal(threw.n, 2, 'after a throw of roundWallet');
   }
+});
+
+// kanban #8415: a row that names no player, and a frame that is connected and names no node for this page: it refuses the session key, which is asked after the lock
+const lobbyFor8415 = (state, ready = Promise.resolve()) => { const p = startPocketLobby({ win: {}, doc: {}, session: tabOf(), local: keys([]), mount: () => ({ client: {}, state, ready }) }); p.stop(); return p; };
+test('#8415 an unnamed row, the frame connected and naming no node: not ok before any lock, in the words for it', async () => {
+  const p = lift({ player: null, pocket: lobbyFor8415({ paired: true, hoster: null }) });
+  assert.deepEqual(await p.ask(5, 5), { ok: false, why: NO_HOSTER_WORDS });
+  assert.deepEqual(p.writes, []);
+});
+test('#8415 an unnamed row, a slow or unconnected frame: goes on as today', async () => {
+  for (const state of [{ paired: false, hoster: null }, { paired: false, needsTap: true }, { paired: false, stopped: 'x' }]) {
+    const p = lift({ player: null, pocket: lobbyFor8415(state, new Promise(() => {})) });
+    assert.deepEqual(await p.ask(20, 5), { ok: true }, JSON.stringify(state));
+  }
+  const gone = lift({ player: null, pocket: { ready: async () => { throw new Error('the frame is gone'); }, owns: () => true } });
+  assert.deepEqual(await gone.ask(5, 5), { ok: true });
+});
+// kanban #8415: the check waits for nothing where the frame is not connected (the key is asked after the lock in any case); a connected one that names no node refuses
+const asked8415 = (frame) => { const calls = []; return { calls, pocket: { ...frame, ready: (ms) => { calls.push(ms); return frame.ready(ms); } } }; };
+test('#8415 an unnamed row, the frame not connected yet: ok at once, not waited for; connected and naming no node: refused; naming one, or saying no such field: ok at once', async () => {
+  const late = asked8415(lobbyFor8415({ paired: false }, new Promise(() => {})));
+  assert.deepEqual(await lift({ player: null, pocket: late.pocket }).ask(200, 5), { ok: true });
+  assert.deepEqual(late.calls, []);
+  const none = asked8415(lobbyFor8415({ paired: true, hoster: null }));
+  assert.deepEqual(await lift({ player: null, pocket: none.pocket }).ask(5, 5), { ok: false, why: NO_HOSTER_WORDS });
+  assert.deepEqual(none.calls, [5]);
+  for (const s of [{ paired: true, hoster: 'aa'.repeat(32) }, { paired: true }]) {
+    const has = asked8415(lobbyFor8415(s));
+    assert.deepEqual(await lift({ player: null, pocket: has.pocket }).ask(5, 5), { ok: true }, JSON.stringify(s));
+    assert.deepEqual(has.calls, []);
+  }
+});
+test('#8415 an unnamed row, logged out elsewhere while the frame is waited for: not ok', async () => {
+  let gone, named = false;   // the one wait of such a row: a connected frame that names no node yet, its newer list arriving during the wait
+  const p = lift({ player: null, login: true, pocket: { ready: async () => { gone(); named = true; return { ok: true }; }, owns: () => true, hosterKnown: () => named } });
+  gone = () => p.session.set('arena.pocket.signin', 'x');
+  assert.equal((await p.ask(5, 5)).ok, false);
 });

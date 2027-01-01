@@ -44417,13 +44417,20 @@ const unb64P = (t) => Uint8Array.from(atob(String(t)), (c) => c.charCodeAt(0));
 const aesKey = (hex, use, subtle) => subtle.importKey('raw', fromHex(hex), { name: 'AES-GCM' }, false, [use]);
 const MADE_NEW_MS = 120000;
 const madeJustNow = (made, nowMs = Date.now()) => Number.isSafeInteger(made) && made <= nowMs && nowMs - made < MADE_NEW_MS;
+function nodesForWallet(verifiedAt, chosen = null) {
+  const listed = [...verifiedAt].map(([node, endpoint]) => ({ node, endpoint }));
+  if (!chosen || !chosen.node || !chosen.endpoint) return listed;
+  const at = walletOriginOf(chosen.endpoint), same = (n) => n.node === chosen.node && n.endpoint === chosen.endpoint;
+  if (listed.some(same)) return listed.map((n) => (same(n) ? { ...n, keep: true } : n));
+  return [{ node: chosen.node, endpoint: chosen.endpoint, keep: true }, ...listed.filter((n) => !at || walletOriginOf(n.endpoint) !== at || n.node === chosen.node)];
+}
 const SEALED_MOST = 16000, NODE_ADDRESS_MOST = 512;
 async function sealWallet(keyHex, w, { subtle = globalThis.crypto.subtle, random = (n) => globalThis.crypto.getRandomValues(new Uint8Array(n)) } = {}) {
   if (!/^[0-9a-f]{64}$/.test(String(keyHex)) || !/^[0-9a-f]{64}$/.test(String(w && w.seed))) throw new Error('a wallet is sealed by a 32-byte key and names a 32-byte seed');
   let nodes = (w.nodes || []).filter((n) => n && String(n.endpoint || '').length <= NODE_ADDRESS_MOST);
   const textOf = () => new TextEncoder().encode(JSON.stringify({ seed: w.seed, nwc: w.nwc || null, nodes, federation: w.federation || null, ...(typeof w.before === 'string' ? { before: w.before } : {}), ...(w.elsewhere === true ? { elsewhere: true } : {}), ...(Number.isSafeInteger(w.made) ? { made: w.made } : {}) }));
   let plain = textOf(); const most = Math.floor(SEALED_MOST * 3 / 4) - 32;   // base64 of iv, text and the cipher's tag
-  while (plain.length > most && nodes.length) { const longest = nodes.reduce((a, n) => (String(n.endpoint).length >= String(a.endpoint).length ? n : a)); nodes = nodes.filter((n) => n !== longest); plain = textOf(); }
+  while (plain.length > most && nodes.some((n) => !n.keep)) { const longest = nodes.filter((n) => !n.keep).reduce((a, n) => (String(n.endpoint).length >= String(a.endpoint).length ? n : a)); nodes = nodes.filter((n) => n !== longest); plain = textOf(); }
   if (plain.length > most) throw new Error('its wallet connection is too long');
   const iv = random(12);
   const ct = new Uint8Array(await subtle.encrypt({ name: 'AES-GCM', iv }, await aesKey(keyHex, 'encrypt', subtle), plain));
@@ -44465,7 +44472,7 @@ function mountWalletFrame({ doc = globalThis.document, win = globalThis.window, 
     const was = state.paired; if (was && !d.paired) wait();
     const why = d.paired ? null : typeof d.stopped === 'string' && d.stopped ? (d.stopped === WALLET_STOPPED ? WALLET_STOPPED : WALLET_STOPPED_AGAIN) : state.stopped;
     if (d.paired) client.gone(null); else if (why) client.gone(why, { drop: !!d.fresh }); else if (was && d.fresh) client.gone('it was loaded again', { drop: true });
-    Object.assign(state, { stopped: why, paired: !!d.paired, hoster: d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
+    Object.assign(state, { stopped: why, paired: !!d.paired, hoster: d.hoster === undefined ? undefined : d.hoster || null, ms: d.ms, needsTap: !!d.needsTap, how: d.how || null });
     onState({ ...state });
     if (state.paired) { paired({ ...state }); if (tapped) { const t = tapped; tapped = null; unlay(); t({ ...state }); } }
   });
@@ -44495,6 +44502,8 @@ function earlierLine(f) {
 // ---- arena-client/src/pocket-lobby.js
 
 
+const NO_HOSTER_WORDS = 'your wallet does not know this node: go back to the login page and choose it again. Nothing was staked';
+const HOSTER_WAIT_MS = 3000;
 const SPENT_FIRST_WAIT_MS = 2000;
 const SPENT_MOST_WAIT_MS = 60000;
 const SPENT_FALLBACK_MS = 2 * 3600 * 1000;
@@ -44994,8 +45003,9 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
   const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; seen(last); try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
   const notPaired = () => ({ ok: false, why: m.state.stopped && !m.state.needsTap ? m.state.stopped : m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
     : 'your wallet at the login page is not connected yet - try again in a moment' });
+  const hosterKnown = () => !(m.state.paired && m.state.hoster === null);
   return {
-    mount: m, state: m.state, balance: () => last, read,
+    mount: m, state: m.state, balance: () => last, read, hosterKnown,
     free: (round = null) => freeWords(session, round),
     fund: async (o) => (freeWords(session, contractOf(o && o.contractHex)) ? { ok: false, why: freeWords(session) } : m.state.paired ? await sameRefusal() || after(await pocket().fund(o)) : notPaired()),
     spent: async (round, order) => (m.state.paired ? after(await pocket().spent(round, { order })) : notPaired()),
@@ -45010,6 +45020,8 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     ready: async (ms = null) => {
       if (ms === null) await m.ready;
       else if (!m.state.paired && !m.state.needsTap) await Promise.race([m.ready, new Promise((res) => setTimeout(res, ms))]);
+      for (const end = Date.now() + Math.min(ms === null ? HOSTER_WAIT_MS : ms, HOSTER_WAIT_MS); !hosterKnown() && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
+      if (!hosterKnown()) return { ok: false, why: NO_HOSTER_WORDS };
       return m.state.paired ? { ok: true } : notPaired();
     },
     sessionSecret: async (round, index = 0, draw = 0) => {
@@ -45022,7 +45034,12 @@ function startPocketLobby({ win = globalThis.window, doc = globalThis.document, 
     lock: async (contractHex, order, raw) => (m.state.paired ? m.client.lock(String(contractHex), order, raw) : notPaired()),
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     paidEntry: async (round, order, contractHex, entry) => (m.state.paired ? pocket().paidEntry(round, order, contractHex, entry) : { ...notPaired(), wait: true }),
-    framedKeys: async () => { if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; } const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
+    framedKeys: async () => {
+      if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; }
+      const h = await m.client.hello();
+      if (h && !h.ok && !hosterKnown() && !/^no such ask/.test(String(h.why))) throw new Error(NO_HOSTER_WORDS);
+      return !!(h && h.ok && h.framedKeys);
+    },
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     connect: (el) => m.overlay(el),
     stop: () => { clearInterval(timer); clearInterval(idleTimer); },

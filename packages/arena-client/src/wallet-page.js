@@ -820,13 +820,16 @@ window.addEventListener('message', async (ev) => {
     if (fromTop) topSeed = d.seed;
     // the popup also hands its origin's wallet key: the sealed wallet the hand-over left at the node opens with it (its federation, kept for next time)
     let fed = typeof d.federation === 'string' ? d.federation : null, made = fromTop && Number.isSafeInteger(d.made) ? d.made : null, before = typeof d.before === 'string' ? d.before : null, elsewhere = lobbyFramed() && d.elsewhere === true;
+    let nodes = d.nodes || [];
     if (/^[0-9a-f]{64}$/.test(String(d.walletKey || ''))) {
       // a popup's message names no time of creation (the page on top's does, kanban #8110): the hand-over's own word is in the sealed wallet (kanban #6019: Safari pairs this way, every new player there got the full restore)
       const w = sealed ? await openSealedWallet(String(d.walletKey), sealed) : null;
       if (w && w.seed === d.seed) { fed = fed || w.federation; made = w.made; before = before || w.before; elsewhere = elsewhere || w.elsewhere === true; }
+      // kanban #8415: the message's list may be older than the sealed wallet's and miss a node typed by hand: both are taken, the sealed one's last (it names the node at an address both know)
+      if (w && w.seed === d.seed) { const both = new Map(); for (const n of [...nodes, ...(w.nodes || [])]) { const at = n && `${n.node} ${n.endpoint}`; if (at) both.set(at, both.get(at)?.keep ? both.get(at) : n); } nodes = [...both.values()]; }
       if (keyKv) { try { await rememberLogin(keyKv, { seed: fromHex(String(d.walletKey)) }); } catch { /* asked again next time */ } }
     }
-    await paired({ seed: d.seed, nwc: d.nwc || null, nodes: d.nodes || [], federation: fed, before, elsewhere, made }, fromTop ? 'top' : ev.source === window.parent ? 'opener' : 'popup');
+    await paired({ seed: d.seed, nwc: d.nwc || null, nodes, federation: fed, before, elsewhere, made }, fromTop ? 'top' : ev.source === window.parent ? 'opener' : 'popup');
     return;
   }
   // the sealed wallet the hand-over left at the node (ciphertext), from the parent; opened by the wallet key in our own origin's cookie

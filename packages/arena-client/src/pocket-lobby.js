@@ -32,6 +32,9 @@ import { runsPocketRule, POCKET_VERSION } from '../../arena-protocol/src/constan
  * pocket is no longer funded (returned, or spent already - the frame answers its state), the frame holds no pocket of that round, or the round
  * has ended (its contract's end, else SPENT_FALLBACK_MS from the first ask). At most SPENT_MOST_ASKS asks.
  */
+/** kanban #8415: said at the join when the wallet frame names no node for this page, and how long a newer list of nodes is waited for first. */
+export const NO_HOSTER_WORDS = 'your wallet does not know this node: go back to the login page and choose it again. Nothing was staked';
+export const HOSTER_WAIT_MS = 3000;
 export const SPENT_FIRST_WAIT_MS = 2000;
 export const SPENT_MOST_WAIT_MS = 60000;
 export const SPENT_FALLBACK_MS = 2 * 3600 * 1000;
@@ -701,8 +704,10 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
   const after = (r) => { if (r && r.balance && r.balance.ok) { last = r.balance; seen(last); try { onBalance(last); } catch { /* the page's own fault */ } } else read().catch(() => {}); return r; };
   const notPaired = () => ({ ok: false, why: m.state.stopped && !m.state.needsTap ? m.state.stopped : m.state.needsTap ? 'tap "Connect your wallet" first: your wallet stays at your login page and this node asks it for each stake'
     : 'your wallet at the login page is not connected yet - try again in a moment' });
+  /** kanban #8415: false only where the frame is connected and says it names no node for this page (a frame that says no such field: true) */
+  const hosterKnown = () => !(m.state.paired && m.state.hoster === null);
   return {
-    mount: m, state: m.state, balance: () => last, read,
+    mount: m, state: m.state, balance: () => last, read, hosterKnown,
     /** Why nothing is staked from this pocket, or null. */
     free: (round = null) => freeWords(session, round),
     fund: async (o) => (freeWords(session, contractOf(o && o.contractHex)) ? { ok: false, why: freeWords(session) } : m.state.paired ? await sameRefusal() || after(await pocket().fund(o)) : notPaired()),
@@ -721,6 +726,10 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     ready: async (ms = null) => {
       if (ms === null) await m.ready;
       else if (!m.state.paired && !m.state.needsTap) await Promise.race([m.ready, new Promise((res) => setTimeout(res, ms))]);
+      // kanban #8415: a wallet that names no node for this page refuses every ask - the session key too, which is asked only after the lock. So the join stops here.
+      // A kept, older list of nodes may be what it runs on just now, the newer one on its way: that is waited for a moment. A frame that says no `hoster` at all: as before
+      for (const end = Date.now() + Math.min(ms === null ? HOSTER_WAIT_MS : ms, HOSTER_WAIT_MS); !hosterKnown() && Date.now() < end;) await new Promise((res) => setTimeout(res, 50));
+      if (!hosterKnown()) return { ok: false, why: NO_HOSTER_WORDS };
       return m.state.paired ? { ok: true } : notPaired();
     },
     /**
@@ -739,7 +748,13 @@ export function startPocketLobby({ win = globalThis.window, doc = globalThis.doc
     lock: async (contractHex, order, raw) => (m.state.paired ? m.client.lock(String(contractHex), order, raw) : notPaired()),
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     paidEntry: async (round, order, contractHex, entry) => (m.state.paired ? pocket().paidEntry(round, order, contractHex, entry) : { ...notPaired(), wait: true }),
-    framedKeys: async () => { if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; } const h = await m.client.hello(); return !!(h && h.ok && h.framedKeys); },
+    framedKeys: async () => {
+      if (!m.state.paired) { if (m.state.stopped) throw new Error(m.state.stopped); return false; }
+      const h = await m.client.hello();
+      // kanban #8415: a frame that names no node for this page refuses hello too: this tab's own key is not taken for a lock made beside it
+      if (h && !h.ok && !hosterKnown() && !/^no such ask/.test(String(h.why))) throw new Error(NO_HOSTER_WORDS);
+      return !!(h && h.ok && h.framedKeys);
+    },
     entrySig: async (round, order, entry) => (m.state.paired ? pocket().entrySig(round, order, entry) : { ...notPaired(), wait: true }),
     connect: (el) => m.overlay(el),
     stop: () => { clearInterval(timer); clearInterval(idleTimer); },

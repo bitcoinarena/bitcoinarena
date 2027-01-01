@@ -9,7 +9,7 @@ import { readFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import vm from 'node:vm';
 import { pocketFlag, withoutPocket, handoverWallet, installPocket, loginAddress, walletKeyCookie, POCKET_FLAG_KEY, mainFederation, keptFederation, LAST_FEDERATION_KEY, POCKET_RUNS_KEY, pocketForWallet, walletSays, isChromium, pocketNodeElsewhere, POCKET_SWITCH, POCKET_WORDS, POCKET_PAUSED } from '../src/verify-pocket.js';
-import { mountWalletFrame, balanceLabel, sealWallet, openSealedWallet, walletKeyOf, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, WALLET_SEALED_KEY } from '../src/wallet-frame.js';
+import { mountWalletFrame, balanceLabel, sealWallet, openSealedWallet, walletKeyOf, nodesForWallet, WALLET_FRAME_PROTO, WALLET_FRAME_KEY, WALLET_LOGIN_KEY, WALLET_SEALED_KEY } from '../src/wallet-frame.js';
 
 const kv = () => { const m = new Map(); return { get: (k) => m.get(k) ?? null, set: (k, v) => { m.set(k, v); return true; }, m }; };
 import * as VP from '../src/verify-pocket.js';
@@ -232,7 +232,9 @@ async function leaves({ tab = null, flag, node, word = 'on', others = {}, made =
   const heldLocks = new Set(), locks = { request: async (name, o, fn) => { if (o.ifAvailable && heldLocks.has(name)) return fn(null); heldLocks.add(name); return fn({ name }); } };
   Object.assign(ctx, { stagePocketSeed: (o) => stagePocketSeed({ ...o, heldMore: () => new Promise(() => {}) }), stagePocketPrint, stagePocketHas: SP.stagePocketHas, stagePocketKeep: SP.stagePocketKeep, stagePocketBorn: SP.stagePocketBorn, identitySecretFor, pageCurve, stagedPockets: new Map(), navLocks: () => locks, crypto: globalThis.crypto, sessionStorage: page.win.sessionStorage });
   if (tune) tune(ctx);
-  await vm.runInContext(`${cut('const madeNow = ', '\n')}\n${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async ({ skipped = false } = {}) => {', '\n  const signed = ')}\n${code}`, ctx);
+  // kanban #8415: the page's own line for what the wallet is handed (`unsafe`, `walletNodes`), over the real nodesForWallet
+  ctx.nodesForWallet = nodesForWallet;
+  await vm.runInContext(`${cut('const unsafe = new Set(), walletNodes = ', '\n')}\n${cut('const madeNow = ', '\n')}\n${cut('const toNode = ', '\n')}\n${cut('const goNodeSite = async ({ skipped = false } = {}) => {', '\n  const signed = ')}\n${code}`, ctx);
   if (code !== 'goNodeSite()') for (let i = 0; i < 100 && !moved.length && !bad.length; i++) await new Promise((ok) => setTimeout(ok, 10));   // signed() does not wait for the hand-over
   if (second) { await new Promise((ok) => setTimeout(ok, 150)); return { bad, noted, told, key: walletKeyOf(w.win.document.cookie), moved: moved.map((m) => JSON.parse(decodeURIComponent(m.split('#arena-handover=')[1]))) }; }
   if (stops) { assert.equal(moved.length, 0, 'nothing goes to a node'); return { bad, noted, told, moved }; }
@@ -269,7 +271,7 @@ test('#5414 without that way nothing is different: it moves, and the hand-over i
   for (const way of [undefined, 'move', 'Stage']) {
     const { framed, raw, handover } = await leaves({ flag: true, node: true, way, place: { origin: 'https://seat1.example', search: '?a=1' } }), { walletSealed, selfHash, ...rest } = handover;
     assert.equal(framed, false); assert.match(walletSealed, /^v1\./); assert.match(selfHash, /^[0-9a-f]{64}$/);
-    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, pocketPlayer: PLAYER, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example' }],
+    assert.equal(JSON.stringify(rest), JSON.stringify({ alt: {}, federation: 'fed1invite', pocket: 1, pocketPlayer: PLAYER, welcome: true, list: 'list', release: 'v', bundle: 'b1', node: '11'.repeat(32), nodes: [{ node: '11'.repeat(32), endpoint: 'https://seat1.example', keep: true }],   // `keep`: the node he chose (#8415)
       back: 'https://arena-verify.github.io/login.html?net=testnet', wallet: 'https://arena-verify.github.io/wallet.html', login: 'https://arena-verify.github.io/login.html?net=testnet' }));
     assert.equal(raw, `https://seat1.example/site/verify-sw.html?h=${createHash('sha256').update(encodeURIComponent(JSON.stringify(handover))).digest('hex')}#arena-handover=${encodeURIComponent(JSON.stringify(handover))}`);
   }
@@ -751,4 +753,58 @@ test('#8375 the login page really run: the drawn pocket\'s point comes back with
   const tabOn = async (seed) => (await leaves({ ...stage, tab: new Map([['arena.login.stage.pocket.tab', await stagePocketPrint(seed)]]) }));
   assert.ok(!('pocketBorn' in (await tabOn(old)).handover)); const three = await tabOn(own); assert.deepEqual([three.handover.pocketSeed, three.handover.pocketAgain, three.handover.pocketBorn], [own, true, { federation: F, n: 7 }]);
   await say(three, own, 0); assert.ok(!('pocketBorn' in (await tabOn(own)).handover));
+});
+
+// kanban #8415: a node typed by its address is not on the node list, and the frame finds its hoster only by the page's origin in the list it was handed
+import { walletFrameServer as server8415, nodesForWallet as nodes8415, sealWallet as seal8415, openSealedWallet as open8415, WALLET_FRAME_PROTO as PROTO8415 } from '../src/wallet-frame.js';
+const k8415 = (c) => c.repeat(64), listed8415 = () => new Map([[k8415('a'), 'https://a.example'], [k8415('b'), 'https://b.example']]);
+const session8415 = async (nodes, origin) => {
+  const f = server8415({ nodes, parentOrigin: origin, keys: { sessionSecret: () => new Uint8Array(32).fill(7) }, identity: { pubkey: new Uint8Array(32) }, wallet: {}, committeeOf: async () => null, verify: () => false });
+  return { hoster: f.hoster, a: await f.handle({ proto: PROTO8415, id: 1, ask: 'pocket.session', args: { round: k8415('1'), index: 0, draw: 0 } }, origin) };
+};
+test('#8415 a typed node that is not on the list: its frame has a hoster and answers the session ask; the list itself is not changed', async () => {
+  const at = listed8415(), typed = { node: k8415('c'), endpoint: 'https://mine.example' };
+  const r = await session8415(nodes8415(at, typed), 'https://mine.example');
+  assert.equal(r.hoster, k8415('c'));
+  assert.equal(r.a.ok, true); assert.equal(r.a.secret, '07'.repeat(32));
+  assert.deepEqual([...at], [...listed8415()], 'verifiedAt is only read');
+  assert.equal((await session8415(nodes8415(at, null), 'https://mine.example')).hoster, null, 'not chosen: not handed');
+});
+test('#8415 a typed second name of a listed node: both addresses are handed, each hosts its own page', async () => {
+  const nodes = nodes8415(listed8415(), { node: k8415('a'), endpoint: 'https://second.example' });
+  for (const o of ['https://a.example', 'https://second.example']) assert.equal((await session8415(nodes, o)).hoster, k8415('a'), o);
+  assert.equal(nodes.length, 3);
+});
+test('#8415 the chosen node at another key of the same origin wins; a listed one chosen is marked in place; no pick is as before', () => {
+  const at = listed8415(), plain = [...at].map(([node, endpoint]) => ({ node, endpoint }));
+  assert.deepEqual(nodes8415(at, null), plain);
+  assert.deepEqual(nodes8415(at, { node: k8415('b'), endpoint: 'https://b.example' }), [plain[0], { ...plain[1], keep: true }]);
+  assert.deepEqual(nodes8415(at, { node: k8415('c'), endpoint: 'https://a.example' }).map((n) => n.node), [k8415('c'), k8415('b')]);
+});
+test('#8415 the chosen node is not dropped from the sealed wallet for its length', async () => {
+  const at = new Map(Array.from({ length: 120 }, (_, i) => [i.toString(16).padStart(64, '0'), `https://n${i}.example`]));
+  const long = { node: k8415('c'), endpoint: `https://${'x'.repeat(400)}.example` }, key = k8415('2');
+  const got = await open8415(key, await seal8415(key, { seed: k8415('3'), nodes: nodes8415(at, long) }));
+  assert.ok(got.nodes.length < 121, 'some had to go');
+  assert.ok(got.nodes.some((n) => n.endpoint === long.endpoint));
+});
+
+// kanban #8415: the same with the list the page itself hands over (its goNodeSite, run as it is), for a node typed by its address
+const TYPED8415 = k8415('c'), typedPick8415 = (c) => { c.picked = { endpoint: c.picked.endpoint, node: TYPED8415 }; };
+test('#8415 the page hands a typed node that is not on the list to the wallet: its frame has a hoster and answers the session ask', async () => {
+  const { handover } = await leaves({ flag: true, node: true, tune: typedPick8415 });
+  const r = await session8415(handover.nodes, 'https://seat1.example');
+  assert.equal(r.hoster, TYPED8415);
+  assert.equal(r.a.ok, true); assert.equal(r.a.secret, '07'.repeat(32));
+});
+test('#8415 a guard check that fails once and passes at the second try hands the typed node over', async () => {
+  const failed = []; let failing = true;
+  const { handover } = await leaves({ flag: true, node: true, code: 'goNodeSite().then(() => { healed(); return goNodeSite(); })', tune: (c) => {
+    typedPick8415(c);
+    const read = c.signedFile; c.signedFile = async (...a) => (failing ? { bytes: null, got: '', signed: { ok: false } } : read(...a));
+    c.healed = () => { failing = false; }; c.stateBad = (t) => failed.push(t);
+  } });
+  assert.equal(failed.length, 1, 'the first try stopped at the safety check');
+  assert.match(failed[0], /did not pass the safety check/);
+  assert.equal((await session8415(handover.nodes, 'https://seat1.example')).hoster, TYPED8415);
 });
