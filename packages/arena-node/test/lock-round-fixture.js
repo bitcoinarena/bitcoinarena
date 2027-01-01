@@ -19,12 +19,13 @@ import { lockPort, bondedChainSlot, bondedChainFor } from './lock-fixture.js';
 import { askerOrder } from '../src/payout.js';
 import { testInvoice } from './bolt11-fixture.js';
 import { testNow, skipTo, clockByTurns } from './test-clock.js';
-import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS, attemptClockRules } from '../src/dkg-attempts.js';
+import { DKG_VOID_BEFORE_ENTRY_CLOSE_MS, DKG_DEADLINE_AFTER_SEATING_MS, attemptClockRules } from '../src/dkg-attempts.js';
 import { roundEndMs } from '../../arena-protocol/src/first-mark.js';
 import { MIN_ENTRY_WINDOW_MS, bindsHandout } from '../../arena-protocol/src/constants.js';
 // the claim key's lead before a paying round's entry close (ruling #4055 (5): 30 s) and 30 s for the members' runs themselves - seven members'
-// runs took over 10 s in a full parallel run (load 39 on the test machine, h2h-lock-set-2561)
-const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000;
+// runs took over 10 s in a full parallel run (load 39 on the test machine, h2h-lock-set-2561); and 30 s before its DKG deadline, as a live round
+// has them: with the deadline at once, two of three seats formed the key before the third had dealt, and it never got a share (kanban #8401)
+const KEY_LEAD_MS = DKG_VOID_BEFORE_ENTRY_CLOSE_MS + 30000 + DKG_DEADLINE_AFTER_SEATING_MS;
 // the most a future round starts after its entry close: for a key still to be made, its DKG deadline (start - 90 s) is then 60 s before the close
 const START_AFTER_CLOSE_MS = 30000;
 // the least time a later round whose key is already held keeps from now to its entry close (kanban #5829); 20 s keeps three back-to-back
@@ -236,9 +237,12 @@ async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow(
   }
   for (let pass = 0; pass < 2; pass++) for (const d of nodes) await d.dkg.run(c.nodes);
   // kanban #4056 (ruling #4055): nothing is signed before the DKG deadline, the round's seating close + 30 s - for a round seated ahead
-  // (a market seats 120 s before its window) the fixtures' clock skips to it, and the members run again
+  // (a market seats 120 s before its window) the fixtures' clock skips to it, and the members run again - but not before every seat holds
+  // every seat's deal: one whose deal comes after the deadline is left out of the key (kanban #8401)
   if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
     const at = Math.max(0, ...nodes.map((d) => d.dkg.deadlineAt(c.nodes) || 0));
+    const deals = (d) => { const e = d.dkg.epochFor(c.nodes); return e.ok ? d.round.contributionsOf(e.epochId).length : 0; };
+    while (testNow() < at && !nodes.every((d) => deals(d) >= nodes.length)) { await wait(50); for (const d of nodes) await d.dkg.run(c.nodes); }
     if (at > testNow()) skipTo(at + 1);
   }
   await untilEverySeatHolds(nodes, (d) => d.dkg.signerNodeFor(c.nodes), async () => { for (const d of nodes) await d.dkg.run(c.nodes); }, 'the round\'s claim key');
