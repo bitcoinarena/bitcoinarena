@@ -200,10 +200,11 @@ export async function closeAndSettle(w, run) {
 }
 // PAST THE RESULT WINDOW ON THE CHAIN (RULED 2026-09-24): its end block - opened at the first block at or after the
 // round's contract end - and then each node's next pass that decides; not W past the close.
+/** The clock goes past the result window, then the seats get the time their replays take on this machine: 90 s is an emergency stop, not a speed (kanban #8422). */
 export async function pastResultWindow(w, decided) {
   const endMs = (Number(roundEndMs(w.c)) + 605000);
   skipTo(endMs + 100);
-  for (const stop = Date.now() + 30000; Date.now() < stop && !decided(); await wait(100));
+  for (const stop = Date.now() + 90000; Date.now() < stop && !decided(); await wait(100));
 }
 export const decidedBoth = (w, run) => () => [w.a, w.b].every((d) => d.round.noQuorum(run.eid));
 export const untilForwarded = async (d, run) => { for (let t = Date.now(); Date.now() - t < 5000; await wait(100)) if (holdsFirst(d, run) || d.round.startForfeit(run.eid)) return true; return false; };
