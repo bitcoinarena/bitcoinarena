@@ -6807,7 +6807,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // stake of it may still be found: the round is not let go before that
     const goneOn = new Map();   // round -> that one look at it
     window.ARENA_STAKES_ON = (id) => { if (typeof ARENACLIENT === 'undefined' || goneOn.has(id) || !nextKept(id, true)) return goneOn.get(id) || null; goneOn.set(id, (async () => {
-      const lobbyAt = () => { const at = window.ARENA_ROW_SEARCH; return at && (at.get(id) || [...at.values()][0]); };
+      const lobbyAt = () => { const at = window.ARENA_ROW_SEARCH; return (at && (at.get(id) || [...at.values()][0])) || window.ARENA_LOBBY_AT; };   // kanban #6120: with no game chosen there is no list of rows, and the stake goes in all the same
       while (!lobbyAt()) await new Promise((go) => setTimeout(go, 200));
       await otherKeptLocks(id, ARENACLIENT.lobbyJoinSearch(lobbyAt(), id), true);
       return window.ARENA_STAKES(id).some((x) => x.doubt && x.who === 'tab');
@@ -17227,6 +17227,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!window.ARENA_LIQ_TIMER) { const liq = () => claimLiquidations().catch((e) => console.warn('[arena] liquidation claims: ' + (e && e.message ? e.message : e))); liq(); window.ARENA_LIQ_TIMER = setInterval(liq, 600000); }
       // THE GAME, BEFORE ITS ROUNDS: the lobby below lists only the chosen game's rows
       window.ARENA_DAY_AHEAD = (id) => { ARENACLIENT.joinFromQuery(ARENACLIENT.lobbyJoinSearch(search, id)).then((n) => { if (n && window.ARENA_WARM_SESSION) window.ARENA_WARM_SESSION(n); }).catch(() => { /* the join opens it itself */ }); };
+      window.ARENA_LOBBY_AT = testnet ? testnet.search : search;   // kanban #6120: where a paid round of this lobby is read, known before a game is chosen
       const game = await chooseTheGame([...named.nodes, ...(testnet ? testnet.named.nodes : [])]);
       // NEVER FOR A VERSION PLAYED AT ITS NODES (kanban #7779): loadTheGameClient's own rule. A game chosen from its list of rounds carries `known` from the checked census, and this page has no Unity files: the round was joined, no game came
       window.ARENA_UNITY = !game || (!!game.known && game.name === 'nextblock' && !(game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40));

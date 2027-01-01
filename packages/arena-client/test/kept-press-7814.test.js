@@ -258,6 +258,16 @@ test('#7814 the lobby after a reload in the middle of a framed game\'s entry: th
     assert.equal((await join('asked', { disk, lobby: true })).done, null, 'nothing is left to go on with');
   }
 });
+// AND NO GAME IS CHOSEN THERE (kanban #6120, measured 2027-01-01): a reload leaves the player at the list of apps, and the lobby lists no round before one is tapped. The stake waited for that list
+// until the table had closed: no seat had its lock, the choice was never opened, the round was void for both
+test('#6120 the list of apps after a reload right after the lock: the kept stake goes in with no game tapped', async () => {
+  for (const closed of ['lock', 'post']) {
+    const disk = store(), first = await join('asked', { disk, closed }); later(disk);
+    const got = await Promise.race([join('asked', { disk, lobby: 'no game yet' }), new Promise((go) => setTimeout(() => go({ moved: 'waits for a tap' }), 3000).unref())]);
+    assert.deepEqual([got.threw, got.moved, got.all && got.all.length, got.notices, got.done], [null, [], 1, [], false], closed); assert.equal(recordsOf(disk)[0].state, 'committed');
+    if (first.sent) assert.equal(bytes(got.all[0]), bytes(first.sent));
+  }
+});
 /** The stake as a page leaves it that closed while the wallet was handing it over: no transaction is named. `found` puts back what the guardians hold. */
 const cutOff = async (way = 'asked') => {
   const disk = store(); await join(way, { disk, closed: 'lock' }); later(disk);
