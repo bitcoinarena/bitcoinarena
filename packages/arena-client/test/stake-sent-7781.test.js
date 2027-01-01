@@ -240,7 +240,8 @@ test('#7781 1 ordinary round: the lock client is asked the same, and the round e
     const made = await PL.lockStake(ask);
     record(storage, r, made); await made.accepted;
     const id = toHex(r.id);
-    seen.push({ asked: asked.filter((k) => k !== 'then'), keys: [...storage.m.keys()].map((k) => k.replaceAll(id, 'R').replace(/^(arena\.ledger\.[^.]+)\..*/, '$1').replace(/\d{13}/g, 'T').replace(/[0-9a-f]{16,}/g, 'x')).sort(), marked: !!kept(storage, id).unanswered });
+    // the ids before the times: about one player key in 200 has 13 digits in a row (kanban #8422)
+    seen.push({ asked: asked.filter((k) => k !== 'then'), keys: [...storage.m.keys()].map((k) => k.replaceAll(id, 'R').replace(/^(arena\.ledger\.[^.]+)\..*/, '$1').replace(/[0-9a-f]{16,}/g, 'x').replace(/\d{13}/g, 'T')).sort(), marked: !!kept(storage, id).unanswered });
   }
   assert.ok(seen[0].asked.includes('lockSubmit'));
   assert.deepEqual(seen[0], seen[1]);
