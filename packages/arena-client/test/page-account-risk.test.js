@@ -23,7 +23,7 @@ test('both delete buttons are red danger buttons', () => {
 test('the section says in red, before any click, that the money is lost without the words or the key', () => {
   const risk = section.match(/<div className="risk" id="arena-acct-risk">([^<]+)<\/div>/);
   assert.ok(risk, 'a risk line');
-  assert.match(risk[1], /24 words/); assert.match(risk[1], /Nostr key/); assert.match(risk[1], /lost/);
+  assert.match(risk[1], /your words/); assert.match(risk[1], /Nostr key/); assert.match(risk[1], /lost/);
   // (2026-10-17): the warning moved BELOW the button, smaller and centered
   assert.ok(section.indexOf('id="arena-acct-risk"') > section.indexOf('id="arena-acct-delete"'), 'below the button');
   assert.match(HTML, /#arena-set-account #arena-acct-risk \{ margin: 10px auto 0; max-width: 34em; text-align: center; font-size: 12\.5px;/);

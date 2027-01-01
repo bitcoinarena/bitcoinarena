@@ -11,7 +11,7 @@ import { playableOf, playableLines, playableProblems, seatedAt } from '../tools/
 
 const NOW = Date.UTC(2026, 11, 14, 13, 0, 0);          // 13:00Z, tomorrow's days posted at committee time
 const TOMORROW = Date.UTC(2026, 11, 15), OPR = 'dd'.repeat(32), RPS = 'aa'.repeat(32);
-const GAMES = [{ id: OPR, name: 'orange-pill-run' }, { id: RPS, name: 'rock-paper-scissors' }];
+const GAMES = [{ id: OPR, name: 'orange-pill-run' }, { id: RPS, name: 'rock-paper-scissors' }, { id: '0b'.repeat(32), name: 'nextblock' }];
 const chk = (game, startMs, protocol, ok) => ({ series: (ok ? 'cc04af9e' : '261c222b').padEnd(64, '0'), game, version: 3, startMs: String(startMs), protocol, ok,
   why: ok ? `client 2f8e016e reads protocol ${protocol}` : `orange-pill-run@3's pinned client 2f8e016e cannot read protocol ${protocol} (it reads 1..38, 40): a round of it at ${protocol} is unplayable`,
   client: '2f8e016e'.padEnd(64, '0'), most: 40 });
@@ -20,7 +20,7 @@ const round = (game, startMs, seated) => ({ id: 'ee'.repeat(32), entryOpen: true
   committee: { seated: { game: seated, settlement: seated } } });
 
 test('#5114 a posted series its client cannot read is alerted at once, with the fix path; one line per game and day', () => {
-  const f = { nowMs: NOW, lists: [], duty: [duty([chk('orange-pill-run', TOMORROW, 41, false), chk('rock-paper-scissors', TOMORROW, 40, true)])] };
+  const f = { nowMs: NOW, lists: [], duty: [duty([chk('orange-pill-run', TOMORROW, 41, false), chk('nextblock', TOMORROW, 40, true), chk('rock-paper-scissors', TOMORROW, 40, true)])] };   // kanban #8439: Rock Paper Scissors is out of the lobby, no line
   const problems = [], st = {};
   playableProblems(f, { problems, streak: (k, on) => (st[k] = on ? (st[k] || 0) + 1 : 0), confirm: 2 });
   console.log('  problems:', JSON.stringify(problems.map((p) => [p.key, p.title, p.alert])));
@@ -32,7 +32,7 @@ test('#5114 a posted series its client cannot read is alerted at once, with the 
   const lines = playableLines(f);
   console.log('  lines:', JSON.stringify(lines));
   assert.deepEqual(lines, ['Orange Pill Run 12-15: UNREADABLE 1 of 1 series (protocol 41, client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z',
-    'RPS 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
+    'Next Block 12-15: 1 series, protocol 40 readable (client 2f8e016e to 40), first 00:00Z, seated: due 23:30Z']);
 });
 
 test('#6147 a refused client: no advice to replace it at another version', () => {
@@ -197,7 +197,7 @@ test('#6147 an alert that covers both kinds keeps its advice; seating over two a
   assert.match(alertOf('client-refused:', [], { clientRefusals: both }).needs, /ARENA_DUTY_LATE_DAY/);
   assert.match(alertOf('unseated:', [dayOfDuty('next', 'posted', [held(true), held(false)])], {}, { nowMs: TOMORROW - 25 * 60000 }).needs, /ARENA_DUTY_LATE_DAY/);
   assert.match(alertOf('unreadable:', [dayOfDuty('next', 'posted', [held(true), held(false)])]).needs, /ARENA_DUTY_LATE_DAY/);
-  const two = { ...dayOfDuty('today', 'posted'), apps: [...appAt('posted'), { app: 'rps', name: 'rock-paper-scissors', role: 'primary', state: 'posted', postings: [] }] };
+  const two = { ...dayOfDuty('today', 'posted'), apps: [...appAt('posted'), { app: 'nb', name: 'nextblock', role: 'primary', state: 'posted', postings: [] }] };
   const p = alertOf('seating', [{ ...two, clientCheck: [held(true, NOW + 3600000)] }], { notPosted: [notPosted(true)], clientRefusals: [kept(true)] });
   assert.equal(p.lines.length, 3, p.lines.join(' | '));
   assert.match(p.lines[2], HINT);

@@ -35,6 +35,7 @@ export { headerSources, HEADER_SOURCES_ASKED };
 import { seedHexFromInput } from './bip39.js';
 import { NO_SHARES, dealHandout, encodeHandout, decodeHandout } from '../../arena-protocol/src/handout.js';
 import { seatsOf, hostOf, provenKeyAt, seatVoice, proofsAhead } from './seat-identity.js';
+import { NOT_PLAYED_WORDS, saysNotPlayed } from './played-now.js';   // kanban #8411 (played-now.js reaches this file through seat-identity.js: used inside functions only)
 import { bindsIdentity } from '../../arena-protocol/src/identity-proof.js';   // kanban #4174: a 34+ round's proofs are bound to the host
 // kanban #3833: one seat's /bond and /api/round-result answers are read up to a bound (readJsonUpTo, as #2802 / #2816 on other doors), not
 // whole - a gzip body that inflates to ~100 MB held the paid join and froze the tab. Over the bound = that seat said nothing.
@@ -698,11 +699,12 @@ export function warmHandoutProofs(round, nodes, { fetcher = fetch, verify = hand
   if (round && Array.isArray(nodes) && roundPays(round) && bindsIdentity(round.protocolVersion)) proofsAhead(nodes, { fetcher, verify, now });
 }
 const HANDOUT_FULL = /that table is full|round is full|already seats .*players?/i, HANDOUT_CLOSED = /entries close at|entry closed at|round is closed/i;   // the seats' own words (arena-node takeHandout, round.js)
-/** What a player reads when postHandout was refused: a full table and a closed round by name, anything else as too few nodes. `why` in the seats' words is for the console. */
+/** What a player reads when postHandout was refused: a full table, a closed round and a round not played in its window by name, anything else as too few nodes. `why` in the seats' words is for the console. */
 export function handoutRefusalWords(put, { entryCloseMs = null, now = Date.now() } = {}) {
   const safe = 'Nothing was locked, your sats stay in your wallet.';
   if (put && put.reason === 'full') return `other players took the last seat of this round. ${safe} Please take the next round.`;
   if ((put && put.reason === 'closed') || (entryCloseMs !== null && Number(entryCloseMs) <= now)) return `this round takes no more entries. ${safe} Please take the next round.`;
+  if (put && put.reason === 'notplayed') return NOT_PLAYED_WORDS;   // kanban #8411: as it stands - the tile marks the round and joins the one that is played by these very words
   return `too few of this round's nodes took your stake just now. ${safe} Please try again.`;
 }
 export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked, graceMs = 300, waitMs = 20000, out = null, keys = null, verify = undefined, bound = false } = {}) {
@@ -825,7 +827,7 @@ export async function postHandout(stake, nodes, { fetcher = fetch, needed: asked
   // WHY IT WAS REFUSED, WHERE ENOUGH SEATS SAY THE SAME (kanban #6891): as many as leave fewer than `needed` - one seat's word names no reason
   const reasonOf = () => { const by = (re) => new Set(answers.flatMap((a, i) => (a && !a.ok && a.said && re.test(a.why || '') && (!strict || proven.has(seatIds[i])) ? [seatIds[i]] : []))).size;
     const block = Math.max(1, (nKeys || new Set(seatIds).size) - needed + 1);
-    return by(HANDOUT_FULL) >= block ? 'full' : by(HANDOUT_CLOSED) >= block ? 'closed' : null; };
+    return by(HANDOUT_FULL) >= block ? 'full' : by(HANDOUT_CLOSED) >= block ? 'closed' : by({ test: saysNotPlayed }) >= block ? 'notplayed' : null; };   // kanban #8411
   let addr = byAddress();
   const names = nKeys > 0 && !strict;   // a proven key needs no count of names
   if (names && accepted.length >= needed && addr.tookA < addr.beyond + needed && answers.some((a) => !a.ok && !a.said)) { await rest; addr = byAddress(); }

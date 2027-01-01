@@ -20,13 +20,13 @@
  * and posts nothing: the day falls to the next node an hour later (duty.js dayPostDue). arena.conf duty_post: auto (the default: on while the
  * wallet holds confirmed coins), on, off.
  */
-import { OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION, networkOf, HELD_FIXES_VERSION, objectionWindowAllowed } from '../../arena-protocol/src/constants.js';   // #1399, #1486; 42: #5109
+import { START_DEADLINE_TICKS, OBJECTION_WINDOW_MS, OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS, SUPPORTED_PROTOCOL_VERSIONS, SCORE_SCALE, TWO_ZERO_VERSION, TWO_ZERO_CAPITAL_BPS, HOSTING_VERSION, networkOf, HELD_FIXES_VERSION, objectionWindowAllowed } from '../../arena-protocol/src/constants.js';   // #1399, #1486; 42: #5109
 import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';   // #1399
 import { join } from 'node:path';
 import { appendFileSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
 import { schnorr } from './schnorr.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
-import { decodeManifest, gameIdOf, roundFitsManifest } from '../../arena-protocol/src/manifest.js';
+import { decodeManifest, gameIdOf, roundFitsManifest, isHeadToHead } from '../../arena-protocol/src/manifest.js';
 import { blockHashOf } from '../../arena-protocol/src/chain.js';
 // kanban #3090/#3093
 import { peerEndpointRefusal } from './address-book.js';
@@ -329,26 +329,63 @@ export function templateStands(t, { creators = null, nowMs = Date.now() } = {}) 
   return !creators || (t.creatorPubkey instanceof Uint8Array && creators.has(toHex(t.creatorPubkey)));
 }
 
+/** A game's built-in shape: DUTY_TEMPLATE with what its family changes - every line of Next Block (`nextblock`, `nextblock-s1`) has its least score. */
+export function builtInShape(game) {
+  const family = String(game || '').replace(/-s\d+$/, '');
+  return { ...DUTY_TEMPLATE, ...(family === 'rps' ? RPS_TICKS : {}), ...(family === 'nextblock' ? NEXTBLOCK_SHAPE : {}) };
+}
+// THE CARRIED FIELDS THAT ARE NO SHAPE BUT FOLLOW THE GAME (kanban #6183, #8455), each settled again after the template by openGrid: gameId and
+// simCoreHash are the posted version's own; protocolVersion is only a start (gridProtocolOf: at least the version in force, at most the game's, 40 and
+// above only with the census's capital); configHash of a foreign grid gives way to the core's first (openGrid), then to the ballot's.
+const FOLLOWS_GAME = new Set(['protocolVersion', 'networkId', 'configHash', 'simCoreHash', 'gameId']);
+const plain = (v) => (v instanceof Uint8Array ? toHex(v) : Array.isArray(v) ? JSON.stringify(v.map(plain)) : String(v));
+/**
+ * WHERE ANOTHER NODE'S GRID LEAVES THE SHAPE (kanban #6183 ruled 2026-12-25, #8455): the carried fields of `t` that equal neither the built-in
+ * shape nor what the game's own manifest (`manifest`, signed by its developer) writes into this line of the day. [] = it may be a template.
+ * publicationRelays are not judged: they are never carried from such a grid.
+ */
+export function shapeDiffers(t, game, manifest = null) {
+  const shape = builtInShape(game), m = manifest || {}, more = {};
+  const line = Array.isArray(m.duty) ? m.duty[Number((/-s(\d+)$/.exec(String(game)) || [0, 0])[1])] || {} : {};
+  const h2h = !!manifest && isHeadToHead(manifest);
+  more.startDeadlineTicks = [START_DEADLINE_TICKS, ...(h2h ? [RPS_TICKS.startDeadlineTicks] : [])];
+  more.minScore = m.minScore === undefined ? [] : h2h || line.kind === DUTY_KIND.DAY ? [m.minScore] : [Math.max(Number(shape.minScore), Number(m.minScore))];
+  more.blockTicks = [...(h2h ? [RPS_TICKS.blockTicks] : []), ...(Number(line.runTicks) > 0 ? [line.runTicks] : []), ...(Number(m.runTicksMax) > 0 ? [Math.min(shape.blockTicks, Number(m.runTicksMax))] : [])];
+  more.stakeMsat = [...(line.stakesSat || []).map((k) => BigInt(k) * 1000n), ...(line.kind === DUTY_KIND.DAY ? [0n] : [])];
+  more.objectionWindowMs = h2h ? [OBJECTION_WINDOW_H2H_MS, OBJECTION_WINDOW_H2H_REGTEST_MS] : [];
+  for (const k of ['rankNumerator', 'rankDenominator']) more[k] = m[k] === undefined ? [] : [m[k]];
+  return CARRIED.filter((k) => !FOLLOWS_GAME.has(k) && k !== 'publicationRelays' && t[k] !== undefined
+    && ![...(shape[k] === undefined ? [] : [shape[k]]), ...(more[k] || [])].some((x) => plain(x) === plain(t[k])));
+}
+
 /**
  * THE DAY'S TEMPLATE FOR AN APP: the newest grid template this node holds whose game is a version of it (`family`, a Set of game ids hex),
  * its network's - else DUTY_TEMPLATE on `networkId`, its relays this node's own address. -> { contract, from: 'held' | 'built-in' }
  * WHOSE GRID THE SHAPE COMES FROM (kanban #6183): only a grid templateStands takes - `creators` (hex keys, null: any) who may have written it.
+ * AND WHAT A FOREIGN ONE MAY SAY (kanban #8455): `trusted` (hex keys: this node, ARENA_DUTY_CREATORS) are carried whole; any other creator's grid only
+ * while shapeDiffers finds nothing (`manifestOf(gameIdHex)`), never its relays - else the next held one, then the built-in shape. Without
+ * `creators` every grid is trusted; with them and no `trusted`, none is. `foreign`: the template is another node's; `refused`: those passed over.
  */
-export function dayTemplate({ held, family, networkId, game, ownRelay = null, relays = String(process.env.ARENA_PUBLICATION_RELAYS || '').split(',').filter(Boolean), fits = null, creators = null, nowMs = Date.now() }) {
+export function dayTemplate({ held, family, networkId, game, ownRelay = null, relays = String(process.env.ARENA_PUBLICATION_RELAYS || '').split(',').filter(Boolean), fits = null, creators = null, trusted = creators ? new Set() : null, manifestOf = () => null, nowMs = Date.now() }) {
   const nid = toHex(networkId);
   // ONLY A DAY THE SEATS TAKE IS CARRIED ON (kanban #3380, `fits(t)`: its manifest takes it): a refused day copied by every later one refused them all
   // nor a free table of a game without a free line (kanban #5955): the legacy day takes its stake from the template it carries on
   const offered = (t) => t.stakeMsat === undefined || guard.offeredStakes(guard.DUTY_APP_NAMES[game], [t.stakeMsat]).length > 0;
   const mine = (held || []).filter((t) => t && isGridSeries(t) && t.networkId && toHex(t.networkId) === nid && t.gameId && family.has(toHex(t.gameId)) && templateStands(t, { creators, nowMs }) && (typeof fits !== 'function' || fits(t)) && offered(t))
     .sort((a, b) => Number(BigInt(b.startTimeMs) - BigInt(a.startTimeMs)));
-  if (mine.length) {
+  const refused = [], builtInRelays = relays.length ? relays : ownRelay ? [ownRelay] : [];
+  for (const t of mine) {
+    const foreign = !!trusted && !(t.creatorPubkey instanceof Uint8Array && trusted.has(toHex(t.creatorPubkey)));
+    const differs = foreign ? shapeDiffers(t, game, manifestOf(toHex(t.gameId))) : [];
+    if (differs.length) { refused.push({ creator: t.creatorPubkey instanceof Uint8Array ? toHex(t.creatorPubkey) : null, startTimeMs: Number(t.startTimeMs), differs }); continue; }
     const c = {};
-    for (const k of CARRIED) if (mine[0][k] !== undefined) c[k] = mine[0][k];
+    for (const k of CARRIED) if (t[k] !== undefined) c[k] = t[k];
+    if (foreign) c.publicationRelays = builtInRelays;
     // ARENA_PUBLICATION_RELAYS (kanban #808): a held template carries the relays of the day it was posted for, and a machine's address outlives the machine
     if (relays.length) c.publicationRelays = relays;
-    return { contract: c, from: 'held' };
+    return { contract: c, from: 'held', foreign, refused };
   }
-  return { contract: { ...DUTY_TEMPLATE, ...(game === 'rps' ? RPS_TICKS : {}), ...(game === 'nextblock' ? NEXTBLOCK_SHAPE : {}), networkId, publicationRelays: relays.length ? relays : ownRelay ? [ownRelay] : [] }, from: 'built-in' };
+  return { contract: { ...builtInShape(game), networkId, publicationRelays: builtInRelays }, from: 'built-in', foreign: false, refused };
 }
 
 /**
@@ -645,6 +682,16 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     await seatUrls();
     return new Set([...(seat && seat.nodeKey ? [toHex(seat.nodeKey)] : []), ...namedCreators(), ...censusKeys]);
   };
+  // WHOSE GRIDS ARE CARRIED WHOLE (kanban #8455): this node's and the named creators'; a foreign grid passed over is said once
+  const trustedCreators = () => new Set([...(seat && seat.nodeKey ? [toHex(seat.nodeKey)] : []), ...namedCreators()]);
+  const shapeSaid = new Set();
+  const sayRefused = (game, refused) => {
+    for (const x of refused || []) {
+      const k = `${game}|${x.creator}|${x.startTimeMs}`;
+      if (shapeSaid.has(k) || shapeSaid.size >= 1000) continue;
+      shapeSaid.add(k); say({ dutyDay: 'HELD GRID IS NO TEMPLATE', game, creator: String(x.creator).slice(0, 16), starts: new Date(x.startTimeMs).toISOString(), differs: x.differs });
+    }
+  };
   // WHO IS WHERE: a census node's address, for GET /duty's names
   const endpointOf = new Map();
   const remember = (entries) => { for (const e of entries || []) { const at = peerAt(e); if (at) endpointOf.set(toHex(e.pubkey), at); } };   // kanban #3090/#3093
@@ -710,7 +757,7 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
     const base = kind.base || {};
     const t = templates.get(game);
     // THE CONFIG LIVE AT THE DAY'S CENSUS HEIGHT (kanban #3218): the app's own (RPS: its manifest's) or the template's, moved on by the ballot
-    const named = dutyDayConfig({ configHash: dayConfigOf({ fieldsConfig: kind.fields && kind.fields.configHash, templateConfig: t.contract.configHash, coreConfigs: kind.base && kind.base.configs }), height: Number(kind.fields.censusHeight),
+    const named = dutyDayConfig({ configHash: dayConfigOf({ fieldsConfig: kind.fields && kind.fields.configHash, templateConfig: t.foreign && kind.base && (kind.base.configs || []).length ? null : t.contract.configHash, coreConfigs: kind.base && kind.base.configs }), height: Number(kind.fields.censusHeight),
       ballot: seat && typeof seat.ballotFor === 'function' ? seat.ballotFor({ ...t.contract, ...kind.fields }) : null });
     if (!named.ok) { say({ dutyDay: 'CONFIG NOT KNOWN', game, why: named.why }); return { ok: false, why: named.why }; }
     kind = { ...kind, fields: { ...kind.fields, configHash: named.configHash } };
@@ -1168,7 +1215,8 @@ export function createDutyPoster({ call, walletCall, networkIdHex, censusEntries
       for (const game of games()) {
         if (!devOf[game]) { engines.delete(game); engines.delete(`${game}:backup`); continue; }   // an app this node does not host: the next node in order posts it
         try {
-          catalogKept = (await gb.seatCatalog().catch(() => null)) || catalogKept; templates.set(game, dayTemplate({ held: seat.heldTemplates(), creators: await shapeCreators(), nowMs: Number(now()), fits: fitsHeld, family: await familyOf(game, gb), networkId: fromHex(networkIdHex()), game, ownRelay: seat.endpoint ? reach(seat.endpoint) : self() }));
+          catalogKept = (await gb.seatCatalog().catch(() => null)) || catalogKept; templates.set(game, dayTemplate({ held: seat.heldTemplates(), creators: await shapeCreators(), trusted: trustedCreators(), manifestOf: (id) => ((catalogKept && catalogKept.get(id)) || {}).manifest || null, nowMs: Number(now()), fits: fitsHeld, family: await familyOf(game, gb), networkId: fromHex(networkIdHex()), game, ownRelay: seat.endpoint ? reach(seat.endpoint) : self() }));
+          sayRefused(game, templates.get(game).refused);
           // A DAY ROUND HAS NO BACKUP GRID (kanban #3990): rank 2 posts the day when rank 1 has not, by the day's fallback
           for (const role of (fams.get(game) || {}).kind === DUTY_KIND.DAY ? ['primary'] : ['primary', 'backup']) {
             const st = await engineFor(game, gb, role).look();

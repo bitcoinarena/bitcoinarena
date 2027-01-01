@@ -27,3 +27,12 @@ test('unknownGameNamed says the name, drops game= and clears the stage', () => {
   assert.match(said.get('why'), /No game called "orange-pill" is on the nodes/);
   assert.equal(doc.title, 'Bitcoin Arena');
 });
+
+// kanban #8439 (owner 2027-01-01): the five places of the page that keep a game out of the lobby
+test('#8439 the page keeps a game out of the lobby: first paint, tiles, a named game, no wish for a seat, no question for a foreign round', () => {
+  assert.ok(HTML.includes("if (g === 'rock-paper-scissors' && !/[?&](round|returned)=/.test(location.search)) g = '';"), 'first paint');
+  assert.match(CHOOSE, /tiles = ARENACLIENT\.inLobby\(all\);/);
+  assert.match(CHOOSE, /let game = ARENACLIENT\.linkedGame\(named, got\.games, all, ARENACLIENT\.enteredRound\(location\.search, window\.ARENA_LINK_CONSENT, window\.ARENA_ROUND_BEGUN\)\);/);
+  assert.match(HTML, /game\.manifest\.resultType === 3 && !window\.ARENA_H2H_WANT_TIMER && !ARENACLIENT\.OUT_OF_LOBBY\.includes\(game\.name\)\) \{/);
+  assert.match(HTML, /if \(!own && !\(ARENACLIENT\.OUT_OF_LOBBY\.includes\(window\.ARENA_SITE_GAME\) && !window\.ARENA_ROUND_BEGUN\(linked\)\)\) \{ try \{ pressed = window\.confirm\(/);
+});

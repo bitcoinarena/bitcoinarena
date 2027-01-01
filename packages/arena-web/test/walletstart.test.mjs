@@ -16,8 +16,8 @@ const noNostr = { load: async () => ({}) };
 test('the three ways in, and Create: straight on, or why it cannot on the busy line', () => {
   const h = renderToStaticMarkup(React.createElement(WalletStart, { create: () => ({ ok: true }), restore: () => ({ ok: true }), nostr: noNostr }));
   assert.match(h, /<h2 id="ws-title">Your wallet<\/h2>/);
-  assert.match(h, /<button type="button" class="primary">Create a new wallet<small>Ready at once - write its 24 words down when they show<\/small><\/button>/);
-  assert.match(h, />Restore a wallet<small>Your 24 words, or your seed<\/small>/);
+  assert.match(h, /<button type="button" class="primary">Create a new wallet<small>Ready at once - write its words down when they show<\/small><\/button>/);
+  assert.match(h, />Restore a wallet<small>Your 12 or 24 words, or your seed<\/small>/);
   assert.match(h, /class="nostr">Login with Nostr</);
   assert.match(h, /<div id="ws-busy" class="ws-note" style="display:none"><\/div>/);
   assert.doesNotMatch(h, /armada/i); // kanban #3922 (the owner 2026-11-28): the Armada community is gone
@@ -73,4 +73,10 @@ test('a new account: the key shown, Continue only once it is saved, the name pub
   await w.createAccount();
   clearInterval(w.tick);
   assert.deepEqual(done, [['publish', 'satoshi'], ['login', 'new', { name: 'satoshi' }]]);
+});
+
+test('#8601 the link to the login page: one line under the sub text, only where the page hands one over', () => {
+  const draw = (loginPage) => renderToStaticMarkup(React.createElement(WalletStart, { create: () => ({ ok: true }), restore: () => ({ ok: true }), nostr: noNostr, loginPage }));
+  assert.match(draw('https://login.example/verify.html'), /<\/p><p class="ws-note"><a href="https:\/\/login\.example\/verify\.html"[^>]*>Played here before\? Sign in on the login page<\/a><\/p>/);
+  assert.doesNotMatch(draw(''), /Played here before/);
 });

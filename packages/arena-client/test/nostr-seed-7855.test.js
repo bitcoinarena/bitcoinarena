@@ -13,6 +13,7 @@ import { WebSocketServer } from 'ws';
 import { generateSecretKey, getPublicKey, finalizeEvent } from 'nostr-tools/pure';
 import * as nip44 from 'nostr-tools/nip44';
 import { SimplePool } from 'nostr-tools/pool';
+import { wordsFor, seedFromPhrase } from '../src/bip39.js';
 import { localSigner, extensionSigner, seedFor, publishProfile, derivedSeed, SEED_KIND, SEED_D } from '../nostr/nostr-login.js';
 
 const hex = (b) => Buffer.from(b).toString('hex');
@@ -371,5 +372,138 @@ test('the home relay says no: a signer\'s login does not wait for the settle tim
     const steps = [];
     await assert.rejects(seedFor(signerOf(generateSecretKey()), { pool: pool(), relays: [r.url], ...FAST, onStep: (s) => steps.push(s) }), /did not keep your new wallet/);
     assert.ok(steps.includes('publish') && !steps.includes('settle'), steps.join(' '));
+  });
+});
+
+// ---- #8435: one account, one wallet: two relays of our own keep the seed ----
+/** Home and a second keeper; `ev(seed, t)` is a seed event of the account, `o` the options of a login with both as keepers. */
+async function twoKeepers(fn) {
+  await withRelay({}, async (home, pool) => withRelay({}, async (second) => {
+    const k = generateSecretKey(), me = localSigner(k), p = pool(), at = Math.floor(Date.now() / 1000);
+    const ev = async (seed, t = at) => me.signEvent({ kind: SEED_KIND, created_at: t, tags: [['d', SEED_D]], content: await me.encrypt(me.pubkey, JSON.stringify({ v: 1, seed })) });
+    try { await fn({ home, second, k, ev, at, o: { pool: p, relays: [home.url, second.url], keepers: [home.url, second.url], ...FAST } }); }
+    finally { p.close([second.url]); }
+  }));
+}
+const idsOf = (r) => r.seeds().map((e) => [e.id, e.sig]);
+
+test('#8435: home lost the entry, the second keeper has it: the same wallet, and home holds it again', async () => {
+  await twoKeepers(async ({ home, second, k, ev, o }) => {
+    const e = await ev('aa'.repeat(32)); second.keep(e);
+    const got = await seedFor(signerOf(k), o);
+    assert.deepEqual([hex(got.seed), got.created, got.atHome, got.kept], ['aa'.repeat(32), false, true, 2]);
+    assert.deepEqual(idsOf(home), [[e.id, e.sig]]);
+    assert.equal(second.got.length, 0, 'the keeper that holds it is sent nothing');
+  });
+});
+
+test('#8435: home holds an older entry, the second keeper a newer one: the newer wallet, and home holds it afterwards', async () => {
+  await twoKeepers(async ({ home, second, k, ev, at, o }) => {
+    home.keep(await ev('aa'.repeat(32), at - 9000));
+    const e = await ev('bb'.repeat(32), at); second.keep(e);
+    const got = await seedFor(signerOf(k), o);
+    assert.deepEqual([hex(got.seed), got.atHome, got.kept], ['bb'.repeat(32), true, 2]);
+    assert.deepEqual(idsOf(home), [[e.id, e.sig]]);
+  });
+});
+
+test('#8435: home holds an older entry and refuses the newer one: the newer wallet all the same', async () => {
+  await twoKeepers(async ({ home, second, k, ev, at, o }) => {
+    home.keep(await ev('aa'.repeat(32), at - 9000)); second.keep(await ev('bb'.repeat(32), at));
+    home.onEvent = () => 'blocked: the relay is full';
+    const got = await seedFor(signerOf(k), o);
+    assert.deepEqual([hex(got.seed), got.atHome, got.kept], ['bb'.repeat(32), false, 1]);
+  });
+});
+
+test('#8435: a second keeper that holds none or an older entry is given the entry found; one that refuses or is away changes nothing', async () => {
+  for (const old of [false, true]) {
+    await twoKeepers(async ({ home, second, k, ev, at, o }) => {
+      const e = await ev('bb'.repeat(32), at); home.keep(e); if (old) second.keep(await ev('aa'.repeat(32), at - 9000));
+      const got = await seedFor(signerOf(k), o);
+      assert.deepEqual([hex(got.seed), got.atHome, got.kept], ['bb'.repeat(32), true, 2]);
+      assert.deepEqual([idsOf(second), home.got.length], [[[e.id, e.sig]], 0]);
+    });
+  }
+  await twoKeepers(async ({ home, second, k, ev, o }) => {
+    home.keep(await ev('bb'.repeat(32))); second.onEvent = () => 'blocked: no';
+    for (const relays of [o.relays, [home.url, 'ws://127.0.0.1:1']]) {
+      const got = await seedFor(signerOf(k), { ...o, relays, keepers: relays });
+      assert.deepEqual([hex(got.seed), got.atHome, got.kept], ['bb'.repeat(32), true, 1]);
+    }
+  });
+});
+
+test('#8435: no entry and the second keeper does not answer: no new wallet, for a signer and an nsec', async () => {
+  await twoKeepers(async ({ home, k, o }) => {
+    for (const away of ['ws://127.0.0.1:1']) {
+      for (const s of [signerOf(k), localSigner(k)]) {
+        const got = await outcome(seedFor(s, { ...o, relays: [home.url, away], keepers: [home.url, away] }));
+        assert.match(got.e || `a wallet was made (${s.method})`, /did not answer: try again in a moment \(no new wallet is made/);
+        assert.equal(home.got.length, 0);
+      }
+    }
+  });
+});
+
+test('#8435: no entry anywhere, but the account had a wallet before: nothing is made or published, for a signer and an nsec', async () => {
+  await twoKeepers(async ({ home, second, k, o }) => {
+    for (const s of [signerOf(k), localSigner(k)]) {
+      const got = await outcome(seedFor(s, { ...o, hadWallet: true }));
+      assert.match(got.e || `a wallet was made (${s.method})`, /^Your wallet was not found on the Nostr relays\. No new one was made\./);
+      assert.deepEqual([home.got.length, second.got.length], [0, 0]);
+    }
+  });
+});
+
+test('#8435: a new wallet is kept by both keepers of our own, and the answer says by how many', async () => {
+  for (const refuses of [false, true]) {
+    await twoKeepers(async ({ home, second, k, o }) => {
+      if (refuses) second.onEvent = () => 'blocked: no';
+      const got = await seedFor(signerOf(k), o);
+      assert.deepEqual([got.created, got.kept, got.keepers], [true, refuses ? 1 : 2, 2]);
+      assert.equal(home.seeds().length, 1);
+      assert.equal(second.seeds().length, refuses ? 0 : 1);
+    });
+  }
+});
+
+// ---- #8435: twelve words ----
+test('#8435: a signer\'s new wallet is 12 words: the event holds seed and entropy, the words open that seed, a second device reads the same 12', async () => {
+  await withRelay({}, async (r, pool) => {
+    const secret = generateSecretKey();
+    const a = await seedFor(signerOf(secret), { pool: pool(), relays: [r.url], ...FAST });
+    const j = JSON.parse(await localSigner(secret).decrypt(getPublicKey(secret), r.seeds()[0].content));
+    assert.deepEqual([j.v, j.game, j.seed], [1, 'bitcoin-arena', hex(a.seed)], 'an older page reads v, game and seed');
+    assert.match(String(j.entropy), /^[0-9a-f]{32}$/);
+    assert.deepEqual([a.entropy, a.derived], [j.entropy, false]);
+    const words = wordsFor(a.seed, a.entropy);
+    assert.equal(words.length, 12);
+    assert.equal(hex(seedFromPhrase(words.join(' ')).seed), hex(a.seed), 'the 12 words open another wallet');
+    const b = await seedFor(signerOf(secret), { pool: pool(), relays: [r.url], ...FAST });
+    assert.deepEqual([b.created, hex(b.seed), b.entropy, wordsFor(b.seed, b.entropy)], [false, hex(a.seed), a.entropy, words]);
+  });
+});
+
+test('#8435: an older event without entropy, or with one that gives another seed, is the same seed and no 12 words', async () => {
+  for (const extra of [{}, { entropy: '11'.repeat(16) }, { entropy: 'no' }]) {
+    await withRelay({}, async (r, pool) => {
+      const secret = generateSecretKey(), me = localSigner(secret), seed = 'ab'.repeat(32);
+      r.keep(await me.signEvent({ kind: SEED_KIND, created_at: Math.floor(Date.now() / 1000), tags: [['d', SEED_D]], content: await me.encrypt(me.pubkey, JSON.stringify({ v: 1, game: 'bitcoin-arena', seed, ...extra })) }));
+      const got = await seedFor(signerOf(secret), { pool: pool(), relays: [r.url], ...FAST });
+      assert.deepEqual([hex(got.seed), got.entropy, got.derived], [seed, null, false], JSON.stringify(extra));
+    });
+  }
+});
+
+test('#8435: an nsec\'s wallet has no words: derived, when made and when found on the relay', async () => {
+  await withRelay({}, async (r, pool) => {
+    const secret = generateSecretKey(), nsec = () => ({ ...localSigner(secret), method: 'nsec', secret });
+    const a = await seedFor(nsec(), { pool: pool(), relays: [r.url], ...FAST });
+    assert.deepEqual([a.created, a.derived, a.entropy, hex(a.seed)], [true, true, null, hex(derivedSeed(secret))]);
+    const b = await seedFor(nsec(), { pool: pool(), relays: [r.url], ...FAST });
+    assert.deepEqual([b.created, b.derived, b.entropy], [false, true, null]);
+    const c = await seedFor(signerOf(secret), { pool: pool(), relays: [r.url], ...FAST });
+    assert.equal(c.derived, false, 'a signer cannot tell that the nsec gives this seed');
   });
 });

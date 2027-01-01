@@ -209,3 +209,15 @@ test('kanban #4588: a version 2 share is masked (every output gives some share, 
   assert.notDeepEqual(S.recordAuthKeyOf(K, id).pub, S.recordAuthKeyOf(K, fill(32, 0x32)).pub, 'bound to the id');
   assert.equal(S.SYNC_RECORD_VERSION, 2); assert.equal(S.SYNC_VERSION, 1, 'the announcement stays version 1');
 });
+
+test('#8435 the blob: the 12 words\' bytes sealed with the seed; left out when malformed or when a long wallet connection leaves no room', async () => {
+  const K = new Uint8Array(32).fill(9), entropy = '11'.repeat(16), base = { seed: 'ab'.repeat(32), set: [], created: 1 };
+  const open = async (more) => S.openBlob(K, await S.sealBlob(K, { ...base, ...more }, 1n), 1n);
+  assert.equal((await open({ entropy })).entropy, entropy);
+  assert.equal('entropy' in (await open({})), false);
+  assert.equal('entropy' in (await open({ entropy: 'zz'.repeat(16) })), false);
+  const room = 1024 - JSON.stringify({ v: 1, ...base, nwc: '' }).length, more = JSON.stringify({ entropy }).length - 1;
+  assert.equal((await open({ entropy, nwc: 'n'.repeat(room - more) })).entropy, entropy, 'just fits');
+  const long = await open({ entropy, nwc: 'n'.repeat(room - more + 1) });
+  assert.equal('entropy' in long, false); assert.equal(long.seed, base.seed); assert.equal(long.nwc.length, room - more + 1);
+});

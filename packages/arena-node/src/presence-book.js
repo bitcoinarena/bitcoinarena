@@ -10,14 +10,15 @@
 //   checking  a seat reading a 22 census whose root is not the chain census's takes the claim held for that root (POST/GET /absent)
 //             and checks every proof (presence.js checkAbsenceProof) against its own draw of the seatings named: a forged, short or
 //             contradicted proof makes the census invalid here, as at every other seat and at the client. On top, as the owner ruled, a
-//             seat refuses a census leaving out a node it holds a window PRESENT or certificate of
+//             seat refuses a census leaving out a node a window certificate it holds lists. A PRESENT or HEARTBEAT it holds does not
+//             refuse one (kanban #8449): its sender chose who got it. Those keep a node in only where this seat posts
 //
 // ABSENCE ONLY WITH PROOF (the owner 2026-10-27): a node is left out only on threshold-signed certificates (seating.js SEEN), never on
 // what the posting node says it collected.
 //
 // AND THE HEARTBEAT (kanban #727, the owner 2026-10-27): besides seatings, a round's heartbeat slot is a proof too (heartbeat.js) - a
 // slot's certificate (hb_certs, made by heartbeat-agent.js or gathered) names every census node it did not hear missed, and a HEARTBEAT
-// this seat held as a member (hb_beats) is evidence it refuses a census with, as a PRESENT is. A proof's role is a seating's (game,
+// this seat held as a member (hb_beats) keeps the node in when this seat posts, as a PRESENT does. A proof's role is a seating's (game,
 // settlement) or a slot's (heartbeat-0).
 import { createHash } from 'node:crypto';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
@@ -25,7 +26,7 @@ import { decodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { seatingCloseMs, verifyPresent, decodePresent, decodeSeatingCertificate, SEATING_ROLES } from '../../arena-protocol/src/seating.js';
 import { slotsForRole } from '../../arena-protocol/src/sortition.js';
 import { tableAnchorOf } from '../../arena-protocol/src/known-game.js';
-import { absentFrom, weightsOf, checkAbsenceProof, provenProof, presentAt, missedAt, inWindow, ABSENCE_PROOF_SEATINGS } from '../../arena-protocol/src/presence.js';
+import { absentFrom, weightsOf, checkAbsenceProof, provenProof, missedAt, inWindow, ABSENCE_PROOF_SEATINGS } from '../../arena-protocol/src/presence.js';
 import { heartbeatSlotOf, decodeHeartbeatCertificate, HEARTBEAT_ROLES, HEARTBEAT_SLOTS_PER_ROUND, HEARTBEAT_SPACING_MS } from '../../arena-protocol/src/heartbeat.js';
 import { TYPE_HEARTBEAT_HEARD, networkOf } from '../../arena-protocol/src/constants.js';
 import { dutyMarkerOf, dutyMarkerAmong, dayMarkersOf, dutyRoundStands, dutyPostingKey, isPrimaryOf, familyDutyItemsOf, legacyAppOf, DUTY_PROOF_ITEMS, DUTY_EMERGENCY_CAP, targetDay } from '../../arena-protocol/src/duty.js';
@@ -963,7 +964,7 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
 
   /**
    * GET /presence: the PRESENTs this seat holds of these nodes for seatings in the window (up to PROOFS_PER_NODE each), and the window
-   * certificates it holds that name any of them present or missed (up to CERTS_PER_ANSWER), hex.
+   * certificates it holds that name any of them present or missed (up to CERTS_PER_ANSWER, those that list one present first), hex.
    */
   function* proofSteps(nodes, w, rids) {
     const out = [];
@@ -981,12 +982,22 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return out;
   }
   function* certSteps(nodes, seatings) {
-    const want = [...new Set(nodes.map((n) => String(n).toLowerCase()))];
-    const out = [];
+    // THE CERTIFICATES THAT LIST A NODE PRESENT COME FIRST (kanban #8449): one for every node asked about that any lists, then the others that
+    // list one, then those that missed one. In storage order the bound could cut off the one certificate this seat refuses a claim with
+    const want = new Set(nodes.map((n) => String(n).toLowerCase())), open = new Set(want);
+    const first = [], present = [], missed = [];
     for (const s of seatings) {
       yield STEP.row;
-      if (out.length >= CERTS_PER_ANSWER) break;
-      if (want.some((n) => presentAt(n, s) || missedAt(n, s))) out.push(toHex(heldCert(fromHex(s.roundId), s.role)));
+      const here = [...s.present, ...s.seated].filter((n) => want.has(n));
+      if (here.some((n) => open.has(n))) { first.push(s); for (const n of here) open.delete(n); }
+      else if (here.length) { if (present.length < CERTS_PER_ANSWER) present.push(s); }
+      else if (missed.length < CERTS_PER_ANSWER && [...want].some((n) => missedAt(n, s))) missed.push(s);
+    }
+    const out = [];
+    for (const s of [...first, ...present, ...missed].slice(0, Math.max(CERTS_PER_ANSWER, first.length))) {
+      yield STEP.row;
+      const cert = heldCert(fromHex(s.roundId), s.role);
+      if (cert) out.push(toHex(cert));
     }
     return out;
   }
@@ -1062,6 +1073,22 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
   }
 
   /**
+   * THE NODES OF `want` A CERTIFICATE LISTS PRESENT (kanban #8449), when it stands against this seat's own draw and its seating closes in `w`.
+   * Its names are read before any signature is checked.
+   */
+  function listedBy(bytes, w, want) {
+    const beats = bytes[0] === TYPE_HEARTBEAT_HEARD;
+    const c = beats ? decodeHeartbeatCertificate(bytes) : decodeSeatingCertificate(bytes);
+    const role = beats ? HEARTBEAT_ROLES[c.slot] : c.role;
+    const names = beats ? c.groups.flatMap((g) => [...g.heard, ...g.signatures.map((x) => x.nodePubkey)]) : [...c.seated, ...(c.seen || []).flatMap((x) => x.present)];
+    if (!names.some((k) => want.has(toHex(k)))) return [];
+    const d = drawOf(toHex(c.roundId), role);
+    if (!d || !inWindow(w, d.closeMs)) return [];
+    const got = provenProof(bytes, { roundId: c.roundId, role, d, verify });
+    return got.ok ? [...got.seating.present, ...got.seating.seated].filter((n) => want.has(n)) : [];
+  }
+
+  /**
    * THE ABSENT, FOR A CENSUS THIS NODE POSTS: `census` the chain census's node keys, `w` its window, `ask(nodes, w)` an async that
    * answers { presents, certs } (hex) from other seats - each taken - before the claim is made. Answers { claims, certs }: the claims
    * (presence.js absentFrom) and, by `${roundId}:${role}`, the certificate of every seating they name, hex.
@@ -1074,18 +1101,29 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     // A PROOF WHOSE CERTIFICATE IS LONGER THAN A CLAIM CARRIES IS NO PROOF FOR A POSTING (kanban #6592): it is left aside and the claim made
     // again from the rest, so that the claim this node makes is one keepClaim takes
     const tooLong = new Set();
-    const claimOf = (r) => timed('absent claim', () => absentFrom({ seatings: [...r.seatings.values()].filter((s) => !tooLong.has(`${s.roundId}:${s.role}`)), census, window: w, seen: r.presents, dutyOf: (h) => r.duty.get(h) || null, weights }));
+    const listed = new Set();   // present by a certificate another seat handed over that is not the one kept here for its seating (kanban #8449)
+    const claimOf = (r) => timed('absent claim', () => absentFrom({ seatings: [...r.seatings.values()].filter((s) => !tooLong.has(`${s.roundId}:${s.role}`)), census, window: w, seen: [...r.presents, ...listed], dutyOf: (h) => r.duty.get(h) || null, weights }));
     const first = await readWindow(w);
     let claims = claimOf(first);
     // THE CANDIDATES: every node of the census this seat saw nowhere - the certificates it holds are only of seatings it was drawn for
     const seen = seenFrom(first.presents, first.seatings.values());
     const unseen = [...new Set([...census].map((k) => String(k).toLowerCase()))].filter((n) => !seen.has(n));
     if (unseen.length && ask) {
+      for (const n of seen) listed.add(n);   // seen by this seat: a certificate taken below may replace the one that says so
       let got = null;
       try { got = await ask(unseen, w); } catch { got = null; }
       const take = function* () {
         for (const b of (got && got.presents) || []) { try { takeProof(b instanceof Uint8Array ? b : fromHex(b), w); } catch { /* not one */ } yield STEP.taken; }
-        for (const b of (got && got.certs) || []) { try { takeCert(b instanceof Uint8Array ? b : fromHex(b)); } catch { /* not one */ } yield STEP.taken; }
+        const asked = new Set(unseen);
+        for (const b of (got && got.certs) || []) {
+          try {
+            const bytes = b instanceof Uint8Array ? b : fromHex(b);
+            // ONE CERTIFICATE A SEATING IS KEPT, AND THE SEAT THAT SENT THIS ONE REFUSES BY WHAT IT LISTS (kanban #8449)
+            // - and the one kept may give way to a bigger one of the same answer that lists less
+            if (takeCert(bytes).ok) for (const n of listedBy(bytes, w, asked)) listed.add(n);
+          } catch { /* not one */ }
+          yield STEP.taken;
+        }
       };
       await sliced('presence proofs taken', take());
       claims = claimOf(await readWindow(w));
@@ -1255,8 +1293,15 @@ export function presenceBook({ round, roster, verify, log = () => {}, closeOfRou
     return { ok: true, root, digest, kept, nodes: clean.length, certs: Object.keys(certs).length, ...(stalled.length ? { stalled: stalled.length } : {}) };
   }
 
-  /** A SEAT'S CHECK of a claim ({ claims, certs }): every proof (presence.js checkAbsenceProof), and nothing it holds against it. */
-  const check = (claim, { census, w, read = null }) => checkAbsenceProof(claim.claims, { census, window: w, verify, drawOf, dutyOf, seen: read ? seenFrom(read.presents, read.seatings.values()) : seenIn(w),
+  /**
+   * A SEAT'S CHECK of a claim ({ claims, certs }): every proof (presence.js checkAbsenceProof), and no certificate it holds that lists the node.
+   *
+   * NEVER A PRESENT OR A HEARTBEAT THIS SEAT HOLDS (kanban #8449, the rest of #1351): who is handed one is its sender's choice, so a node not drawn
+   * for a seating gave its PRESENT to chosen seats, and they alone refused the census root that leaves it out. An honest node is heard through the
+   * certificate: handed to the round's drawn before the close (roundsToReturn), its PRESENT is listed there by the seated, and every seat can
+   * fetch and check that. The posting node goes on counting the PRESENTs and HEARTBEATs it holds itself (absentForPosting).
+   */
+  const check = (claim, { census, w, read = null }) => checkAbsenceProof(claim.claims, { census, window: w, verify, drawOf, dutyOf, seen: seenFrom([], read ? read.seatings.values() : seatingsIn(w)),
     certOf: (ridHex, role) => { const h = claim.certs && claim.certs[`${ridHex}:${role}`]; return h ? fromHex(h) : heldCert(fromHex(ridHex), role); } });
 
   /**

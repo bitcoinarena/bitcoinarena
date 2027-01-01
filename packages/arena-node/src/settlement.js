@@ -97,7 +97,7 @@ import { windowsOf } from '../../arena-protocol/src/window.js';
 import { resultFinality, settledResult } from './finality.js';
 import { encodeCommitments, decodeCommitments, decodePeerCommitment, encodeShare, decodeShare, commitmentListRefusal, peerCommitmentRefusal, leftOffLast, committedIds } from './pool-wire.js';
 import { transact } from './store.js';
-import { sendPlanToJson, planKey, planRanOut, wordsInRefusals } from './winnings-send.js';
+import { sendPlanToJson, planKey, isSendPlan, planRanOut, wordsInRefusals } from './winnings-send.js';
 import { INVOICE_EXPIRED } from './one-payout.js';
 import { INVOICE_SETTLED } from '../../arena-protocol/src/winnings-send.js';
 import { askerOrder, eligibleAsker } from './payout.js';
@@ -289,6 +289,7 @@ export const FED_SUMMARY_MISS_MS = 30000, FED_SUMMARY_MOST = 512;
 // kanban #3312 (audit settle a5-3-1): a settled round's split (every row ACCEPTED, the split not empty) is final - kept apart, up to this many rounds,
 // so a stranger reading 513 settled rounds in turn no longer pushes each out of the 512 before it is read again
 export const FED_SUMMARY_SETTLED_MOST = 20000;
+const HOLES_SAID = new Set();
 export function federationPlans(args, { federationOf, feesOf, reserveKeyOf = null }) {
   const plan = lockSettlement({ ...args, fees: NO_FEES });
   if (!plan.ok) return { ok: false, why: plan.why };
@@ -1148,6 +1149,8 @@ export class LockSettlement {
     const split = splitByFederation(plan, { roundId: roundIdBytes, ...fed, reserveKeyOf: (fid) => reserveKeys.get(fid) || null,
       unreachedFeesStay: runsDisjointRules(contract.protocolVersion) });   // kanban #2983, protocol 33
     if (!split.ok) return refuse(`no lock is claimed: ${split.why}`);
+    // a federation left out is said once per round (kanban #8458)
+    for (const h of [...(split.payHoles || []), ...(split.feeHoles || [])]) { const k = `${toHex(roundIdBytes)}|${h.why}`; if (!HOLES_SAID.has(k)) { if (HOLES_SAID.size >= 1000) HOLES_SAID.clear(); HOLES_SAID.add(k); console.log(`[settlement] round ${toHex(roundIdBytes).slice(0, 8)}: ${h.why}`); } }
     return { ok: true, anyFed: true, plan, split, base: { plan, entryOf: rest.lockEntry }, contract, locks, ...rest };
   }
 
@@ -4188,7 +4191,8 @@ export class LockSettlement {
       // NEITHER IN NOR OUT: not submitted again (the round's row rule, W6)
       const a = asked.get(fid);
       if (kept && kept.state === SUBMITTING && a && a.verdict === 'mixed') { results.push({ federation: fid, ok: false, state: SUBMITTING, txid: kept.txid, why: `neither in nor out - not submitted again: ${a.why}` }); continue; }
-      let m = await this.fedMessage(roundIdBytes, fid);
+      // one federation whose transaction cannot be built never ends the pass for the others (kanban #8458)
+      let m; try { m = await this.fedMessage(roundIdBytes, fid); } catch (e) { m = refuse(`its transaction could not be built: ${String((e && e.message) || e).slice(0, 200)}`); }
       if (!m.ok) { results.push({ federation: fid, ok: false, why: m.why }); continue; }
       { const up = this.#givenUp(roundIdBytes, where, m); if (up) { results.push({ federation: fid, ok: false, state: REFUSED, txid: up.txid, why: up.why }); continue; } }
       let signature = !m.named && kept && kept.signature && kept.signature.length && kept.txid === m.txid ? kept.signature : null;
@@ -4647,7 +4651,7 @@ export class LockSettlement {
     const needed = receiptsNeeded(contract.settlementSlots || seats.length), mayBeWrong = seats.length - needed;
     const keeps = new Set([own]), not = new Set();
     for (const { value } of await this.#peerPlans(roundIdBytes, seats)) {
-      if (!value || !value.from || value.from === own || !Array.isArray(value.rows) || !value.rows.every((r) => r && typeof r === 'object' && !Array.isArray(r))) continue;
+      if (!value || !value.from || value.from === own || !isSendPlan(value.rows)) continue;
       (planKey(value.rows) === key ? keeps : not).add(value.from);
     }
     for (const k of keeps) not.delete(k);
@@ -4671,7 +4675,7 @@ export class LockSettlement {
     for (const { value } of asked) {
       const rows = value && value.rows;
       // kanban #4243: a plan whose rows are not all objects is no plan - one seat's [null] threw out of planKey and check on every pass
-      if (!Array.isArray(rows) || !rows.length || !rows.every((r) => r && typeof r === 'object' && !Array.isArray(r))) continue;
+      if (!isSendPlan(rows) || !rows.length) continue;
       const same = plans.find((p) => planKey(p.rows) === planKey(rows));
       if (!same) plans.push({ rows, from: value.from, by: new Set(value.from ? [value.from] : []) });
       else { if (!same.from && value.from) same.from = value.from; if (value.from) same.by.add(value.from); }

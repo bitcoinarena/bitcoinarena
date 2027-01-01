@@ -29,6 +29,7 @@ export function bunkerRefusal(text) {
 
 // what the page says for what the login module (or a signer, a relay) threw: the module's sentences by their meaning, anything else by the step
 const WORDS = [
+  [/^Your wallet was not found on the Nostr relays/, 'Your wallet was not found on the Nostr relays. No new one was made. Try again later, or open your wallet with your words.'],   // kanban #8435: the module's own sentence
   [/^no Nostr extension/, 'No Nostr extension was found in this browser (Alby, nos2x, …). Install one and reload this page, or choose another way.'],
   [/does not support NIP-44/, 'Your Nostr extension cannot encrypt your wallet safely (it has no NIP-44). Update it, or choose another way.'],
   [/cannot sign events/, 'Your Nostr extension cannot sign. Update it, or choose another way.'],
@@ -71,7 +72,7 @@ const ASK = { app: 'Confirm in your signer app if it asks you.', bunker: 'Confir
  *           page of the signer to open), open (true for the last step)
  *   ask     another wallet is open or remembered on this device: replace it?
  *   failed  why
- * `known(seed)` answers whether ANOTHER wallet is open or remembered; `finish(seed, made)` takes the wallet (made: new, its words are offered).
+ * `known(seed)` answers whether ANOTHER wallet is open or remembered; `finish(seed, made)` takes the wallet (made: its words are offered).
  */
 export function nostrFlow({ show, finish, known = async () => false, lib = nostrLib, relays = undefined, signerRelays = undefined, limitMs = NOSTR_LIMIT_MS, seedOptions = {},
   pool = () => new lib.SimplePool(), tickMs = 200, store = { get: () => null, set() {}, del() {} } }) {
@@ -79,11 +80,18 @@ export function nostrFlow({ show, finish, known = async () => false, lib = nostr
   // accounts whose words are still to be shown (a new wallet, or one that went out without the relay's last word): public keys only, kept in the
   // browser so that a reload does not lose it, and in memory where the storage is blocked
   const unsure = new Set(), had = new Set(), sent = new Map(), KEY = 'arena.verify.nostr-words', HAD = 'arena.verify.nostr-words-taken';
+  // the accounts this browser saw a wallet of (kanban #8435): public keys only
+  const seen = new Set(), SEEN = 'arena.verify.nostr-had';
   const list = (key) => { try { const l = JSON.parse(store.get(key) || '[]'); return Array.isArray(l) ? l : []; } catch { return []; } };
   const kept = () => list(KEY);
   const owed = (k) => unsure.has(k) || kept().includes(k);
   // the seeds this page sent out itself, per account, until the words are taken; never stored (kanban #7855)
   const mark = (seed) => Array.from(seed).join();
+  const hadOne = (k) => seen.has(k) || list(SEEN).includes(k) || was(k);
+  const keepSeen = (k) => { seen.add(k); try { const l = list(SEEN); if (!l.includes(k)) store.set(SEEN, JSON.stringify([...l, k])); } catch { /* blocked: memory only */ } };
+  // of those, the ones whose wallet was the seed their nsec gives: the nsec opens that one again when no relay holds it any more
+  const own = new Map(), OWN = 'arena.verify.nostr-own', ownSeed = (k) => (own.has(k) ? own.get(k) : list(OWN).includes(k));
+  const keepOwn = (k, yes) => { own.set(k, yes); try { const l = list(OWN).filter((x) => x !== k); if (yes) l.push(k); if (l.length) store.set(OWN, JSON.stringify(l)); else store.del(OWN); } catch { /* blocked: memory only */ } };
   // the accounts whose words the player has taken once: a wallet that is only not sure to be on the game's relay does not offer them again (kanban #7855)
   const was = (k) => had.has(k) || list(HAD).includes(k);
   const took = (k) => { had.add(k); try { const l = list(HAD); if (!l.includes(k)) store.set(HAD, JSON.stringify([...l, k])); } catch { /* blocked: memory only */ } };
@@ -131,16 +139,20 @@ export function nostrFlow({ show, finish, known = async () => false, lib = nostr
       if (run !== r) { try { Promise.resolve(signer.close()).catch(() => {}); } catch { /* closed already */ } return; }
       r.signer = signer; r.auth = null;
       const act = ASK[way] || null, again = owed(signer.pubkey);
-      const got = await lib.seedFor(signer, { pool: r.pool, signal: r.stop.signal, fresh: way === 'new', settle: SETTLE_MS, ...(relays ? { relays } : {}), ...seedOptions,
+      const got = await lib.seedFor(signer, { pool: r.pool, signal: r.stop.signal, fresh: way === 'new', hadWallet: hadOne(signer.pubkey) && (ownSeed(signer.pubkey) ? 'derived' : true), settle: SETTLE_MS, ...(relays ? { relays } : {}), ...seedOptions,
         onSent: (seed) => sent.set(signer.pubkey, (sent.get(signer.pubkey) || new Set()).add(mark(seed))),
         onStep: (s) => { if (s === 'publish') owe(signer.pubkey, true); step(r, OF_SEED[s], s === 'read' || s === 'signer' ? act : null); },
         onMining: () => { clock(r, true); step(r, 'work'); r.part = 0; },
         onWork: (f) => { if (run !== r) return; if (f < 1 || r.step !== 'work') { r.part = 1 - Math.exp(-f); return; } if (r.until === null) clock(r); r.act = act; } });
       if (run !== r) return;
       const pk = signer.pubkey;
+      keepSeen(pk); if (way === 'nsec' || way === 'new') keepOwn(pk, !!(got.derived || got.from === 'derived'));   // a signer cannot tell
       const created = got.created || !!sent.get(pk)?.has(mark(got.seed));   // also a wallet an earlier try here sent out before it broke off
       const made = got.created || again || (got.atHome === false && !was(pk));   // found only elsewhere: its words may never have been shown
       owe(pk, made);
+      // THE WORDS ONLY WHERE THE WALLET HAS TOO FEW KEEPERS (kanban #8435): not when two relays of our own hold it (the only one of a list of one),
+      // not for a seed the nsec gives again. The mark above stays
+      const show = made && got.from !== 'derived' && !got.derived && !(got.kept >= Math.min(2, got.keepers));
       step(r, 'open');
       const other = await known(got.seed).catch(() => true);   // not known: asked
       if (run !== r) return;
@@ -153,7 +165,9 @@ export function nostrFlow({ show, finish, known = async () => false, lib = nostr
       }
       account = null; last = null;
       end('done'); state = { at: 'closed' };
-      finish(got.seed, made, { created, taken: () => { owe(pk, false); took(pk); sent.delete(pk); } });
+      // no note of this wallet can be older than now: drawn here, or given by an account made here. Not what an nsec gives: it may have been used elsewhere
+      const unused = !!got.created && (way === 'new' || (!got.derived && got.from !== 'derived'));
+      finish(got.seed, show, { created, unused, entropy: got.entropy, derived: got.derived, taken: () => { owe(pk, false); took(pk); sent.delete(pk); } });
     } catch (e) { fail(r, nostrWords(e, way !== 'nsec' && way !== 'new')); }
   };
   return {

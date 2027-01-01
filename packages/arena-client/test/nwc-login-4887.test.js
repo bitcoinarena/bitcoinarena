@@ -9,6 +9,7 @@ import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import * as S from '../src/sync-crypto.js';
 import { rememberLogin, recallLogin, forgetLogin, REMEMBER_ID, REMEMBER_MS } from '../src/remember-login.js';
+import { shortWalletOf } from '../src/bip39.js';
 
 const NWC = 'nostr+walletconnect://' + 'ab'.repeat(32) + '?relay=wss%3A%2F%2Frelay.example&secret=' + 'cd'.repeat(32);
 const read = (p) => readFileSync(new URL(p, import.meta.url), 'utf8');
@@ -44,20 +45,34 @@ test('#4887 the remembered login: sealed under a non-extractable key, opened aga
   assert.equal(await recallLogin(kv), null);
 });
 
-test('#4887 the login page: NWC at sign-in and create, the login remembered and opened, Log out on both origins, NWC handed over', () => {
+test('#4887 the login page: sign-in and create without a connection field, the login remembered and opened, Log out on both origins, NWC handed over', () => {
   const js = read('../src/verify-page.js'), html = read('../src/verify-page.html');
-  for (const id of ['nwc-in', 'remember', 'bar-logout', 'nodes-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
-  assert.match(html, />Nostr Wallet Connect<\/summary>/);
-  assert.match(js, /found = await servers\(\); made = await W\.createPortableWallet\(\{ name, pin, seed: s, servers: found, fewOk: onTestnet\(\), onStep: step, nwc \}\)/);
+  for (const id of ['name', 'pin', 'signin', 'create', 'remember', 'bar-logout', 'nodes-logout']) assert.match(html, new RegExp(`id="${id}"`), id);
+  // kanban #8438: sign-in no longer asks for a wallet connection (the deposit window offers it); without the field the form still sends
+  assert.ok(!html.includes('id="nwc-in"') && !html.includes('id="nwc-box"'), 'no connection field on the login page');
+  const typed = js.match(/^ *const typedNwc = .*$/m)[0];
+  assert.deepEqual(new Function('$', 'parseConnection', `${typed}\nreturn typedNwc();`)(() => null, () => ({ ok: false, why: 'x' })), { uri: null });
+  assert.match(js, /found = await servers\(\); made = await W\.createPortableWallet\(\{ name, pin, seed: s, servers: found, fewOk: onTestnet\(\), onStep: step, nwc, entropy: w\.entropy \? hex\(w\.entropy\) : null \}\)/);
   assert.match(js, /W\.resharePortableWallet\(\{ name, pin, signedIn: r, servers: set, onStep: \(x, d\) => st\.step\(x, d\), \.\.\.\(newNwc \? \{ nwc: newNwc \} : \{\}\) \}\)/);
   assert.match(js, /nwc = newNwc \|\| r\.nwc \|\| null;/);
-  assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc \}\)/);
+  assert.match(js, /await rememberLogin\(rememberKv, \{ seed: s, nwc, \.\.\.knownOf\(s\) \}\)/);
   assert.match(js, /signed\(r\.seed, 'Signed in - remembered on this device/);
   assert.match(js, /loggingOut \? logoutArrives\(\{ search: location\.search, kvs: \[\(\) => rememberKv, /);
   // kanban #4895, #5086: the seed and the connection go through handoverWallet - as before with the pocket flag off, neither with it on
   assert.match(js, /\.\.\.handoverWallet\(\{ on: pocketOn, seedHex: hex\(who\), nwc, free \}\),\n[^\n]*#8379[^\n]*\n\s+\.\.\.\(pocketOn \? \{ pocketPlayer: [^\n]*? \} : \{\}\), \.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText/);
   assert.match(readFileSync(new URL('../src/verify-pocket.js', import.meta.url), 'utf8'), /return \{ seed: seedHex, \.\.\.\(nwc \? \{ nwc \} : \{\}\) \};/);
   assert.match(js, /#arena-logout=\$\{encodeURIComponent\(here\)\}/);
+});
+
+test('#8435 the remembered login: the same wallet remembered again keeps its words\' bytes, another wallet never takes them over', async () => {
+  const kv = mapKv(), entropy = '11'.repeat(16), { seed } = shortWalletOf(new Uint8Array(16).fill(0x11));
+  await rememberLogin(kv, { seed, entropy, derived: true });
+  await rememberLogin(kv, { seed, nwc: NWC });
+  const again = await recallLogin(kv);
+  assert.deepEqual([again.entropy, again.derived, again.nwc], [entropy, true, NWC]);
+  await rememberLogin(kv, { seed: new Uint8Array(32).fill(5) });
+  const other = await recallLogin(kv);
+  assert.deepEqual([other.entropy, other.derived], [null, false]);
 });
 
 const storage = (init = {}) => { const m = new Map(Object.entries(init)); return { m, getItem: (k) => (m.has(k) ? m.get(k) : null), setItem: (k, v) => m.set(k, String(v)), removeItem: (k) => m.delete(k) }; };
@@ -231,11 +246,12 @@ test('#4887 a return visit with a kept node and a remembered login goes straight
 test('#4888 a wallet made on the login page gets the faucet\'s start grant in the lobby', () => {
   const js = read('../src/verify-page.js'), sw = read('../../../src/arena-ui/verify-sw.html');
   // every new wallet ends at its words (kanban #7855 gave that one way out to the Nostr login too): created unless the caller says the wallet was there before
-  assert.match(js, /const showWords = \(s, shown = null, \{ created = true, taken = \(\) => \{\} \} = \{\}\) => \{/);
+  assert.match(js, /const showWords = \(s, words = null, \{ created = true, taken = \(\) => \{\} \} = \{\}\) => \{/);
   assert.match(js, /if \(created\) justCreated = true; taken\(\); signed\(s, created \? 'Account created\.' : 'Opened with your Nostr account\.'\);/);
-  assert.match(js, /if \(made\.seed\) \{ nwc = made\.nwc; showWords\(made\.seed, wordsMade\.get\(hex\(made\.seed\)\) \|\| null\); \}\n\s+else showWords\(w\.seed, w\.words\);/, 'Create names no `created`: it is one');
+  assert.match(js, /if \(made\.seed\) \{ nwc = made\.nwc; if \(made\.entropy\) knowWords\(made\.seed, made\); showWords\(made\.seed, wordsMade\.get\(hex\(made\.seed\)\) \|\| null\); \}\n\s+else showWords\(w\.seed, w\.words\);/, 'Create names no `created`: it is one');
+  assert.match(js, /const created = !!\(more && more\.created\); if \(more && more\.unused\) \{[^}]*\} if \(!made && created\) justCreated = true; if \(made\)/, 'a new Nostr wallet whose words are not shown is created all the same (#8435)');
   assert.match(js, /if \(made\) \{ \$\('words-note'\)\.className = 'hidden'; showWords\(s, null, more\); \}/);
-  assert.match(read('../src/verify-nostr.js'), /const created = got\.created \|\| [\s\S]{0,2000}?finish\(got\.seed, made, \{ created, /, 'a Nostr login that made the wallet says so');
+  assert.match(read('../src/verify-nostr.js'), /const created = got\.created \|\| [\s\S]{0,2000}?finish\(got\.seed, show, \{ created, /, 'a Nostr login that made the wallet says so');
   assert.match(js, /\.\.\.\(justCreated \? \{ welcome: true \} : \{\}\), list: c\.listText,/);   // kanban #4895 part 4: the welcome comes in pocket mode too, and the lobby hands it on to the main wallet (ARENA_POCKET_SWEEP('welcome'))
   assert.match(sw, /if \(handover\.welcome === true && !localStorage\.getItem\('arena\.welcome\.pending'\)\) localStorage\.setItem\('arena\.welcome\.pending', '1'\);/);
 });

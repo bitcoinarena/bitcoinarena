@@ -15,6 +15,7 @@
 import { fromHex, toHex } from '../../arena-protocol/src/hash.js';
 import { verifyHostingAttest, buildHostingBundle, checkHostingBundle, drawHostingProbers, hostingDayOf, hostingDayStartMs, HOSTING_DAY_MS }
   from '../../arena-protocol/src/hosting-standing.js';
+import { createAskQueue } from './hosting-ask.js';
 
 export const HOSTING_KEEP_DAYS = 4;
 /** At most this many attests one POST takes, and one GET /hosting/attests answers. */
@@ -23,6 +24,12 @@ export const ATTESTS_PER_POST = 256;
 export const BUNDLE_ASK_AGAIN_MS = 30000;
 /** A root whose bundle no seat served for this long (asked at least 3 times) is refused here as missing - asked again later (kanban #4510). */
 export const BUNDLE_MISSING_MS = 600000;
+/**
+ * Roots this seat keeps its asks and refusals of, and roots that stand (kanban #8453). Kept apart, and far above what one census asks for at once:
+ * a root let go while it is being judged starts again at its first ask, so made-up roots pushed each other out and were never all refused.
+ */
+export const ROOTS_KEPT = 16384;
+export const STANDING_KEPT = 4096;
 const HEX64 = /^[0-9a-f]{64}$/;
 /** At most this many attests of one prober about one node on one day are kept, its latest (kanban #4523, #4524). */
 export const ATTESTS_PER_PROBER = 4;
@@ -48,7 +55,16 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
   // WHEN THIS SEAT TOOK EACH ATTEST (kanban #4665): the absence rule counts only attests taken while their day was open (judge). A row of a book
   // from before has none (NULL): it is not counted there.
   try { if (!db.prepare('PRAGMA table_info(hosting_attests)').all().some((c) => c.name === 'took_ms')) db.exec('ALTER TABLE hosting_attests ADD COLUMN took_ms INTEGER'); } catch { /* counted as not in time */ }
-  const verdicts = new Map();      // root hex -> { ok: true, day, standing: Set } | { ok: false, refused: true, why }
+  const stands = new Map();        // root hex -> { ok: true, day, standing: Set }
+  const refusals = new Map();      // root hex -> { ok: false, refused: true, why }
+  const bound = (map, most) => { if (map.size > most) map.delete(map.keys().next().value); };
+  const verdictOf = (r) => stands.get(r) || refusals.get(r);
+  const keepVerdict = (r, v) => {
+    (v.ok ? refusals : stands).delete(r);
+    (v.ok ? stands : refusals).set(r, v);
+    bound(stands, STANDING_KEPT); bound(refusals, ROOTS_KEPT);
+    return v;
+  };
   const asking = new Map();        // root hex -> { atMs, p }
   const missing = new Map();       // root hex -> { firstMs, n } asks that found no bundle at any seat
   const nid = () => (typeof networkIdHex === 'function' ? networkIdHex() : networkIdHex);
@@ -229,16 +245,12 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     // the root hashes the anchor: past the hash check a bundle naming another anchor than the day's is the root's own fault
     if (ac.anchor !== b.anchor) {
       const v = { ok: false, refused: true, ...reading, why: `the bundle names anchor ${b.anchor}, the day's anchor is ${ac.anchor}` };
-      verdicts.set(root, v); if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);
-      return v;
+      return keepVerdict(root, v);
     }
     // the proofs it carries are attests this seat holds from now on
     if (c.ok) for (const list of Object.values(b.proofs)) for (const h of list) { try { take(fromHex(h)); } catch { /* checked above */ } }
     const v = c.ok ? { ok: true, day: b.day, standing: c.standing, noStanding: c.noStanding } : { ok: false, refused: true, ...reading, why: c.why };
-    verdicts.set(root, v);
-    // room for the verdicts of every root a census asks for at once (kanban #4557, roster.js HOSTING_ROOTS_ASKED_AT_ONCE): a forged root's refusal
-    // let go while the next ones are judged would be asked for again, the census pending meanwhile
-    if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);
+    keepVerdict(root, v);
     // (only the fields checked: what else an answer carries is not kept - kanban #6473)
     if (c.ok) keepBundle({ day: b.day, anchor: b.anchor, root, noStanding: b.noStanding, proofs: b.proofs,
       ...(b.misses ? { misses: Object.fromEntries(Object.entries(b.misses).map(([k, m]) => [k, { round: String(m.round).slice(0, 64), notes: m.notes }])) } : {}) });
@@ -246,60 +258,84 @@ export function createHostingBook({ db, networkIdHex, verify, anchorCensus, fetc
     return v;
   }
 
-  /** Fetch (if not held) and judge a root in the background; one at a time per root, again after BUNDLE_ASK_AGAIN_MS. */
-  function ensure(root) {
+  // ONE ANCHOR READING FOR ALL REFUSALS OF A DAY (kanban #8453): with many candidates each refusal's check (ensure) shares it for BUNDLE_ASK_AGAIN_MS
+  const readings = new Map();      // day -> { atMs, p }
+  const readingOf = (day) => {
+    const had = readings.get(day);
+    if (had && nowMs() - had.atMs < BUNDLE_ASK_AGAIN_MS) return had.p;
+    const p = anchorCensus(day);
+    readings.set(day, { atMs: nowMs(), p }); bound(readings, 16);
+    return p;
+  };
+
+  /**
+   * Fetch (if not held) and judge a root in the background; one at a time per root, again after BUNDLE_ASK_AGAIN_MS. `many`: for a census with
+   * more candidates than are asked for at once (kanban #8453) - a root to be judged again is left to the queue.
+   */
+  function ensure(root, { many = false } = {}) {
     const r = String(root).toLowerCase();
     const had = asking.get(r);
     // a refusal that rests on this seat's anchor reading is checked against the reading now (kanban #4577; verdict() asks at most every
     // BUNDLE_ASK_AGAIN_MS): one anchorCensus read, the bundle fetched and judged again only when the reading changed
-    const was = verdicts.get(r), rests = !!(was && was.refused && was.anchor !== undefined);
+    const was = verdictOf(r), rests = !!(was && was.refused && was.anchor !== undefined);
     if (had && (had.p || (!rests && nowMs() - had.atMs < BUNDLE_ASK_AGAIN_MS))) return had.p || Promise.resolve(null);
     const p = (async () => {
       if (rests) {
         was.atMs = nowMs();
-        const ac = await anchorCensus(was.day);
+        const ac = await (many ? readingOf(was.day) : anchorCensus(was.day));
         if (!ac || !ac.ok || (ac.anchor === was.anchor && (ac.anchorHash ?? null) === was.anchorHash)) return was;
-        if (verdicts.get(r) === was) verdicts.delete(r);
+        if (refusals.get(r) === was) refusals.delete(r);
         say({ hosting: 'root judged again', root: r.slice(0, 16), day: was.day, anchor: ac.anchor, was: was.anchor });
+        if (many) return null;
       }
       const b = bundleBody(r);
       if (b) return judge(r, b);
       if (typeof fetchBundle !== 'function') return null;
       // each seat's answer is judged as it comes; the fetch goes on past an answer whose own fault refused it (kanban #4522)
       let last = null, got = null;
-      try { got = await fetchBundle(r, async (x) => { last = await judge(r, x); return !!(last && (last.ok || last.refused)); }); } catch { got = null; }
+      const m0 = missing.get(r), all = !!m0 && m0.n >= 2 && nowMs() - m0.firstMs >= BUNDLE_MISSING_MS;   // this ask may refuse it
+      try { got = await fetchBundle(r, async (x) => { last = await judge(r, x); return !!(last && (last.ok || last.refused)); }, { many, all }); } catch { got = null; }
       if (got && !last) last = await judge(r, got);   // a fetch that does not ask
       // NO SEAT SERVES IT (kanban #4510): a root posted with no bundle behind it is refused after BUNDLE_MISSING_MS - the census passes it over
       if (!got) {
         const m = missing.get(r) || { firstMs: nowMs(), n: 0 }; m.n++; missing.set(r, m);
-        if (missing.size > 256) missing.delete(missing.keys().next().value);
-        if (m.n >= 3 && nowMs() - m.firstMs >= BUNDLE_MISSING_MS && !(verdicts.get(r) && verdicts.get(r).ok)) {
+        bound(missing, ROOTS_KEPT);
+        if (all && !stands.has(r)) {
           const v = { ok: false, refused: true, missing: true, why: `no seat serves the bundle of hosting root ${r.slice(0, 16)} (asked ${m.n} times since ${new Date(m.firstMs).toISOString()})` };
-          verdicts.set(r, v); if (verdicts.size > 512) verdicts.delete(verdicts.keys().next().value);   // bounded here too (kanban #4557)
-          say({ hosting: 'root missing', root: r.slice(0, 16), asks: m.n });
+          const before = refusals.get(r);
+          keepVerdict(r, v);
+          if (!many || !before) say({ hosting: 'root missing', root: r.slice(0, 16), asks: m.n });
           return v;
         }
       } else missing.delete(r);
       return last;
     })().catch((e) => { say({ hosting: 'root not judged', root: r.slice(0, 16), why: e.message }); return null; })
-      .finally(() => { asking.set(r, { atMs: nowMs(), p: null }); if (asking.size > 256) asking.delete(asking.keys().next().value); });
+      .finally(() => { asking.set(r, { atMs: nowMs(), p: null }); bound(asking, ROOTS_KEPT); });
     asking.set(r, { atMs: nowMs(), p });
     return p;
   }
 
+  const queue = createAskQueue({ nowMs, againMs: BUNDLE_ASK_AGAIN_MS, most: ROOTS_KEPT, ask: (r) => ensure(r, { many: true }),
+    stateOf: (r) => {
+      const v = verdictOf(r), a = asking.get(r), m = missing.get(r);
+      return { judged: !!v, missing: !!(v && v.missing), asks: m ? m.n : 0, atMs: a ? a.atMs : null, running: !!(a && a.p) };
+    } });
+
   /**
    * THE VERDICT ON A ROOT, synchronously (the census derivation asks it): { ok: true, standing } | { ok: false, refused: true, why } (governs
-   * nothing) | { ok: false, notYet: true, why } (asked for in the background).
+   * nothing) | { ok: false, notYet: true, why } (asked for in the background). `many`: the census has more candidates than are asked for at once
+   * (roster.js HOSTING_ROOTS_ASKED_AT_ONCE, kanban #8453): the queue asks for the root in its turn. The answer is the same either way.
    */
-  function verdict(root) {
+  function verdict(root, { many = false } = {}) {
     const r = String(root).toLowerCase();
-    const v = verdicts.get(r);
+    const v = verdictOf(r);
+    const askFor = () => (many ? queue.want(r) : ensure(r));
     if (v) {
-      if (v.missing) ensure(r);   // a missing bundle is asked for again: once one stands, it governs
-      else if (v.refused && v.anchor !== undefined && nowMs() - v.atMs >= BUNDLE_ASK_AGAIN_MS) ensure(r);   // its anchor reading, checked again (kanban #4577)
+      if (v.missing) askFor();   // a missing bundle is asked for again: once one stands, it governs
+      else if (v.refused && v.anchor !== undefined && nowMs() - v.atMs >= BUNDLE_ASK_AGAIN_MS) ensure(r, { many });   // its anchor reading, checked again (kanban #4577)
       return v;
     }
-    ensure(r);
+    askFor();
     return { ok: false, notYet: true, why: `the bundle of hosting root ${r.slice(0, 16)} is not judged here yet` };
   }
 

@@ -31,7 +31,9 @@ const checks = (d) => (d.days || []).reduce((n, x) => n + ((x && x.clientCheck) 
 
 /** Per day and game: { covers, period, game, series: [..], unreadable: [..], firstStartMs, protocols, clients }. */
 // the play test's lines (kanban #5112, #6044): an alert for one of them stays open while a run does not test it
-export const PLAYTEST_LINES = ['rps-paid', 'updown-paid', 'nextblock-paid', 'opr-free'];
+/** kanban #8439 (owner 2027-01-01): games taken out of the lobby. Nobody can join them: no alert about their rounds. */
+export const OUT_OF_LOBBY = new Set(['rock-paper-scissors']);
+export const PLAYTEST_LINES = ['updown-paid', 'nextblock-paid', 'opr-free'];
 export function playableOf(dutyBodies) {
   const d = bestOf(dutyBodies);
   const out = [];
@@ -43,6 +45,7 @@ export function playableOf(dutyBodies) {
     const by = new Map();
     for (const x of day.clientCheck) { const g = x.game || '?'; if (!by.has(g)) by.set(g, []); by.get(g).push(x); }
     for (const [game, xs] of by) {
+      if (OUT_OF_LOBBY.has(game)) continue;
       const unreadable = xs.filter((x) => x.ok === false);
       out.push({ covers: day.covers, period: day.period, game, series: xs, unreadable,
         firstStartMs: Math.min(...xs.map((x) => Number(x.startMs))), protocols: [...new Set(xs.map((x) => x.protocol))].sort((a, b) => a - b),

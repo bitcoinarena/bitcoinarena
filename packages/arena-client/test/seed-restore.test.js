@@ -80,7 +80,7 @@ test('Settings has the restore field wired to restoreSeed; the round page has no
   // the card is React's (kanban #564, arena-web SettingsCards: SeedCard), handed the page's restore
   const src = readFileSync(new URL('../../arena-web/src/arena/SettingsCards.jsx', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('export class SeedCard'));
-  assert.match(card, /<input type="password" autoComplete="off" placeholder="your 24 words, or your seed \(64 hex\)"/);
+  assert.match(card, /<input type="password" autoComplete="off" placeholder="your 12 or 24 words, or your seed \(64 hex\)"/);
   assert.match(card, /<button type="button" onClick=\{\(\) => this\.restore\(\)\}>use my seed<\/button>/);
   assert.match(page, /ARENACLIENT\.restoreSeed\(\{ text, session: window\.sessionStorage, kept, now: Date\.now\(\), liveRun, heldElsewhere \}\)/);
   assert.match(page, /onRestore: \(t\) => window\.ARENA_RESTORE_SEED\(t\)/);

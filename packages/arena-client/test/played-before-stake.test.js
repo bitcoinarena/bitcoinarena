@@ -11,7 +11,7 @@ import vm from 'node:vm';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import * as H from '../src/handoff.js';
 import { fetchLobby, forgetSkippedNodes, lobbyRowNotOffered } from '../src/lobby.js';
-import { keepRoundContract } from '../src/join.js';
+import { handoutRefusalWords, keepRoundContract } from '../src/join.js';
 import { forgetProofs, identityProofDigest } from '../src/seat-identity.js';
 import { identityBoundDigest } from '../../arena-protocol/src/identity-proof.js';
 import { lobbyListingId } from '../../arena-protocol/src/lobby-listing.js';
@@ -111,6 +111,10 @@ const KEPT = 'this round takes no stake right now. Nothing was locked, your sats
 test('kept back before the lock, the tile takes the round of the same window that is played, by itself, once', () => {
   const p = tile([row(BACKUP, 150000), row(PRIMARY, 150000), row(NEXT, 240000)]); assert.deepEqual(p.joined, [BACKUP]);
   p.refuse(KEPT); assert.deepEqual(p.joined, [BACKUP, PRIMARY]); p.step(20); assert.equal(p.joined.length, 2); p.refuse(KEPT); p.step(5); assert.equal(p.joined.length, 2, 'a second round by itself');
+});
+test('#8411 refused at the handout, the tile joins the round that is played, by itself, once', () => {
+  const p = tile([row(BACKUP, 150000), row(PRIMARY, 150000), row(NEXT, 240000)]), words = handoutRefusalWords({ reason: 'notplayed' }); assert.deepEqual(p.joined, [BACKUP]);
+  p.refuse(words); assert.deepEqual(p.joined, [BACKUP, PRIMARY]); p.step(20); assert.equal(p.joined.length, 2); p.refuse(words); p.step(5); assert.equal(p.joined.length, 2, 'a second round by itself');
 });
 test('the seats refuse it for another reason and no other round of that window is there: said as it is, nothing is joined without a tap', () => {
   const p = tile([row(BACKUP, 150000), row(NEXT, 240000)]); p.refuse(KEPT); p.step(10); assert.deepEqual(p.joined, [BACKUP]); assert.match(p.mine.textContent, /this round takes no stake right now\. Nothing was locked.*Tap to try again/); assert.doesNotMatch(p.mine.textContent, /another table/);

@@ -259,6 +259,26 @@ export function oneTilePerGame(games) {
   return out;
 }
 
+/** Games taken out of the lobby (kanban #8439, owner 2027-01-01): no tile, and no way in by a link. The list of games itself stays complete, so a round, a result, a payout or a hidden choice of an earlier round is still found, shown and paid. */
+export const OUT_OF_LOBBY = Object.freeze(['rock-paper-scissors']);
+
+/** The tiles the lobby shows. */
+export const inLobby = (tiles) => (tiles || []).filter((t) => !OUT_OF_LOBBY.includes(t && t.name));
+
+/** True where the player already has an entry in the round this page is on: the address names it (?returned= from a hoster, ?round= on a reload), or this tab's own round link did (`consent`). `begun(id)`: is a stake of it out. */
+export function enteredRound(search, consent, begun) {
+  const q = new URLSearchParams(String(search || '').replace(/^\?/, ''));
+  const id = String(q.get('returned') || q.get('round') || consent || '').toLowerCase();
+  return !!(id && begun && begun(id));
+}
+
+/** The game a link names (?game=<name or a version's id>), or null. One out of the lobby only where the player already has an entry in the round the page is on. `tiles`: every game's tile, those out of the lobby too. */
+export function linkedGame(named, games, tiles, entered) {
+  if (!named) return null;
+  const g = (games || []).find((x) => x.id === String(named).toLowerCase()) || (tiles || []).find((x) => x.name === named) || null;
+  return g && (entered || !OUT_OF_LOBBY.includes(g.name)) ? g : null;
+}
+
 /** The lobby's rows of one game (each row carries its contract's game id as `game`). */
 export const rowsOfGame = (rows, gameIdHex) => (rows || []).filter((r) => String(r && r.game).toLowerCase() === String(gameIdHex).toLowerCase());
 

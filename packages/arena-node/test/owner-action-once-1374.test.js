@@ -5,7 +5,7 @@
 import { test, mock } from 'node:test';
 import assert from 'node:assert/strict';
 
-const B1 = { txid: 'a1'.repeat(32), vout: 0, sats: 100000, advert: { roles: ['game'], guardianCapable: false, protocolVersions: [1], operatorId: 'op' } };
+const B1 = { txid: 'a1'.repeat(32), vout: 0, sats: 100000, height: 90, advert: { roles: ['game'], guardianCapable: false, protocolVersions: [1], operatorId: 'op' } };
 mock.module('../src/bond-wallet-rpc.js', { namedExports: { regtest: () => ({ bondsOf: () => [...BONDS], newestUpdateOf: () => null,
   postBond: () => { throw new Error('BUILD: a second bond would be funded'); }, prepareAdvertUpdate: () => { throw new Error('BUILD: a second update would be funded'); } }) } });
 let BONDS = [B1];

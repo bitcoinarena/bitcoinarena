@@ -219,6 +219,7 @@ import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck, clien
 import { playSeen, playOfRound, playersLoad } from './play-seen.js';   // kanban #7013
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
+import { createBundleFetch } from './hosting-ask.js';   // kanban #8453
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
 import { runHostingTest } from './hosting-test.js';   // kanban #3984
 import { hostingOriginOf } from '../../arena-protocol/src/hosting-origin.js';   // kanban #4866
@@ -321,7 +322,7 @@ import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/sr
 import { hostOf, payoutAddressRefusal, lnurlPublicFetch } from './public-fetch.js';
 import { WinningsSend, sendPlanToJson, decodeNamedResendList, NAMED_RESEND_MEMBER_BYTES } from './winnings-send.js';
 import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk } from './send-plan-ask.js';
-import { objectionWindowAllowed, mediansAllBonds, timesByRoundClock } from '../../arena-protocol/src/constants.js';   // kanban #1398
+import { objectionWindowAllowed, mediansAllBonds, timesByRoundClock, namesNoDraw } from '../../arena-protocol/src/constants.js';   // kanban #1398
 import { settledListDigest } from '../../arena-protocol/src/settled-list.js';   // kanban #2108, #2123
 import { TYPE_SETTLEMENT_ACK, TYPE_CHECKPOINT, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE, TYPE_HALT_ABANDONED_PROOF, STAKE_NOT_SEEN, takesAnyFederation, bindsHandout, networkOf, TYPE_RERUN_RESULT, TYPE_AUDIT_SLASH_PROOF, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_BOUND_PROOF, SUPPORTED_PROTOCOL_VERSIONS, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, AUDITOR_VERSION, seatingRulesEpochOf, runsTwoZeroRule } from '../../arena-protocol/src/constants.js';
 import { splitSigned, decodeCheckpoint, checkpointId, encodeCheckpoint, joinSigned } from '../../arena-protocol/src/checkpoint.js';
@@ -495,6 +496,7 @@ import { leaderboardWindow, leaderboardWinners } from '../../arena-protocol/src/
 import { PLACE_AGE_LOOKBACK_DAYS } from '../../arena-protocol/src/place-eligibility.js';   // kanban #2841
 import { FEES, FEES_TODAY, roundSplitBps, ROUND_TOTAL_MAX_BPS, MARKET_TOTAL_MAX_BPS, ITEM_TOTAL_PCT, encodeFeeApproval, feeApprovalId } from '../../arena-protocol/src/fee-proposal.js';
 import { createReservePayouts, lnurlClient, heldBeforeOwnPayment, reserveRowsOfNetwork } from './reserve-payout.js';
+import { stoppedBy } from './reserve-payout-stands.js';
 import { askerOrder } from './payout.js';
 import { paymentIdsOf } from './funding-book.js';
 import { moveTargets } from './reserve-move.js';
@@ -4239,6 +4241,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     sign: (digest) => schnorr.sign(digest, round.identity.secret),
     // the chain height a plan's turn and expiry are read at (kanban #1159)
     heightNow: () => fundingTipSeen,
+    // kanban #8594: a federation that stands HALTED or CLOSED by a record its pinned nodes signed, or HALTED by the halt proof
+    stopped: stoppedBy(() => fedRecords, () => halts),
     broadcast: (rec) => { let seats = []; try { seats = networkSeats(); } catch { seats = []; }
       for (const base of seats) fetch(`${base}/reserve-payout/record`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rec), signal: AbortSignal.timeout(15000) }).catch(() => {}); },
   }) : null;
@@ -5632,16 +5636,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     missesOf: (day) => stall.missesOfDay(day, hostingOpts.dayMs || 86400000), missRoundOf: (r) => stall.missRoundOf(r, hostingOpts.dayMs || 86400000),
     // each seat's answer read up to PEER_LISTING_BYTES (kanban #4521) and handed to `accept` (the book's judge): an answer it refuses for its own
     // fault (a proof dropped, a list padded) is passed over for the next seat's (kanban #4522)
-    fetchBundle: async (root, accept = null) => {
-      for (const u of networkSeats()) {
-        try {
-          const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) continue;
-          const b = await jsonUpTo(r, PEER_LISTING_BYTES);
-          if (b && b.root === root && (!accept || await accept(b))) return b;
-        } catch { /* the next seat */ }
-      }
-      return null;
-    },
+    fetchBundle: createBundleFetch({ seats: networkSeats, askSeat: async (u, root) => {
+      const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) });
+      return r.ok ? jsonUpTo(r, PEER_LISTING_BYTES) : null;
+    } }),
     say: (o) => console.log(`[hosting] ${JSON.stringify(o)}`) }) : null;
   if (hostingBook && hostingOpts.holder) hostingOpts.holder.book = hostingBook;
   const roster = new Roster(round, {
@@ -5819,20 +5817,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const t = censusTimeMs(view, Number(contract.censusHeight));
     if (t === null) return null;
     const w = presenceWindow(t);
-    const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
+    const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint && toHex(e.pubkey) !== toHex(round.pubkey)).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
     const ask = async (nodes) => {
-      const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean)])];
+      // EVERY SEAT OF THIS CENSUS TOO (kanban #8449): any of them may hold the certificate it would refuse the claim with
+      const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean), ...ends.values()])].slice(0, 256);
       // each asked seat's rows kept apart (kanban #5387): one seat's junk or repeated rows filled the shared 4,096 first and pushed
       // the PRESENTs of later seats and of the candidates' own doors out of the claim
-      const presents = urls.map(() => []), certs = urls.map(() => []);
+      // ...and each request's: every answer puts what matters most first, so the first rows of each are taken before the rest of any (kanban #8449)
+      const presents = [], certs = [];
       // 256 node keys a request (the door's limit)
       for (let i = 0; i < nodes.length; i += 256) {
         const part = nodes.slice(i, i + 256);
         const all = await Promise.all(urls.map(async (u) => {
-          try { const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; }
-          catch { return null; }
+          // a seat still reading its 24 h says 503 and reads on: asked again within the same 10 s (kanban #8449)
+          const signal = AbortSignal.timeout(10000);
+          try {
+            for (;;) {
+              const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal });
+              if (r.ok) return await r.json();
+              if (r.status !== 503) return null;
+              await r.text();
+              await new Promise((ok) => setTimeout(ok, 500));
+            }
+          } catch { return null; }
         }));
-        all.forEach((j, k) => { if (j && Array.isArray(j.presents)) presents[k].push(...j.presents); if (j && Array.isArray(j.certs)) certs[k].push(...j.certs); });
+        for (const j of all) { if (j && Array.isArray(j.presents)) presents.push(j.presents); if (j && Array.isArray(j.certs)) certs.push(j.certs); }
       }
       // taken in turn, one row of each seat a pass, each row once, up to the cap: a seat gets no more room than the others' rows leave it
       const fair = (lists, cap) => {
@@ -6399,7 +6408,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const headers = { 'x-audit-seat': toHex(round.pubkey), 'x-audit-forward': toHex(sig) };
     for (const seat of auditSeats(rid)) {
       fetch(`${String(seat).replace(/(?<!\/)\/+$/, '')}/audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
-        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded AUDIT: ${r.status} ${(await r.text()).slice(0, 120)}`); },
+        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded AUDIT: ${r.status} ${(await textUpTo(r, 4096).catch(() => 'its words could not be read')).slice(0, 120)}`); },
           (e) => console.log(`[audit] ${toHex(rid).slice(0, 16)}: forwarding to ${seat}: ${e.message}`));
     }
   }
@@ -6447,7 +6456,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const headers = { 'x-audit-seat': toHex(round.pubkey), 'x-audit-forward': toHex(sig) };
     for (const seat of auditSeats(rid)) {
       fetch(`${String(seat).replace(/(?<!\/)\/+$/, '')}/h2h-audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
-        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded H2H_AUDIT: ${r.status} ${(await r.text()).slice(0, 120)}`); },
+        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded H2H_AUDIT: ${r.status} ${(await textUpTo(r, 4096).catch(() => 'its words could not be read')).slice(0, 120)}`); },
           (e) => console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: forwarding to ${seat}: ${e.message}`));
     }
   }
@@ -12511,8 +12520,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A CUT IS THE NODE'S OWN, NEVER A PEER'S (kanban #2681, audit #1489 r3-gossip-1, high): `cut=N` is beside the series id (series.js
     // withoutSeries), so one peer answering the pull - or a stranger's POST /series on a node not funding it - with the real published line
     // plus ` cut=0` made this node hold the series and write none of its rounds, for good (held, never pulled again, the cut kept in the
-    // grid file and handed on). A series taken on its publication alone is taken without a cut; only the operator's funded line keeps one.
-    if (published && t && Number.isInteger(t.seriesCutFrom)) { const { seriesCutFrom: _c, ...rest } = t; void _c; t = rest; }
+    // grid file and handed on). A cut stands only in the operator's own series and grid file, read at the start.
+    if ((published || persist) && t && Number.isInteger(t.seriesCutFrom)) { const { seriesCutFrom: _c, ...rest } = t; void _c; t = rest; }   // kanban #8442: nor at the open door, where a stranger posts a funded line first
+    if (t && namesNoDraw(t) && t.nodes && t.nodes.length) t = { ...t, nodes: [] };   // kanban #8442: `nodes` is beside the id as well (idBodyOf): twelve made-up ones let no round be written
     if (!isGridSeries(t)) return { ok: false, code: 400, why: 'this door takes a grid series (a line naming grid, period=N and count=N)' };
     const lead = seriesLeadIsValid(t);
     if (!lead.ok) return { ok: false, code: 409, why: lead.why };

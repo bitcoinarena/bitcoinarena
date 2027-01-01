@@ -13,7 +13,7 @@ let seq = 0; const random = (n) => (seq++ * 7) % n;
 
 test('the words, numbered, with why; no wallet says so without Verify', () => {
   const h = renderToStaticMarkup(React.createElement(SeedModal, { words: WORDS, random, onRecord: () => ({ ok: true }), onClose() {} }));
-  assert.match(h, /<h3>Your seed phrase<\/h3><div class="seed-why"><b>These 24 words are your wallet\.<\/b>/);
+  assert.match(h, /<h3>Your seed phrase<\/h3><div class="seed-why"><b>These words are your wallet\.<\/b>/);
   assert.match(h, /<div class="seed-cell"><span class="n">1<\/span><span>w01<\/span><\/div>/);
   assert.equal((h.match(/class="seed-cell"/g) || []).length, 24);
   assert.match(h, />Verify seed phrase<\/button><button type="button">Close<\/button>/);

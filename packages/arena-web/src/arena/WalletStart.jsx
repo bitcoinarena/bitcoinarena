@@ -72,16 +72,18 @@ export class WalletStart extends React.Component {
     return (
       <div className="ws-box">
         <h2 id="ws-title">Your wallet</h2>
-        <p className="ws-sub">It holds what you play with and what you win, in this browser. Keep its 24 words - or your Nostr key - to open it anywhere.</p>
+        <p className="ws-sub">It holds what you play with and what you win, in this browser. Keep its words - or your Nostr key - to open it anywhere.</p>
+        {/* kanban #8601: a public node only (the page decides); no button, so the first focus stays on Create */}
+        {this.props.loginPage ? <p className="ws-note"><a href={this.props.loginPage} style={{ color: '#c9a8ff' }}>Played here before? Sign in on the login page</a></p> : null}
         {pane === 'main' ? (
           <div id="ws-main">
-            <button type="button" className="primary" onClick={() => this.create()}>Create a new wallet<small>Ready at once - write its 24 words down when they show</small></button>
-            <button type="button" onClick={() => this.pane('restore')}>Restore a wallet<small>Your 24 words, or your seed</small></button>
+            <button type="button" className="primary" onClick={() => this.create()}>Create a new wallet<small>Ready at once - write its words down when they show</small></button>
+            <button type="button" onClick={() => this.pane('restore')}>Restore a wallet<small>Your 12 or 24 words, or your seed</small></button>
             <button type="button" className="nostr" onClick={() => this.openNostr()}>Login with Nostr<small>Your Nostr account is your wallet: extension, phone signer or nsec</small></button>
           </div>) : null}
         {pane === 'restore' ? (
           <div id="ws-restore-pane">
-            <textarea autoFocus autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="your 24 words, or your seed (64 hex)" value={this.state.text}
+            <textarea autoFocus autoComplete="off" autoCapitalize="none" spellCheck={false} placeholder="your 12 or 24 words, or your seed (64 hex)" value={this.state.text}
               onChange={(e) => this.setState({ text: e.target.value })} />
             <div className="ws-why">{why}</div>
             <button type="button" className="primary" onClick={() => this.restore()}>Restore</button>

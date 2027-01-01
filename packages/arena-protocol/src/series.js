@@ -156,9 +156,14 @@ export function seriesLeadIsValid(template) {
   return { ok: true, leadMs: lead };
 }
 
+/** The least time between two rounds of a grid series. */
+export const GRID_SERIES_PERIOD_MIN_MS = 1000n;
+
 function gridIsValid(template, lead) {
   const period = template.seriesPeriodMs, count = template.seriesCount;
   if (typeof period !== 'bigint' || period <= 0n) return { ok: false, why: 'a grid series names its period' };
+  // kanban #8593: a grid of 1 ms rounds is 86 million of them, and each pass of the writer walks those of 3 h. The shortest grid posted runs every 8 s
+  if (period < GRID_SERIES_PERIOD_MIN_MS) return { ok: false, why: `a grid series has at least ${GRID_SERIES_PERIOD_MIN_MS} ms between two rounds, and this one has ${period} ms` };
   if (!Number.isInteger(count) || count < 1) return { ok: false, why: 'a grid series names its round count' };
   if (BigInt(count) * period > GRID_SERIES_MAX_MS)
     return { ok: false, why: `a grid series of ${count} rounds every ${period} ms runs ${BigInt(count) * period} ms, and a grid runs at most ${GRID_SERIES_MAX_MS} ms (24 h)` };
