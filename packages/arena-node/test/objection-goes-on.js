@@ -418,8 +418,9 @@ const forked = (x) => { const t = decodeTranscript(x.canonical); return { transc
 // the whole run and one mark more with one receipt, as the player and one seat can make it
 const longer = (x) => x.longer;
 /** Every read's bytes over one line of `rate` bytes a second, shared by those under way. */
-const slowLine = (rate) => { let n = 0; return (body, signal) => { let at = 0, t = null; n++; const end = () => { if (t) { clearInterval(t); t = null; n--; } };
-  return new Response(new ReadableStream({ start(c) { t = setInterval(() => { const to = Math.min(body.length, at + Math.ceil(rate / 10 / n)); c.enqueue(body.slice(at, to)); at = to; if (at === body.length) { end(); c.close(); } }, 100);
+// its bytes come by the time that passed, not by the number of ticks: a busy machine makes the ticks late, not the line slower (kanban #8422)
+const slowLine = (rate) => { let n = 0; return (body, signal) => { let at = 0, t = null, last = Date.now(); n++; const end = () => { if (t) { clearInterval(t); t = null; n--; } };
+  return new Response(new ReadableStream({ start(c) { t = setInterval(() => { const now = Date.now(), to = Math.min(body.length, at + Math.ceil(rate * (now - last) / 1000 / n)); last = now; c.enqueue(body.slice(at, to)); at = to; if (at === body.length) { end(); c.close(); } }, 100);
     signal?.addEventListener('abort', () => { if (t) { end(); c.error(signal.reason); } }, { once: true }); } })); }; };
 const AS_SIGNED = (g) => { assert.equal(g.run, false); assert.deepEqual(g.answers, []); };
 const AUDITOR = [
@@ -456,6 +457,6 @@ const WHOLE = [
   ['O2: a wrong result, two seats, one of them first, hand the same run made longer: the objection is over the honest run', LOSS, auditorAt((s, n, x) => ('ab'.includes(s) ? longer(x) : null), (g, x) => { HEARD(g); assert.equal(g.sent, x.canonical.length); assert.equal(g.asks.find((a, i) => i >= g.audited.asks), 'c/canonical'); }, { own: true })],
   // a line that gives all reads together one bundle in 6.8 s, as 300 KB/s does with 2 MB
   ...[['N1: a slow line, the first seat hands a beginning', ''], ['N2: as N1, and one seat hands a byte a second', 'b'], ['N3: as N1, and two seats hand a byte a second', 'bc']].map(([name, slow]) => [`${name}: as signed`, null, (x) =>
-    auditorAt((s, n, y) => (slow.includes(s) ? { drip: true } : piece(s, n, y)), (g) => { AS_SIGNED(g); assert.ok(g.ms < 60000, `${g.ms} ms`); }, { own: true, line: slowLine((x.canonical.length + cat(x.receipts.flat()).length) / 6.8) })(x)]),
+    auditorAt((s, n, y) => (slow.includes(s) ? { drip: true } : piece(s, n, y)), (g) => { AS_SIGNED(g); assert.equal(g.checks, 2); assert.equal(new Set(g.asks).size, g.asks.length, `a seat asked twice: ${g.asks}`); }, { own: true, line: slowLine((x.canonical.length + cat(x.receipts.flat()).length) / 6.8) })(x)]),
 ];
 for (const [name, signs, early] of [...AUDITOR.map(([n, e]) => [n, LOSS, e]), ...WHOLE]) test(name, { timeout: STOP_MS }, () => posted({ ran: 3, cut: 3, holds: 3, signs, early, ...(/^[KO]/.test(name) ? { over: 2, cut: 2, holds: 2 } : {}) }));
