@@ -15663,7 +15663,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!version) return text(res, 400, 'the stage is asked for a release: ?version=');
         // A RELEASE NAME, AND ONE DECISION PER RELEASE A MINUTE (kanban #1377): an outsider's junk version names no release, and each ask would cost a
         // signed GET /release at every fellow
-        if (!/^\d{4}\.\d{1,4}\.\d{1,4}(\.\d{1,4})?$/.test(version)) return text(res, 400, 'that is not a release name (2026.<minor>.<patch>[.<n>])');
+        if (!/^\d{4}\.\d{1,4}\.\d{1,4}(\.\d{1,4})?(-rc\.?\d{1,4})?$/.test(version)) return text(res, 400, 'that is not a release name (2026.<minor>.<patch>[.<n>][-rc<n>])');
         { const c = stageAsked.get(version); if (c && Date.now() - c.atMs < 60000) return answer(c.body); }
         const own = ownGuardianSeat();
         if (!own) return answer({ go: true, why: 'this node guards no federation: nothing to stage' });
