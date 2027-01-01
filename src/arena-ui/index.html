@@ -11553,7 +11553,8 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
         const bal = window.ARENA_WALLET_BALANCE, r = typeof ARENACLIENT !== 'undefined' && ARENACLIENT.recoveryNow ? ARENACLIENT.recoveryNow() : null;
         // NOT FOR AN OLDER FEDERATION ALONE (kanban #7016: with one that does not answer the bar stood without end): with the lobby's own wallet open he can play, and what the number
         // lacks is said beside it (ARENA_FEDS_LACKING)
-        const lobby = window.ARENA_LEDGER_LOBBY, own = String((lobby && lobby.federation) || '').toLowerCase(), open = window.ARENA_WALLETS;
+        const lobby = window.ARENA_LEDGER_LOBBY, idOf = (x) => { try { return ARENACLIENT.toHex(ARENACLIENT.inviteFederationId(x)); } catch { return ''; } };   // it names an invite, the wallets and the read an id (kanban #8604)
+        const own = r && bal && lobby && lobby.federation ? idOf(lobby.federation) : '', open = window.ARENA_WALLETS;
         const other = !!(r && bal && own && String(r.federation).toLowerCase() !== own && open && open.has(own));
         if (r && !other) return { kind: 'restore', label: 'Restoring your wallet', at: r.percent, max: 100, words: bal || r.percent === null ? 'Restoring your wallet' : '' };
         if (window.ARENA_WALLET_EARLY) tried = true;

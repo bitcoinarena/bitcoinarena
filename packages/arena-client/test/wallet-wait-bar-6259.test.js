@@ -6,6 +6,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
+import { inviteFederationId } from '../src/federations.js';
+import { toHex } from '../../arena-protocol/src/hash.js';
 
 const PAGE = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
 const a = PAGE.indexOf('    // THE BAR WHILE A PLAYER WAITS (kanban #6259)'), b = PAGE.indexOf('    // end of the wait bar (kanban #6259)', a);
@@ -20,7 +22,7 @@ function page({ seed = 'ab'.repeat(32) } = {}) {
   const window = { sessionStorage: { getItem: () => seed }, ARENA_STILL_LOADING: (flag) => !window[flag] };
   const document = { getElementById: (id) => heads[id] || (id === 'arena-wallet-start' ? start : null), createElement: made, body: { classList: { contains: (c) => own.has(c) } } };
   new Function('window', 'document', 'ARENACLIENT', 'getComputedStyle', 'setInterval', 'Date', PAGE.slice(a, b))(
-    window, document, { recoveryNow: () => box.recovery }, (el) => el, (f) => { box.tick = f; }, { now: () => box.clock });
+    window, document, { recoveryNow: () => box.recovery, inviteFederationId, toHex }, (el) => el, (f) => { box.tick = f; }, { now: () => box.clock });
   const bars = Object.values(heads).map((h) => h.kids[0]);
   const see = (i = 0) => { box.tick(); const el = bars[i], [track, words] = el.kids; return { hidden: el.hidden, at: el.attrs['data-at'], now: el.attrs['aria-valuenow'], text: el.attrs['aria-valuetext'],
     label: el.attrs['aria-label'], cls: el.className, width: track.kids[0].style.width, words: words.textContent }; };
@@ -79,9 +81,11 @@ test('#6259 each step creeps short of the next, and nothing moves under reduced 
 });
 
 test('#7016 only an older federation is still read back, the lobby\'s own wallet is open: no "Restoring your wallet"', () => {
-  const A = 'aa'.repeat(32), B = 'bb'.repeat(32), p = page();
+  // the lobby names its federation by an invite, the wallets and the read by its id (kanban #8604: compared as they stand, the bar was never quiet)
+  const INVITE = 'fed11qgqzc2nhwden5te0vejkg6tdd9h8gepwvejkg6tdd9h8garhduhx6at5d9h8jmn9wshxxmmd9uqqzgxg6s3evnr6m9zdxr6hxkdkukexpcs3mn7mj3g5pc5dfh63l4tj6g9zk4er';
+  const A = toHex(inviteFederationId(INVITE)), B = 'bb'.repeat(32), p = page();
   p.box.recovery = { federation: B, done: 1, total: 4, percent: 25 };
-  p.window.ARENA_LEDGER_LOBBY = { federation: A }; p.window.ARENA_WALLETS = new Map([[B, {}]]); p.window.ARENA_WALLET_BALANCE = { sats: 100 };
+  p.window.ARENA_LEDGER_LOBBY = { federation: INVITE }; p.window.ARENA_WALLETS = new Map([[B, {}]]); p.window.ARENA_WALLET_BALANCE = { sats: 100 };
   assert.equal(p.see(0).hidden, false, 'the lobby\'s own wallet is not open yet');
   assert.match(p.see(0).label, /Restoring your wallet/);
   p.window.ARENA_WALLETS.set(A, {});
