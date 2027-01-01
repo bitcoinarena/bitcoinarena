@@ -68,10 +68,12 @@ function list(w, bad, k) {
   bad.orderBook.proposal = (rid, kk) => { const p = proposal(rid, kk); return { ...p, pending: [...p.pending, ...items] }; };
 }
 
+// The work of this lead takes about 14 s when no limit cuts it, more on a busy machine: a limit of 30 s. In a seat's lane the asks and voids alone take 32 s and more (kanban #8422).
 test("kanban #3757: 64 old batches one seat withheld do not hold the next batch's set past its limit", { timeout: 170000 }, async () => {
+  const intervalMs = 8000, lagMs = 30000;
   await market(async (w, leaderOf) => {
     const bad = w.nodes[1];
-    let k = Math.floor(testNow() / B) + 1;
+    let k = Math.floor(testNow() / intervalMs) + 1;
     while (leaderOf(k) === bad) k++;
     list(w, bad, k);
 
@@ -89,17 +91,17 @@ test("kanban #3757: 64 old batches one seat withheld do not hold the next batch'
       if (kind in most) most[kind] = Math.max(most[kind], [...flying.values()].filter((f) => f.kind === kind && f.seat === seat).length);
       try { await wait(kind === 'void' && seat === String(slow.port) ? 3 * RTT : RTT); return await fetcher(url, init); } finally { flying.delete(id); }
     };
-    while (testNow() < (k + 1) * B) await wait(5);
+    skipTo((k + 1) * intervalMs);
     const r = await book.lead(w.rid, k);
-    const tookMs = testNow() - (k + 1) * B;
-    console.log('  MEASURED #3757:', JSON.stringify({ tookMs, limitMs: Math.min(book.maxLagMs, 7 * B), certified: r.certified, orders: r.orderIds?.length, most, owed: owed?.size, early, why: r.why }));
+    const tookMs = testNow() - (k + 1) * intervalMs;
+    console.log('  MEASURED #3757:', JSON.stringify({ tookMs, limitMs: Math.min(book.maxLagMs, 7 * intervalMs), certified: r.certified, orders: r.orderIds?.length, most, owed: owed?.size, early, why: r.why }));
     assert.equal(r.certified, true, r.why || JSON.stringify(r.refused));
     assert.equal(r.orderIds.length, 2);
     assert.equal(r.decided.filter((d) => d.state === 'VOID').length, WITHHELD);
     assert.deepEqual(most, { ask: 8, void: 8 }, 'a seat is asked, and told, eight lapsed batches at a time');
     assert.ok(owed.size > 0, 'no void was on its way as the set was built');
     assert.equal(early, 0, 'a seat was handed the set before a void decided ahead of it');
-  });
+  }, { intervalMs, lagMs });
 });
 
 // The set is built late in this lead, and its trip shares the time left with the work of all seven seats: at the pace above a busy machine did not
