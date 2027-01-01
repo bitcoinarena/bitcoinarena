@@ -144,7 +144,8 @@ jobs:
           rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
           # Installer tests also load arena-client/src/sync-crypto.js, which resolves dependencies from arena-client.
-          if [ "$PKG" = arena-installer ]; then
+          # The attestor's seat discovery test loads the client's page-curve.js the same way (kanban #8073).
+          if [ "$PKG" = arena-installer ] || [ "$PKG" = arena-attestor ]; then
             (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
           elif [ -f "packages/$PKG/package-lock.json" ]; then
             (cd "packages/$PKG" && npm ci --no-audit --no-fund --ignore-scripts)
