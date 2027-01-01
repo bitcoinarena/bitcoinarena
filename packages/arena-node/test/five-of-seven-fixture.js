@@ -369,7 +369,10 @@ export const signerNodeHolds = (w, run, i) => {
 export async function pathTwoSignerNodeFourDown(w, run) {
   const voidedFirst = await voidAtZeroToThree(w, run);
   await w.back(4);
-  await w.down(0, 1, 2, 3);                                                   // signer node 4 alone: its forward goes nowhere
+  await w.down(0, 1, 2, 3);
+  // signer node 4 alone: its forward goes nowhere. It offers the mark to one peer after the other and goes on with that after its close: on a slow
+  // machine the last of them, 5 and 6, were back by then and took the mark (kanban #8422)
+  w.cut(4);
   const said4 = [];
   for (const m of run.late) said4.push(answer(await say(w.signerNodes[4].port, m)));
   await wait(1000);

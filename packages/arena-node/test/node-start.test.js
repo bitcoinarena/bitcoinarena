@@ -44,6 +44,9 @@ function founded(storePath) {
   writeFileSync(`${storePath}.guardian/consensus.json`, JSON.stringify({ broadcast_public_keys: {} }));
 }
 
+// a stand-in that was just stopped may still write here on a slow machine: cleared again until nothing is left (kanban #8422)
+const cleared = (dir) => rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
+
 test('a launcher-started node that holds a guardian key starts its own guardian and is advertised as one; its peer without a key is not', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'node-start-'));
   const { chain, started } = standIn(dir);
@@ -62,7 +65,7 @@ test('a launcher-started node that holds a guardian key starts its own guardian 
     // when read at once, so it is waited for (5 s at most), as the launcher itself never waits on it
     for (let t = 0; t < 50 && !existsSync(started); t++) await new Promise((ok) => setTimeout(ok, 100));
     assert.ok(existsSync(started), 'A started its fedimintd');
-  } finally { for (const d of r.daemons) await d.close(); rmSync(dir, { recursive: true, force: true }); }
+  } finally { for (const d of r.daemons) await d.close(); cleared(dir); }
 });
 
 test('a node with no key, or a guardian directory without private.json, starts no fedimintd, makes no directory, and answers {guardian: false}', async () => {
@@ -87,7 +90,7 @@ test('a node with no key, or a guardian directory without private.json, starts n
     try { assert.deepEqual(await getGuardian(p2), { guardian: false }); } finally { await n2.close(); }
 
     assert.equal(existsSync(started), false, 'no fedimintd was started for a node without a key');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleared(dir); }
 });
 
 // KANBAN: WHICH GUARDIANS A NODE STARTS. With ARENA_FOUNDING=1 a node with no ceremony files starts its guardian in SETUP MODE (so it
@@ -127,7 +130,7 @@ test('guardiansToStart: setup mode only with ARENA_FOUNDING=1; the guardian-next
     assert.deepEqual(guardiansToStart(keyed, { ARENA_FOUNDING_NEXT: '1' }), { own: 'keyed', next: null }, 'the flag alone is not enough');
     assert.deepEqual(guardiansToStart(keyed, FN), { own: 'keyed', next: 'setup' });
     assert.deepEqual(guardiansToStart(both, {}), { own: 'keyed', next: 'keyed' }, 'a founded successor runs on every start');
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleared(dir); }
 });
 
 test('ARENA_FOUNDING=1, no ceremony files: the node starts its guardian in setup mode on its own data dir and ports, and serves it', async () => {
@@ -145,7 +148,7 @@ test('ARENA_FOUNDING=1, no ceremony files: the node starts its guardian in setup
       assert.deepEqual(got[0], [`${path}.guardian`, `127.0.0.1:${p + 1000}`, `127.0.0.1:${p + 2000}`, `127.0.0.1:${p + 4000}`, `ws://127.0.0.1:${p}/guardian`]);
       assert.ok(existsSync(`${path}.guardian/admin-password`), 'its admin password, for the founding\'s setup calls');
     } finally { await n.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleared(dir); }
 });
 
 test('a keyed guardian with ARENA_FOUNDING=1 and ARENA_FOUNDING_NEXT=1 runs a guardian-next beside it: its own dir, ports +5000..+8000, /guardian-next', async () => {
@@ -174,7 +177,7 @@ test('a keyed guardian with ARENA_FOUNDING=1 and ARENA_FOUNDING_NEXT=1 runs a gu
       assert.deepEqual(await getGuardian(p2), { guardian: true, endpoint: `ws://127.0.0.1:${p2}/guardian` });
       assert.equal((await lines(seen, before + 1)).length, before + 1);
     } finally { await m.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleared(dir); }
 });
 
 // THE GUARDIAN WIRINGS (2026-10-15 "allow it"): a seat with a keyed guardian hands serve its dataDir - the absence
@@ -205,7 +208,7 @@ test('a keyed guardian\'s seat starts the absence and spent-set producers; the f
     const p3 = await port(23511);
     const c = await launchNode({ db: openStore(bare), path: bare }, { port: p3, chainTip: async () => 1000 }, chain({}));
     try { assert.deepEqual(c.guardianWiring(), { founding: false, absences: false, spentSet: false }); } finally { await c.close(); }
-  } finally { put('ARENA_FOUNDING', was.f); put('ARENA_SPENT_SET_CLIENT_DIR', was.s); rmSync(dir, { recursive: true, force: true }); }
+  } finally { put('ARENA_FOUNDING', was.f); put('ARENA_SPENT_SET_CLIENT_DIR', was.s); cleared(dir); }
 });
 
 // KANBAN #1177: a node started in setup that finished its DKG in this process still had plan.own === 'setup'; its fresh setup set the live
@@ -230,7 +233,7 @@ test('#1177 a setup-mode node whose guardian finished its key generation in this
       assert.ok(existsSync(`${path}.guardian/database/CURRENT`), 'the guardian\'s database stays');
       assert.equal((await ctl.local()).keyed, true);
     } finally { await n.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleared(dir); }
 });
 
 test('#1177 a setup-mode node with no key files still starts a fresh setup (its old database kept beside it)', async () => {
@@ -248,7 +251,7 @@ test('#1177 a setup-mode node with no key files still starts a fresh setup (its 
       assert.match(String(r.kept), /database\.void-/);
       assert.ok(existsSync(r.kept), 'kept beside it');
     } finally { await n.close(); }
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  } finally { cleared(dir); }
 });
 
 test('#4098 a guardian its owner stopped (#3814 kept Stop) is not started in a fresh setup by a founding, nor by retire; the owner\'s Start clears it', async () => {

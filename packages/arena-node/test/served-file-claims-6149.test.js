@@ -1508,7 +1508,9 @@ async function lockedWorld({ inRound = 2, says = Array(5).fill(0n), learns = fal
   let contract, certs = () => null;   // certs(i) { cert, index } what scripted seat i hands over as the round's seating
   const server = createServer((req, res) => {
     let b = ''; req.on('data', (x) => { b += x; }); req.on('end', () => {
-      const [, at, door] = /^\/(\d)\/([a-z-]+)/.exec(req.url), i = Number(at), say = (status, body) => { res.writeHead(status); res.end(body); };
+      const say = (status, body) => { res.writeHead(status); res.end(body); }, asked = /^\/(\d)\/([a-z-]+)/.exec(req.url);
+      if (!asked) return say(404, '');   // not for these seats: the cases run side by side, and a port one has let go of is soon another's (kanban #8422)
+      const [, at, door] = asked, i = Number(at);
       if (door === 'round') return contract ? say(200, Buffer.from(contract)) : say(404, '');
       if (door === 'seating') { const c = certs(i); return c ? say(200, JSON.stringify({ cert: toHex(c.cert), index: c.index })) : say(404, ''); }
       if (door !== 'pocket-locked' || amounts[i] === null) return say(503, '');
