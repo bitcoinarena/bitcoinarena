@@ -75,6 +75,7 @@ export async function inTabs(run) {
  * `disk`: the browser's storage, which outlives a page (kanban #7814): the lock's real record is kept in it. `address`: the page is opened again by the round's own address, with no press.
  * `link`: by a round link, 'pressed' once the player said yes to it. `short`: the wallets hold less than the stake, so a deposit is asked for as the join starts.
  * `lobby`: the page is opened at the lobby after its game ran in a frame, whose round the address does not name; `done` is what the lobby hears. `takeUp`: what becomes of an earlier try, instead of asking the federation.
+ * `lobby: 'no game yet'`: the same, at the list of apps, where no game is chosen.
  * `onlyKept`: a reload of a game whose files come first, which may use the stake that is out and pay no other.
  * `own`: the press itself, of the page's own order step; `more`: what else the window has.
  * `page`: the tab this join runs in, with its own window, and wallet and seats that remember (whole-way-7814.test.js): `stubs` and `params` take the place of the ones here.
@@ -101,9 +102,11 @@ export async function join(way, { round = null, claimKey = F.claimKey, kept = nu
   // kanban #8249: the page's own check of whose pocket pays stands above the join; the join here asks the page's, not a stand-in
   if (!window.ARENA_POCKET_MINE) { const mine = TEXT.match(/^( *)window\.ARENA_POCKET_MINE = async[\s\S]*?\n\1\};\n/m); if (mine) new Function('window', 'sessionStorage', 'vault', mine[0])(window, window.sessionStorage, () => disk || window.sessionStorage); }
   if (on.core) Object.assign(window, { ARENA_LOAD_CORE: async (hash) => { await during('core'); await beat(); steps.push('loaded ' + hash); }, ARENA_USE_CORE: (hash) => { steps.push('taken ' + hash); return { ok: true }; } });
-  const notices = []; if (listed) window.ARENA_LOBBY_ROWS = [{ id: RID, contract: named.round }]; if (lobby || listed || more.noticed) Object.assign(window, { ARENA_ROW_SEARCH: new Map([[RID, '?node=https://seat.example']]), ARENA_SHOW_NOTICE: (title, words, link, act) => { notices.push(words); return more.noticed && more.noticed(words, act); } });
+  const notices = []; if (listed) window.ARENA_LOBBY_ROWS = [{ id: RID, contract: named.round }]; if (lobby || listed || more.noticed) Object.assign(window, { ...(lobby === 'no game yet' ? {} : { ARENA_ROW_SEARCH: new Map([[RID, '?node=https://seat.example']]) }), ARENA_SHOW_NOTICE: (title, words, link, act) => { notices.push(words); return more.noticed && more.noticed(words, act); } });
   if (on.items) Object.assign(window, { ARENA_ITEMS_MANIFEST_OF: () => SOLD, ARENA_ITEMS_FOR_ENTRY: async () => (await during('items')) || [] });
   new Function('window', EXPIRY_AT)(window);
+  // kanban #6120: at 'Choose an App' the lobby stands until a game is tapped, and has no list of rows: of its own start only what runs before that
+  if (lobby === 'no game yet') { const start = TEXT.slice(0, TEXT.indexOf('await chooseTheGame(')), said = start.match(/^ *window\.ARENA_LOBBY_AT = [^\n]*$/m); if (said) new Function('window', 'testnet', 'search', said[0])(window, { search: '?node=https://seat.example' }, '?node=https://main.example'); }
   const C = {
     roundKnown: async () => ({ ok: true }), censusConfirmed: () => true, mayMoveByItself: async () => ({ ok: true }),   // kanban #8013, #8017: an honest round
     toHex, fromHex, framedPlayer, framedRoundOf, noteFramedRound, pocketNext, pocketOrder, pocketPaidBefore, pocketOrderTooHigh: async () => null, roundCoreHex: () => 'core', roundPays, roundLocks, namedClaims, joinPress, entryChoice, buildChosenEntry: build, fillEntry, entryFor, hiddenMove: H.hiddenMove, moveCommitment: H.moveCommitment,

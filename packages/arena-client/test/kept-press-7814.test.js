@@ -258,6 +258,22 @@ test('#7814 the lobby after a reload in the middle of a framed game\'s entry: th
     assert.equal((await join('asked', { disk, lobby: true })).done, null, 'nothing is left to go on with');
   }
 });
+// AND NO GAME IS CHOSEN THERE (kanban #6120, measured 2027-01-01): a reload leaves the player at the list of apps, and the lobby lists no round before one is tapped. The stake waited for that list
+// until the table had closed: no seat had its lock, the choice was never opened, the round was void for both
+test('#6120 the list of apps after a reload right after the lock: the kept stake goes in with no game tapped', async () => {
+  for (const closed of ['lock', 'post']) {
+    const disk = store(), first = await join('asked', { disk, closed }); later(disk);
+    const got = await Promise.race([join('asked', { disk, lobby: 'no game yet' }), new Promise((go) => setTimeout(() => go({ moved: 'waits for a tap' }), 3000).unref())]);
+    assert.deepEqual([got.threw, got.moved, got.all && got.all.length, got.notices, got.done], [null, [], 1, [], false], closed); assert.equal(recordsOf(disk)[0].state, 'committed');
+    if (first.sent) assert.equal(bytes(got.all[0]), bytes(first.sent));
+  }
+});
+test('#6120 the same with a stake whose key is the wallet frame\'s, and the frame connected only later: it is waited for, and the stake goes in', async () => {
+  const disk = store(), first = await join('asked', { disk, closed: 'lock', frameSeed: F.fill(0x5a) }); later(disk); assert.equal(recordsOf(disk)[0].owner.framed, true);
+  const there = first.window.ARENA_POCKET; let paired = false; const connects = new Promise((go) => setTimeout(() => { paired = true; go({ ok: true }); }, 400));
+  const got = await join('asked', { disk, lobby: 'no game yet', frameSeed: F.fill(0x5a), more: { ARENA_POCKET: { ...there, ready: () => connects, framedKeys: async () => paired } } });
+  assert.deepEqual([got.threw, got.moved, got.all.length, got.notices, got.done], [null, [], 1, [], false]); assert.equal(recordsOf(disk)[0].state, 'committed');
+});
 /** The stake as a page leaves it that closed while the wallet was handing it over: no transaction is named. `found` puts back what the guardians hold. */
 const cutOff = async (way = 'asked') => {
   const disk = store(); await join(way, { disk, closed: 'lock' }); later(disk);
@@ -558,6 +574,13 @@ test('#7814 the wallet frame signs only for the pocket that locked the stake: in
   }
 });
 
+test('#6120 at the list of apps too, the stake of a closed tab is offered with its button (#7940), though the lobby lists no round yet', async () => {
+  const frameSeed = F.fill(6), disk = store(); await join('asked', { disk, frameSeed, closed: 'lock' }); const [{ key, record }] = keptLocks(disk, RID), before = performance.timeOrigin - 1000;
+  disk.setItem(key, JSON.stringify({ ...record, atMs: before, pressedMs: before, owner: { ...record.owner, wallet: '0b'.repeat(8) } }));
+  const pocketProof = async () => { throw new Error('your wallet at the login page did not sign this entry: the ask is not from that pocket\'s session key. It was not sent'); }, offers = [], taken = [];
+  const got = await join('asked', { disk, frameSeed, lobby: 'no game yet', pocketProof, more: { noticed: (words, act) => { offers.push(act && act.label); return null; }, ARENA_BUSY: () => false, ARENA_SEED_KEEPER: { takeBack: (wallet, round) => { taken.push([wallet, round]); return async () => 'stays'; } } } });
+  assert.deepEqual([got.threw, got.moved.includes('LOCK'), got.all], [null, false, []]); assert.deepEqual(offers, ['Go on here']); assert.deepEqual(taken[0], ['0b'.repeat(8), RID]);
+});
 test('#7814 the page: an entry that goes on by itself and does not go out is told where the player looks, once, in every way in: beside the lobby and at the round\'s own address', async () => {
   const frameSeed = F.fill(6), SEATS = 'no seat could be reached', NOT_SIGNED = 'your wallet at the login page did not sign this entry: the ask is not from that pocket\'s session key. It was not sent. Try again; a stake left locked comes back when its lock runs out';
   for (const way of ['asked', 'move', 'pick']) {

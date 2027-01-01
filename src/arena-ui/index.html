@@ -6736,6 +6736,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     }
     // A JOIN THAT HAS ENDED GOES ON WITH EVERY OTHER KEPT LOCK OF ITS ROUND (kanban #7814, model spec/tla/way-back): an order locked before a reload was looked at by nobody once
     // the player pressed the next one. Each once a page, as its own address would; a run has one lock a round and no other beside it
+    const readRounds = new Map();   // round -> its contract, as a kept stake's join read it: with no game chosen the lobby lists none (kanban #6120)
     const keptSeen = new Set(), keptTurns = new Set();   // `keptTurns`: the rounds with such a join under way
     const pressedBefore = (l) => Number(l.record.pressedMs || l.record.atMs) < performance.timeOrigin;   // before this page loaded
     // An entry that is in that way since a reload is told on the order line, once: in the lobby, for two minutes or until it is closed there. Not while a join is under way, nor over a game
@@ -6757,7 +6758,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // any other this tab had begun. Only this player's own, and only while a paid tap on that round would still count. `answered`: a press has read `why` already, so only the button is news
     const sayEarlierStake = (id, player16, why, answered = false) => {
       const tell = (text, act) => window.ARENA_SHOW_NOTICE('Your earlier stake in this round', text, null, act), pocket = window.ARENA_POCKET, keeper = window.ARENA_SEED_KEEPER;
-      const takeBack = () => { const l = window.ARENA_STAKES(id).find((x) => x.player16 === player16), h16 = l && l.record.owner && l.record.owner.wallet, round = rowContract(id);
+      const takeBack = () => { const l = window.ARENA_STAKES(id).find((x) => x.player16 === player16), h16 = l && l.record.owner && l.record.owner.wallet, round = rowContract(id) || readRounds.get(id);
         const need = window.ARENA_H2H_LEAD_MS ? window.ARENA_H2H_LEAD_MS() + 1500 : Number(window.ARENA_ORDER_CUTOFF_MS || 3000);
         return h16 && !l.closed && round && window.ARENA_ENTRY_ENDS(round) - Date.now() - (window.ARENA_SEAT_AHEAD_MS || 0) > need && pocket && pocket.owns(h16) && keeper ? keeper.takeBack(h16, id) : null; };
       // a stake of this tab's own that is not in yet would be left behind as that one was
@@ -6807,8 +6808,11 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     // stake of it may still be found: the round is not let go before that
     const goneOn = new Map();   // round -> that one look at it
     window.ARENA_STAKES_ON = (id) => { if (typeof ARENACLIENT === 'undefined' || goneOn.has(id) || !nextKept(id, true)) return goneOn.get(id) || null; goneOn.set(id, (async () => {
-      const lobbyAt = () => { const at = window.ARENA_ROW_SEARCH; return at && (at.get(id) || [...at.values()][0]); };
+      const lobbyAt = () => { const at = window.ARENA_ROW_SEARCH; return (at && (at.get(id) || [...at.values()][0])) || window.ARENA_LOBBY_AT; };   // kanban #6120: with no game chosen there is no list of rows, and the stake goes in all the same
       while (!lobbyAt()) await new Promise((go) => setTimeout(go, 200));
+      // its key is the wallet frame's: before the frame is connected (Safari waits for a tap) no key here matches, and the one look there is would refuse the stake. Waited for until the entry closes, 15 s at least
+      const l = nextKept(id, true), pocket = window.ARENA_POCKET;
+      if (l && l.framed && pocket && pocket.ready) await Promise.race([Promise.resolve().then(() => pocket.ready()).catch(() => {}), new Promise((go) => setTimeout(go, Math.min(Math.max(15000, (Number(l.record.closeMs) || 0) - Date.now()), 2 ** 31 - 1)))]);
       await otherKeptLocks(id, ARENACLIENT.lobbyJoinSearch(lobbyAt(), id), true);
       return window.ARENA_STAKES(id).some((x) => x.doubt && x.who === 'tab');
     })()); return goneOn.get(id); };
@@ -6851,6 +6855,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       const readAt = performance.now();
       const named = await ARENACLIENT.joinFromQuery(beside ? beside.search : location.search);
       if (!named) return;
+      if (beside) readRounds.set(named.roundIdHex, named.round);
       // A ROUND'S OWN ADDRESS NEVER STAKES IN A GAME WHOSE FILES COME FIRST (kanban #7779): no tile has looked at the files and the time left. With a lock or an entry of this round it goes on
       if (!thisJoin && named.round && !window.ARENA_ROUND_BEGUN(named.roundIdHex)) {
         const first = await window.ARENA_LINK_LOADS_FIRST(named);
@@ -17227,6 +17232,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
       if (!window.ARENA_LIQ_TIMER) { const liq = () => claimLiquidations().catch((e) => console.warn('[arena] liquidation claims: ' + (e && e.message ? e.message : e))); liq(); window.ARENA_LIQ_TIMER = setInterval(liq, 600000); }
       // THE GAME, BEFORE ITS ROUNDS: the lobby below lists only the chosen game's rows
       window.ARENA_DAY_AHEAD = (id) => { ARENACLIENT.joinFromQuery(ARENACLIENT.lobbyJoinSearch(search, id)).then((n) => { if (n && window.ARENA_WARM_SESSION) window.ARENA_WARM_SESSION(n); }).catch(() => { /* the join opens it itself */ }); };
+      window.ARENA_LOBBY_AT = testnet ? testnet.search : search;   // kanban #6120: where a paid round of this lobby is read, known before a game is chosen
       const game = await chooseTheGame([...named.nodes, ...(testnet ? testnet.named.nodes : [])]);
       // NEVER FOR A VERSION PLAYED AT ITS NODES (kanban #7779): loadTheGameClient's own rule. A game chosen from its list of rounds carries `known` from the checked census, and this page has no Unity files: the round was joined, no game came
       window.ARENA_UNITY = !game || (!!game.known && game.name === 'nextblock' && !(game.manifest && Number(game.manifest.requiredProtocolVersion || 0) >= 40));
