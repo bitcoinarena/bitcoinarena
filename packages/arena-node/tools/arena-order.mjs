@@ -171,7 +171,7 @@ export async function cancelOrder({ nodes, roundHex, entryHex, session }) {
 export async function collectOrder({ nodes, wallet, roundHex, orderIndex, kept = new Map() }) {
   const { c, rid } = kept.get(`${roundHex}:round`) || await fetchRound(nodes, roundHex);
   kept.set(`${roundHex}:round`, { c, rid });
-  const ask = { round: c, roundId: rid, invite: wallet.invite, seed: wallet.seed, curve: feldmanGroup, LockClient: wallet.LockClient, storage: wallet.storage, nodes, order: orderIndex };
+  const ask = { round: c, roundId: rid, invite: wallet.invite, seed: wallet.seed, curve: pageCurve, LockClient: wallet.LockClient, storage: wallet.storage, nodes, order: orderIndex };
   const look = await lookOwed({ ...ask, client: wallet.lc });
   if (look.payoutMsat > 0n || look.stakeMsat > 0n || look.refundMsat > 0n) await collectOwed({ look, client: wallet.lc, ...ask });
   return { final: !!look.final, payoutMsat: look.payoutMsat || 0n, stakeMsat: look.stakeMsat || 0n, refundMsat: look.refundMsat || 0n };
