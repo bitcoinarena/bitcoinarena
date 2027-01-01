@@ -13,13 +13,15 @@ import {
 // late one to A. The player signed two chains from one parent, so the entry is
 // FORFEIT - never ENTRY_VOID, which would refund a stake the player chose to
 // split (§13C: "a player cannot manufacture a refund").
+// a case waits up to three times for a record, 90 s each at most: more than the 120 s a case has without its own limit (kanban #8422)
+const CASE = { timeout: 300000 };
 /** The signer node records ENTRY_VOID, however long its ask of the seat that is down takes on this machine (kanban #7792). */
 async function recordsVoid(d, run) {
   for (const stop = Date.now() + 90000; Date.now() < stop && !d.round.entryVoid(run.eid); await wait(50));
   return !!d.round.entryVoid(run.eid);
 }
 
-test('late start at close (5b): an on-time first mark at B and a late one at A, both signer nodes up at the close - FORFEIT, never ENTRY_VOID or a refund', async () => {
+test('late start at close (5b): an on-time first mark at B and a late one at A, both signer nodes up at the close - FORFEIT, never ENTRY_VOID or a refund', CASE, async () => {
   const w = await signerNodes({ endIn: 12000 });
   try {
     const run = await joinAndBuild(w);
@@ -57,7 +59,7 @@ test('late start at close (5b): an on-time first mark at B and a late one at A, 
 // even after a real outage-Void; B's Void stays as history, B signs no refund.
 // MEASURED BEFORE: A 409 when asked first, then B's forfeit showed A the Void,
 // A recorded it, and B's door answered 200 - a refund signed 2 of 2.
-test('late start at close (5c): B records ENTRY_VOID on a real outage, then the player sends A a late first mark - FORFEIT at both, no refund signed, the lock held', async () => {
+test('late start at close (5c): B records ENTRY_VOID on a real outage, then the player sends A a late first mark - FORFEIT at both, no refund signed, the lock held', CASE, async () => {
   const w = await signerNodes({ endIn: 12000 });
   try {
     const run = await joinAndBuild(w);
@@ -103,7 +105,7 @@ test('late start at close (5c): B records ENTRY_VOID on a real outage, then the 
 // B down, A records ENTRY_VOID on a real outage, B back - and the player sends B
 // a DIFFERENT on-time first mark. Same-mark Void evidence only: B refuses it and
 // keeps the pair; FORFEIT at both, no refund signed, the lock held.
-test('late start at close (5d): A records ENTRY_VOID on a real outage, then the player sends B a different on-time first mark - FORFEIT at both, no refund signed, the lock held', async () => {
+test('late start at close (5d): A records ENTRY_VOID on a real outage, then the player sends B a different on-time first mark - FORFEIT at both, no refund signed, the lock held', CASE, async () => {
   const w = await signerNodes({ endIn: 12000 });
   try {
     const run = await joinAndBuild(w);
@@ -154,7 +156,7 @@ test('late start at close (5d): A records ENTRY_VOID on a real outage, then the 
 // pullable proof: after the window, BEFORE any forfeit door is asked (a door can
 // show a signer node the Void and make the pair there), both signer nodes hold the pair and
 // close FORFEIT; then no door signs a refund, and the lock is held.
-test('late start at close (5e): B records ENTRY_VOID, the late first mark reaches only A and its forward to B is lost - pulled at the close, FORFEIT at both, no refund', async () => {
+test('late start at close (5e): B records ENTRY_VOID, the late first mark reaches only A and its forward to B is lost - pulled at the close, FORFEIT at both, no refund', CASE, async () => {
   const w = await signerNodes({ endIn: 12000 });
   try {
     const run = await joinAndBuild(w);
@@ -202,7 +204,7 @@ test('late start at close (5e): B records ENTRY_VOID, the late first mark reache
 // result window's end block, at every holder. THE LATE PROOF: B records ENTRY_VOID on a real outage and closes before the
 // end block; past it B decides. Only then does the player's late first mark reach A, and A closes: the pair it can now
 // make sits at or after the end block - outside at both. Both write the same record.
-test('a proof after the result window\'s end block is outside at both holders: B decided without it, A that got it later writes the same record', async () => {
+test('a proof after the result window\'s end block is outside at both holders: B decided without it, A that got it later writes the same record', CASE, async () => {
   const w = await signerNodes({ endIn: 15000 });
   try {
     const run = await joinAndBuild(w);
