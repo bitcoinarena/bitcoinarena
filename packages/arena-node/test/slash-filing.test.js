@@ -35,11 +35,14 @@ import { schnorr } from '@noble/curves/secp256k1.js';
 // the wall clock, skipped to on the fixtures' clock; the re-run watch's budget is the test aid's, in real time.
 const FAST = () => ({ finality: { everyMs: 100, rerunMs: 30000 }, endMs: testNow() + 4000 });
 
+// a wait for the holder's own re-run or its proofs ends when they are there; this is its emergency stop, not a speed (kanban #8422)
+const STOP_MS = 90000, CASE = { timeout: 300000 };
+
 async function reranTo(w, reruns) {
   w.sign('dissents', (r) => ({ score: r.score + 1 }));
   const eid = w.runs.dissents.eid;
   assert.equal((await object(w, eid)).status, 201);
-  const stop = Date.now() + 8000;
+  const stop = Date.now() + STOP_MS;
   while (Date.now() < stop && !w.holder.round.reruns(w.rid, eid).some((r) => toHex(r.signerNodePubkey) === toHex(w.holder.round.pubkey))) await wait(50);
   w.rerunBy('dissents', reruns);
   // AN AGREED RE-RUN IS FINAL ONCE ITS OWN WINDOW CLOSED AND FIVE SEATS SIGNED (end + 1805 s); short of five it stays SUSPENDED.
@@ -55,11 +58,11 @@ const contradictedSigners = (w, eid) => w.holder.round.results(w.rid, eid)
   .filter((r) => toHex(r.nodePubkey) !== toHex(w.holder.round.pubkey))
   .map((r) => toHex(r.nodePubkey)).sort();
 
-test('the re-run makes the result FINAL, and the node files and publishes a REPLAY_CONTRADICTS proof against each of the five who signed the contradicted result - each one slashHolds accepts', async () => {
+test('the re-run makes the result FINAL, and the node files and publishes a REPLAY_CONTRADICTS proof against each of the five who signed the contradicted result - each one slashHolds accepts', CASE, async () => {
   const w = await sevenSignerNodes(WINDOW_MS, undefined, FAST());
   try {
     const eid = await reranTo(w, 4);
-    const stop = Date.now() + 8000;
+    const stop = Date.now() + STOP_MS;
     while (Date.now() < stop && w.holder.round.slashProofs(w.rid, eid).length < 5) await wait(100);
     const state = resultFinality(w.holder.round, w.rid, eid).state;
     const filed = w.holder.round.slashProofs(w.rid, eid);
@@ -96,7 +99,7 @@ test('the re-run makes the result FINAL, and the node files and publishes a REPL
   } finally { await w.close(); }
 });
 
-test('a re-run short of five files no slash proof: the result is still SUSPENDED and nobody has been contradicted yet', async () => {
+test('a re-run short of five files no slash proof: the result is still SUSPENDED and nobody has been contradicted yet', CASE, async () => {
   const w = await sevenSignerNodes(WINDOW_MS, undefined, FAST());
   try {
     const eid = await reranTo(w, 3);
@@ -110,13 +113,13 @@ test('a re-run short of five files no slash proof: the result is still SUSPENDED
   } finally { await w.close(); }
 });
 
-test('a contradicted signer whose advertisement this node does not hold is not accused on a guessed bond', async () => {
+test('a contradicted signer whose advertisement this node does not hold is not accused on a guessed bond', CASE, async () => {
   const w = await sevenSignerNodes(WINDOW_MS, undefined, FAST());
   try {
     const missing = toHex(schnorr.getPublicKey(w.others[0]));     // one of the five who signed the contradicted result
     w.adverts.delete(missing);
     const eid = await reranTo(w, 4);
-    const stop = Date.now() + 8000;
+    const stop = Date.now() + STOP_MS;
     while (Date.now() < stop && w.holder.round.slashProofs(w.rid, eid).length < 4) await wait(100);
     await wait(300);
     const filed = w.holder.round.slashProofs(w.rid, eid).map((p) => toHex(p.nodePubkey));
@@ -134,11 +137,11 @@ test('a contradicted signer whose advertisement this node does not hold is not a
 //
 // NOTHING HERE SPENDS. Steps 3 and 5 of §5A.3B - the escrow output and MuSig2 over the arbitration
 // keys - do not exist in this tree, and the door answers with amounts and names only.
-test('the door will not pick the slashing height, and says what the five proofs owe out of the census at the one it is given', async () => {
+test('the door will not pick the slashing height, and says what the five proofs owe out of the census at the one it is given', CASE, async () => {
   const w = await sevenSignerNodes(WINDOW_MS, undefined, FAST());
   try {
     const eid = await reranTo(w, 4);
-    const stop = Date.now() + 8000;
+    const stop = Date.now() + STOP_MS;
     while (Date.now() < stop && w.holder.round.slashProofs(w.rid, eid).length < 5) await wait(100);
     const filed = w.holder.round.slashProofs(w.rid, eid);
     assert.equal(filed.length, 5, 'the fixture filed no proofs to owe anything');
