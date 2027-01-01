@@ -498,7 +498,7 @@ async function collectPass() {
       const c = roundOf.get(o.round), rid = fromHex(o.round);
       // THE MARKET'S FEE IS ITS HELD MANIFEST'S (kanban #3898): the look reads the order's net stake by it (page-lock.js)
       if (!heldGame(c.gameId)) await holdManifestsOf([{ game: { id: toHex(c.gameId) } }]);
-      const ask = { round: c, roundId: rid, invite: inviteText, seed, curve: feldmanGroup, LockClient: LockClientCls, storage, nodes, order: o.order };
+      const ask = { round: c, roundId: rid, invite: inviteText, seed, curve: pageCurve, LockClient: LockClientCls, storage, nodes, order: o.order };
       const look = await lookOwed({ ...ask, client: w });
       if (look.payoutMsat > 0n || look.stakeMsat > 0n || look.refundMsat > 0n) {
         const before = BigInt(await w.balanceMsat());
