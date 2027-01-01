@@ -7,7 +7,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, createPrivateKey, createPublicKey, sign as edSign } from 'node:crypto';
-import { readFileSync, mkdtempSync, existsSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
@@ -102,10 +102,20 @@ test('#3980 the shell: a client file only by its pinned path or its hash, the ha
 // the devnet key of tools/devnet-v40/make.mjs: a fixed test key, never a real developer's
 const KEY = createPrivateKey({ key: Buffer.concat([Buffer.from('302e020100300506032b657004220420', 'hex'), Buffer.alloc(32, 0x3c)]), format: 'der', type: 'pkcs8' });
 const PUB = new Uint8Array(createPublicKey(KEY).export({ type: 'spki', format: 'der' }).subarray(-32));
+// the round's core is the newest placed version's (client.mjs CORE_HASH), which is not always version 7's: the core is taken from a placed
+// version that installs it, looked up by that hash, so that a newer core does not leave the registration behind (kanban #3919)
+async function placedCores() {
+  const dir = new URL('packages/nextblock/plugin/', `file://${ROOT}`);
+  for (const f of readdirSync(dir).filter((x) => /^nextblock(-v\d+)?\.js$/.test(x))) {
+    const { GAME } = await import(new URL(f, dir).href);
+    if (GAME?.cores.has(CORE_HASH)) return new Map([[CORE_HASH, GAME.cores.get(CORE_HASH)]]);
+  }
+  assert.fail(`no placed Next Block version installs the core ${CORE_HASH.slice(0, 16)} the hosted client carries: run tools/fetch-apps.mjs`);
+}
 async function devnetFamily() {
   const body = { ...(await bodyOf('nextblock', undefined, PUB)), version: 1, parentManifestId: NO_PARENT };
   const m = decodeManifest(encodeManifest({ ...body, signature: new Uint8Array(edSign(null, Buffer.from(manifestBodyId(body)), KEY)) }));
-  return { ...NEXTBLOCK_V7, name: 'nextblock-hosted', manifest: m, gameId: gameIdOf(m) };
+  return { ...NEXTBLOCK_V7, name: 'nextblock-hosted', manifest: m, gameId: gameIdOf(m), cores: await placedCores() };
 }
 
 const WEBGL = process.env.NB_WEBGL;
