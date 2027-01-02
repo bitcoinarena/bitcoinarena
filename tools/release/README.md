@@ -4,6 +4,7 @@
 the commit's tracked files (`git archive`), pinned npm dependencies, and pinned downloads
 (Node, cloudflared, Tor, and the custody binaries) checked against their SHA-256. The archive
 is written as tar with a fixed owner, file order and mtime and `gzip -n` (zip on Windows).
+The script itself sets `umask 022`, `TZ=UTC` and `LC_ALL=C` and, on macOS, gives every link the rights Linux has, whatever the caller has.
 `sign-part.mjs` signs `SHA256SUMS` with one release key, `combine-sigs.mjs` checks that 2 of the 3 keys signed (below).
 
 ## The protocol bump gate: every hosted client reads its rounds (kanban #5113)

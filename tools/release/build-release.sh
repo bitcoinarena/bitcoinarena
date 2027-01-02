@@ -14,6 +14,10 @@
 # files under the name releases before 2026.1.8 had, for the update channel a node before 2026.1.8 reads (auto-update.js).
 set -euo pipefail
 [ "${BASH_VERSINFO[0]}" -ge 4 ] || { echo "build-release.sh needs bash 4 or newer (this is $BASH_VERSION)" >&2; exit 2; }
+# THE SAME BYTES ON EVERY MACHINE (kanban #8434, measured on three machines): the rights of new files, the time zone (a .zip stores local
+# time) and the locale are set here, whatever the caller has - as the GitHub runner that assembles the releases has them
+umask 022
+export TZ=UTC LC_ALL=C
 VER="$1"; OS="$2"; ARCH="$3"; OUT="$(mkdir -p "$4" && cd "$4" && pwd)"; REF="${5:-HEAD}"
 NODE_VER=24.24.0   # kanban #4847 (prepub D-02): the 2026-12-07 security release (TLS renegotiation `authorized`, IPv6 server identity, PEM parsing, http2; V8 13.6.233.17 as before); hashes from nodejs.org SHASUMS256.txt, its signature checked (release key 5BE8A3F6...B168D356, Antoine du Hamel). Before: 24.22.3 (#1482), 24.22.1 (#574)
 CF_VER=2026.9.1
@@ -262,6 +266,8 @@ if [ "$OS" = windows ]; then
   ( cd "$OUT" && find "$NAME" -print | LC_ALL=C sort | zip -q -X -@ "$NAME.zip" )
   ASSET="$NAME.zip"
 else
+  # (kanban #8434: macOS gives a symbolic link rights of its own, 0755 by default, Linux has 0777 for every link - the tar carries them)
+  if [ "$(uname -s)" = Darwin ]; then find "$STAGE" -type l -exec /bin/chmod -h 777 {} +; fi
   tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$MTIME" -C "$OUT" -cf - "$NAME" | gzip -n -9 > "$OUT/$NAME.tar.gz"
   ASSET="$NAME.tar.gz"
 fi
