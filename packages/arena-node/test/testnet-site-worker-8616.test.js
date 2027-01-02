@@ -40,8 +40,8 @@ test('every path of the list answers as the list says', async () => {
 
 test('the list holds the login page and every guardian socket', () => {
   const paths = LIST.map((r) => r.path);
-  const sockets = [1, 2, 3, 4, 5, 6, 7].flatMap((n) => [`/guardian-${n}/guardian`, `/fed2-${n}`]);
-  for (const p of ['/', '/fed2-8', ...sockets]) assert.ok(paths.includes(p), p);
+  const sockets = [1, 2, 3, 4, 5, 6, 7].flatMap((n) => [`/guardian-${n}/guardian`, `/fed2-${n}/guardian`]);
+  for (const p of ['/', '/fed2-8/guardian', ...sockets]) assert.ok(paths.includes(p), p);
 });
 
 // tools/release/worker-check.mjs against a local server that runs the Worker
@@ -64,7 +64,7 @@ test('worker-check: one line per path, exit 0 when both sites answer as the list
     assert.equal(same.lines.filter((l) => l.startsWith('ok ')).length, LIST.length);
     const other = await check(good.url, bare.url);
     assert.equal(other.code, 1);
-    assert.deepEqual(other.lines.filter((l) => l.startsWith('DIFF')).map((l) => l.split(/\s+/)[1]), [1, 2, 3, 4, 5, 6, 7].map((n) => `/guardian-${n}/guardian`).concat('/fed2-8'));
+    assert.deepEqual(other.lines.filter((l) => l.startsWith('DIFF')).map((l) => l.split(/\s+/)[1]), [1, 2, 3, 4, 5, 6, 7].map((n) => `/guardian-${n}/guardian`).concat('/fed2-8/guardian'));
   } finally { good.close(); bare.close(); }
 });
 
