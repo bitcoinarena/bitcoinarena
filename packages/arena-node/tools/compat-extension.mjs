@@ -53,9 +53,8 @@ function afterLogin([from, error, wordsDone]) {
   return false;
 }
 
-// From the first visit of `page` to the signed-in state, with "Browser extension".
+// From the five ways of "Login with Nostr" (toSignIn) to the signed-in state, with "Browser extension".
 async function logIn(page, host, asked) {
-  await toSignIn(page);
   // The page calls the extension when its "Browser extension" button starts the login; its words then ask the player to confirm.
   await page.evaluate(() => {
     const act = document.getElementById('nostr-act-text');
@@ -203,6 +202,7 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     stage = 'open login';
     const page = await context.newPage();
     await page.goto(address, { waitUntil: 'domcontentloaded' });
+    await toSignIn(page);
     stage = 'log in';
     await logIn(page, host, asked);
     checks.login = 'ok';
@@ -230,6 +230,7 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     if (signed.pubkey !== pubkey || !verifyEvent(signed)) throw new Error('the extension returned an invalid auth signature');
     checks.sign = 'ok';
     stage = 'second login';
+    await toSignIn(again);
     await logIn(again, host, asked);
     if ((await seedEvent(relay, pubkey)).id !== event.id) throw new Error('the second login left another seed event: not the same wallet');
     return { checks, version };
