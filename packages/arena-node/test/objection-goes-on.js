@@ -42,9 +42,11 @@ import { toHex } from '../../arena-protocol/src/hash.js';
 import { init, step } from '../../nextblock/src/sim.js';
 import { hash as stateHash } from '../../nextblock/src/state.js';
 
-// One file of them all runs longer than a check on GitHub waits for a file: objection-goes-on-1 to -4.test.js each run every fourth one of these
+// One file of them all runs longer than a check on GitHub waits for a file: objection-goes-on-1 to -8.test.js each run every eighth one of these
 const [PART, PARTS] = (process.env.OBJECTION_GOES_ON_PART || '0/1').split('/').map(Number);
 let turn = 0;
+// the emergency stop of a case and nothing else: it checks no speed (17 s on an idle machine at GitHub, over 55 s on a slow one)
+const STOP_MS = 150000;
 const test = (...args) => (turn++ % PARTS === PART ? everyTest(...args) : undefined);
 
 // a beacon under which the scripted winner DELIVERS at protocol 42 (under RANDOMNESS, with no prices, its run ends FAILED/0)
@@ -346,7 +348,7 @@ test('D: nine rounds to one seat that holds its answers, by the node\'s own fetc
     });
   } finally { server.closeAllConnections(); await new Promise((go) => { server.close(go); }); }
 });
-for (const [name, given, ok] of CASES) test(name, { timeout: 150000 }, async () => ok(await posted(given)));
+for (const [name, given, ok] of CASES) test(name, { timeout: STOP_MS }, async () => ok(await posted(given)));
 
 // NOT YET IS NOT NO (kanban #7788): the door says 503 while this seat cannot judge an objection yet, so the auditor sends it again, and holds nothing for it
 const WIN_AS_LOSS = { cut: 3, holds: 0, signs: LOSS };
@@ -378,7 +380,7 @@ const EARLY = [
     skipTo(Number(win.finalAfterMs) + 1000); assert.equal(stand(), 'SUSPENDED'); notYet(await post(), /no agreed run/);
     skipTo(Number(win.rerunDeadlineMs) + 1000); const r = await post(); assert.match(stand(), /^(VOID|FORFEIT)$/); assert.equal(r.status, 409, r.said); }],
 ];
-for (const [name, given, early] of EARLY) test(name, { timeout: 55000 }, () => posted({ ...given, early }));
+for (const [name, given, early] of EARLY) test(name, { timeout: STOP_MS }, () => posted({ ...given, early }));
 
 // WHAT THE AUDITOR SENDS IS WHAT IT CHECKED (kanban #7788): an auditor's node with this seat's real check and the real bundle builder, seven seats a to g that hand
 // out the run, and this seat's real door behind each post. `hands(seat, n, x)`: { transcript, receipts } the seat gives the n-th time (1: at the audit), null: the honest ones;
@@ -416,8 +418,9 @@ const forked = (x) => { const t = decodeTranscript(x.canonical); return { transc
 // the whole run and one mark more with one receipt, as the player and one seat can make it
 const longer = (x) => x.longer;
 /** Every read's bytes over one line of `rate` bytes a second, shared by those under way. */
-const slowLine = (rate) => { let n = 0; return (body, signal) => { let at = 0, t = null; n++; const end = () => { if (t) { clearInterval(t); t = null; n--; } };
-  return new Response(new ReadableStream({ start(c) { t = setInterval(() => { const to = Math.min(body.length, at + Math.ceil(rate / 10 / n)); c.enqueue(body.slice(at, to)); at = to; if (at === body.length) { end(); c.close(); } }, 100);
+// its bytes come by the time that passed, not by the number of ticks: a busy machine makes the ticks late, not the line slower (kanban #8422)
+const slowLine = (rate) => { let n = 0; return (body, signal) => { let at = 0, t = null, last = Date.now(); n++; const end = () => { if (t) { clearInterval(t); t = null; n--; } };
+  return new Response(new ReadableStream({ start(c) { t = setInterval(() => { const now = Date.now(), to = Math.min(body.length, at + Math.ceil(rate * (now - last) / 1000 / n)); last = now; c.enqueue(body.slice(at, to)); at = to; if (at === body.length) { end(); c.close(); } }, 100);
     signal?.addEventListener('abort', () => { if (t) { end(); c.error(signal.reason); } }, { once: true }); } })); }; };
 const AS_SIGNED = (g) => { assert.equal(g.run, false); assert.deepEqual(g.answers, []); };
 const AUDITOR = [
@@ -454,6 +457,6 @@ const WHOLE = [
   ['O2: a wrong result, two seats, one of them first, hand the same run made longer: the objection is over the honest run', LOSS, auditorAt((s, n, x) => ('ab'.includes(s) ? longer(x) : null), (g, x) => { HEARD(g); assert.equal(g.sent, x.canonical.length); assert.equal(g.asks.find((a, i) => i >= g.audited.asks), 'c/canonical'); }, { own: true })],
   // a line that gives all reads together one bundle in 6.8 s, as 300 KB/s does with 2 MB
   ...[['N1: a slow line, the first seat hands a beginning', ''], ['N2: as N1, and one seat hands a byte a second', 'b'], ['N3: as N1, and two seats hand a byte a second', 'bc']].map(([name, slow]) => [`${name}: as signed`, null, (x) =>
-    auditorAt((s, n, y) => (slow.includes(s) ? { drip: true } : piece(s, n, y)), (g) => { AS_SIGNED(g); assert.ok(g.ms < 60000, `${g.ms} ms`); }, { own: true, line: slowLine((x.canonical.length + cat(x.receipts.flat()).length) / 6.8) })(x)]),
+    auditorAt((s, n, y) => (slow.includes(s) ? { drip: true } : piece(s, n, y)), (g) => { AS_SIGNED(g); assert.equal(g.checks, 2); assert.equal(new Set(g.asks).size, g.asks.length, `a seat asked twice: ${g.asks}`); }, { own: true, line: slowLine((x.canonical.length + cat(x.receipts.flat()).length) / 6.8) })(x)]),
 ];
-for (const [name, signs, early] of [...AUDITOR.map(([n, e]) => [n, LOSS, e]), ...WHOLE]) test(name, { timeout: /^N/.test(name) ? 150000 : 55000 }, () => posted({ ran: 3, cut: 3, holds: 3, signs, early, ...(/^[KO]/.test(name) ? { over: 2, cut: 2, holds: 2 } : {}) }));
+for (const [name, signs, early] of [...AUDITOR.map(([n, e]) => [n, LOSS, e]), ...WHOLE]) test(name, { timeout: STOP_MS }, () => posted({ ran: 3, cut: 3, holds: 3, signs, early, ...(/^[KO]/.test(name) ? { over: 2, cut: 2, holds: 2 } : {}) }));

@@ -133,7 +133,8 @@ export function unreachableWordsStanding(words, { roundId, entryId, address, att
   const seen = new Set(); const out = [];
   for (const w of words.slice(0, 4 * seatSet.size + 4)) {
     if (!w || typeof w !== 'object') continue;
-    const node = String(w.node || '').toLowerCase(), sig = String(w.sig || ''), at = String(w.at || '');
+    const word = (x) => (typeof x === 'string' || typeof x === 'number' ? String(x) : '');   // kanban #8441: an object's own toString threw out of the plan
+    const node = word(w.node).toLowerCase(), sig = word(w.sig), at = word(w.at);
     if (!/^[0-9a-f]{64}$/.test(node) || !/^[0-9a-f]{128}$/i.test(sig) || !/^\d{1,16}$/.test(at)) continue;
     if (!seatSet.has(node) || seen.has(node)) continue;
     let good = false;
@@ -149,7 +150,7 @@ export function wordsInRefusals(refused) {
   const words = [], invoices = [];
   for (const x of refused || []) for (const m of String(x).matchAll(/\[(unreachable-word|answers-here) (\{[^\[\]]{1,4000}\})\]/g)) {
     let v; try { v = JSON.parse(m[2]); } catch { continue; }
-    if (!v || typeof v !== 'object' || !/^[0-9a-f]{64}$/.test(String(v.entry || ''))) continue;
+    if (!v || typeof v !== 'object' || typeof v.entry !== 'string' || !/^[0-9a-f]{64}$/.test(v.entry)) continue;   // kanban #8441
     (m[1] === WORD_TAG ? words : invoices).push(v);
   }
   return { words, invoices };
@@ -1608,6 +1609,9 @@ export function planRanOut(rows, nowMs = Date.now()) {
  * and the walk-away never settled. A held row now counts as '!' (0x21, below '0' and ':'; never a hex hash), so the plan
  * the unreachable seats can take is the one every seat gives way to. Equal plans keep equal keys.
  */
+/** Rows planKey can order: objects whose payment hash is a text ('' or none while held). What another seat sends is read only so (kanban #4243, #8441): one field of another type threw out of planKey. */
+export const isSendPlan = (rows) => Array.isArray(rows) && rows.every((r) => r && typeof r === 'object' && !Array.isArray(r) && (r.paymentHash == null || typeof r.paymentHash === 'string'));
+
 export function planKey(rows) {
   return rows.map((r) => String(r.paymentHash).toLowerCase() || '!').sort().join(':');
 }

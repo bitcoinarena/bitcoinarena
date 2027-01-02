@@ -145,3 +145,22 @@ test('the locks of the page\'s own entry come back on its signature at seats tha
   const other = await own(false); other.rows = [{ ...other.row(STAKE_ID, elsewhere(other.lock)), refused: false }];
   await other.look(); assert.ok(other.asks.length > 0); assert.deepEqual(other.signed(), []);
 });
+
+// A MARKET ROUND'S RETURN WAITS FOR THE SEATS' HAND-ON (kanban #6087): they hand an untraded order's locks on from 30 s after the close, and a seat that began a return
+// takes that lock no more. So from the close until 5 minutes after it nothing is asked, signed or not; before the close, after it, and in every other round as ever.
+const MARKET = { simCoreHash: b32(0) }, GAME = { simCoreHash: b32(7) };
+for (const refused of [true, false]) for (const [what, of, sinceCloseMs, asked] of [
+  ['a market round 1 s after its close', MARKET, 1000, false], ['a market round 31 s after its close', MARKET, 31000, false],
+  ['a market round 4:50 after its close', MARKET, 290000, false], ['a market round 5 minutes after its close', MARKET, 300000, true],
+  ['a market round before its close', MARKET, -60000, true], ['a game\'s round 31 s after its close', GAME, 31000, true],
+]) test(`#6087 ${what}, ${refused ? 'a refused' : 'an entry\'s'} lock: the return is ${asked ? 'asked for' : 'not asked for yet, and the stake waits'}`, async () => {
+  const w = await kept({ open: false });
+  Object.assign(w.round, of, { entryCloseMs: BigInt(Date.now() - sinceCloseMs) });
+  if (!refused) w.rows = w.rows.map(({ refused: _, ...row }) => row);
+  const look = await w.look();
+  assert.ok(w.reads > 0, 'the seats were asked where the lock is');
+  if (asked) { assert.ok(w.asks.some((a) => !a.asFee), 'asked'); assert.equal(w.good(), true); if (sinceCloseMs > 0) assert.deepEqual([look.stake.state, look.stake.how], ['owed', 'forfeit'], look.stake.why); return; }
+  assert.equal(look.stake.state, 'waiting'); assert.match(look.stake.why, /handing the locks on/);
+  await w.redeem();
+  assert.deepEqual(w.asks, []); assert.deepEqual(w.redeemed, []);
+});

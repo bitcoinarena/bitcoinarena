@@ -20,13 +20,12 @@ It runs on **testnet4** today.
 | Game | Kind | What it is |
 |---|---|---|
 | **Tick Tock, Next Block** | skill, replayed | Drive a truck through the next Bitcoin block. Load mempool transactions, cross the price war front, deliver before time runs out. Every player gets the same block and seed, every node replays every run, and the top quarter of the qualified players share the losers' stakes (with four or fewer, the best run takes them all). A round every 90 seconds, free or for 100 sat. |
-| **Rock Paper Scissors** | head to head | Commit a hidden move, reveal it, and the winner takes the pot. A new table every minute, for 100 sat, more when players are waiting. |
 | **Bitcoin Up or Down** | prediction market | Will BTC be higher at the end of the 15-minute window? Seven nodes drawn for each round attest the price, 5 of 7 must agree. The market is an order book: you buy Up or Down, and the winning side is paid from the pot. 96 markets a day. |
 | **Orange Pill Run** | daily, replayed | Run the previous day's Bitcoin chart as a platformer. Free to play, 5 attempts a day; your best run counts on the daily leaderboard. No prize. |
 
-The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). On its login page: a username and password, **Create my wallet** (12 words), **Restore with your 12 or 24 words**, or **Login with Nostr** (browser extension, signer app, secret key or a new account). Your stake is locked in a federation until the round settles. A **pocket** (protocol 42: a node's page gets only one entry's stake and fees, never your words or main balance) is on for every wallet you make on the login page in Chrome, Edge or Brave on a computer or Android; it opens in those browsers only. An older wallet, or one made in another browser, runs without it: the node's page gets that wallet.
+The game page is at [testnet.bitcoinarena.io](https://testnet.bitcoinarena.io). On its login page: a username and password, **Create my wallet** (12 words), **Restore with your 12 or 24 words**, or **Login with Nostr** (browser extension, signer app, secret key or a new account). Your stake is locked in a federation until the round settles. A **pocket** (protocol 42: a node's page gets only one entry's stake and fees, never your words or main balance) is on for every wallet you make on the login page in Chrome, Edge, Brave or Safari, on a computer, Android, iPhone or iPad; it opens in those browsers only. An older wallet, or one made in another browser, runs without it: the node's page gets that wallet.
 
-**A new device, or a lost one:** sign in with the same wallet and it finds the winnings and stakes of your latest rounds by itself, up to about 6 days back: the nodes list their 500 newest rounds. Older rounds are only collected in the browser you played them in: open it once.
+**A new device, or a lost one:** sign in with the same wallet and it finds the winnings and stakes of the last day by itself. Press **Rescan** in the settings to look back 7 days. Older rounds are only collected in the browser you played them in: open it once.
 
 ## Run a node
 

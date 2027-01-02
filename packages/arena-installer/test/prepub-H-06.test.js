@@ -13,7 +13,8 @@ import { join } from 'node:path';
 const REPO = new URL('../../../', import.meta.url);
 const read = (p) => readFileSync(new URL(p, REPO), 'utf8');
 const PKG = new URL('../', import.meta.url).pathname;
-const walk = (d) => (existsSync(d) ? readdirSync(d).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? walk(p) : /\.m?js$/.test(n) ? [p] : []; }) : []);
+// a folder whose name starts with a dot is another test's, made and removed while this one reads (new-reds-5404, kanban #8422)
+const walk = (d) => (existsSync(d) ? readdirSync(d).filter((n) => !n.startsWith('.')).flatMap((n) => { const p = join(d, n); return statSync(p).isDirectory() ? walk(p) : /\.m?js$/.test(n) ? [p] : []; }) : []);
 const OWN = /^(arena-|blwp-|btc-updown|nextblock|rock-paper-scissors|hello-world|arena:)/;
 
 test('H-06 every third-party package an installer source, binary or test imports is declared, locked, and in arena-node\'s lock', () => {

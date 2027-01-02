@@ -153,7 +153,7 @@ const ARENA_SW = (() => {
     + `<h1 style="margin:0 0 8px;color:#ff6b5e">Stopped</h1><p>This node served a file that is not in its signed Bitcoin Arena release, so this page does not run it.</p>`
     + (ev ? `<p><strong>${esc(NOTICE)}</strong></p>` : '')
     + `<p style="opacity:.8">${esc(why)}${path ? ` - <code>${esc(path)}</code>` : ''}</p>`
-    + (ev && ev.back ? `<p><a style="color:#fff" href="${esc(ev.back + '#arena-evidence=' + encodeURIComponent(JSON.stringify(ev.item)))}">Back to the login page</a> (it keeps the report and sends it again until a node holds it).</p>` : '<p>Go back to the login page and choose another node.</p>')
+    + (ev && ev.back ? `<p><a style="color:#fff" href="${esc(ev.back + '#arena-evidence=' + encodeURIComponent(JSON.stringify(ev.item)))}" target="_top">Back to the login page</a> (it keeps the report and sends it again until a node holds it).</p>` : '<p>Go back to the login page and choose another node.</p>')
     + '</div></body>',
     { status: 409, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'stopped' } });
   // A NODE THAT DOES NOT ANSWER IS NOT A TAMPERING NODE (kanban #5208, 2026-12-16: a seat went down - 502, then no answer - and a signed-in
@@ -164,19 +164,25 @@ const ARENA_SW = (() => {
     + `<body style="margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif"><main style="max-width:520px;margin:0 auto;padding:48px 20px">`
     + `<h1 style="margin:0 0 18px;color:#f7931a;font-size:22px">This node does not answer</h1>`
     + `<p>It may be down or restarting. Nothing is wrong with your wallet: open the login page and choose another node.</p>`
-    + (back ? `<p><a style="display:inline-block;padding:10px 16px;border-radius:10px;background:#f7931a;color:#0b0f1a;font-weight:600;text-decoration:none" href="${esc(back)}">Open the login page</a></p>` : '<p>Go back to the login page and choose another node.</p>')
+    + (back ? `<p><a style="display:inline-block;padding:10px 16px;border-radius:10px;background:#f7931a;color:#0b0f1a;font-weight:600;text-decoration:none" href="${esc(back)}" target="_top">Open the login page</a></p>` : '<p>Go back to the login page and choose another node.</p>')
     + `<p style="opacity:.7;font-size:14px">${esc(why)}${path ? ` - <code>${esc(path)}</code>` : ''}</p></main></body>`,
     { status: 503, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'unreachable' } });
   // NO CONFIGURATION KEPT IS NOT A DEAD END (kanban #5129, WebKit on a phone 2026-12-15 18:54Z: back from a game at mseat1 to this node's
   // /site/?returned=, the guard had nothing kept and the player saw this red page): a navigation goes through the login page this browser came
   // from (arena.login.back, kept by the registrar at the hand-over), which checks the node again and hands the guard its list - at most once a
   // minute in a tab; a second time the page says so and links it. Only an https address; the page loads nothing.
+  // IN THE LOGIN PAGE'S FRAME (kanban #5414) the page does not load the login page inside itself: it asks the page on top for the sign-in
+  // (verify-stage.js); no yes within 2 s, or asked less than a minute ago: the sentence and a link that opens the login page as the page.
   const reloginPage = (path) => new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Bitcoin Arena</title>`
     + `<body style="margin:0;background:#0b0f1a;color:#e8eaf0;font:16px/1.5 system-ui,-apple-system,sans-serif"><main style="max-width:520px;margin:0 auto;padding:48px 20px">`
     + `<h1 style="margin:0 0 18px;color:#f7931a;font-size:22px">Bitcoin Arena</h1><p>Checking this node again through your login page…</p>`
     + `<p id="arena-sw-again" hidden>This browser has no verified release for this node${path ? ` (<code>${esc(path)}</code>)` : ''}. Open it through the login page.</p></main>`
     + `<script>(function(){var el=document.getElementById('arena-sw-again');try{var b=String(localStorage.getItem('arena.login.back')||''),k='arena.relogin.guard.at',l=Number(sessionStorage.getItem(k)||0);`
-    + `var u=null;try{u=new URL(b);}catch(e){u=null;}if(!u||u.origin!=='https://arena-verify.github.io'||!/[^ ]/.test(b)||Date.now()-l<60000){el.hidden=false;return;}sessionStorage.setItem(k,String(Date.now()));location.replace(b);}catch(e){el.hidden=false;}})();</script></body>`,
+    + `var u=null;try{u=new URL(b);}catch(e){u=null;}var f=typeof window!=='undefined'&&window.parent!==window,bad=!u||u.origin!=='https://arena-verify.github.io'||!/[^ ]/.test(b);`
+    + `var show=function(){el.hidden=false;if(f&&!bad){var a=document.createElement('a');a.href=b;a.target='_top';a.style.color='#fff';a.textContent='Open the login page';el.append(' ',a);}};`
+    + `if(bad||Date.now()-l<60000){show();return;}sessionStorage.setItem(k,String(Date.now()));if(!f){location.replace(b);return;}`
+    + `var t=setTimeout(show,2000);window.addEventListener('message',function(e){var d=e.data;if(e.source===window.parent&&e.origin===u.origin&&d&&d.t==='arena-stage-answer/1'&&d.ok===true)clearTimeout(t);});`
+    + `window.parent.postMessage({t:'arena-stage/1',ask:'login',why:'guard'},u.origin);}catch(e){el.hidden=false;}})();</script></body>`,
     { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-arena-sw': 'relogin' } });
   const tell = async (msg) => { try { for (const c of await self.clients.matchAll({ includeUncontrolled: true })) c.postMessage(msg); } catch { /* none open */ } };
   // A NEWER SIGNED RELEASE OF THIS NODE (kanban #5121b, the owner's phone 2026-12-15: the page was swapped five times that day and a guard kept the
@@ -247,6 +253,21 @@ const ARENA_SW = (() => {
     }
     return null;
   };
+  // THE LOBBY MAY STAND IN THE LOGIN PAGE'S FRAME (kanban #5414): index.html alone names the login page's origin in frame-ancestors, in place of the
+  // node's 'none' - the origin of the configuration's `back`, only when it is one of the login page's own (index.html ARENA_OUR_LOGIN's rule; a
+  // test holds the two lists together) and the configuration says `staged` (kanban #8110). The kept copy holds the node's header as it came.
+  const LOGINS = ['https://arena-verify.github.io'];
+  const loginOriginOf = (back) => {
+    try {
+      const x = new URL(String(back)), near = (h) => /^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(h);
+      return LOGINS.includes(x.origin) || (/^https?:$/.test(x.protocol) && near(x.hostname) && near(new URL(self.location.origin).hostname)) ? x.origin : null;
+    } catch { return null; }
+  };
+  const framedBy = (csp, origin) => {
+    const text = String(csp || ''), own = /(^|[;,])(\s*)frame-ancestors(?=[\s;,]|$)[^;,]*/i;
+    if (own.test(text)) return text.replace(own, (m, a, b) => `${a}${b}frame-ancestors ${origin}`);
+    return text ? `${text}; frame-ancestors ${origin}` : `frame-ancestors ${origin}`;
+  };
   /** The answer for one request of the scope: { response } served, or stopped. `fetcher` the network. */
   const answer = async (request, { fetcher = fetch, config = null, files = true, ...opts } = {}) => {
     let why_ = null;
@@ -294,6 +315,8 @@ const ARENA_SW = (() => {
     const h = new Headers(); for (const k of ['content-type', 'content-security-policy', 'x-content-type-options']) { const v = r.headers.get(k); if (v) h.set(k, v); }
     h.set('x-arena-sw', fromCache ? 'verified-kept' : 'verified'); h.set('cache-control', 'no-store');
     if (store && !fromCache) { try { await store.put(key, new Response(bytes.slice(0), { status: 200, headers: h })); } catch { /* not kept: served all the same */ } }
+    const login = rel === 'index.html' && cfg.staged === true ? loginOriginOf(cfg.back) : null;
+    if (login) h.set('content-security-policy', framedBy(h.get('content-security-policy'), login));
     return new Response(bytes, { status: 200, headers: h });
   };
   /** The login page's configuration (through verify-sw.html): the signed list, the release, this script's sha256. */
@@ -315,7 +338,9 @@ const ARENA_SW = (() => {
       list: String(msg.list), sums: typeof msg.sums === 'string' && msg.sums.length <= 65536 ? msg.sums : null, sigs: typeof msg.sigs === 'string' && msg.sigs.length <= 8192 ? msg.sigs : null,
       back: /^https:\/\/[^\s#]+$/.test(String(msg.back || '')) ? String(msg.back) : null, seats,
       // kanban #5121b: the release keys the login page checked this release with - a newer release of this node is taken only under them
-      trust: trustOf(msg.trust) };
+      trust: trustOf(msg.trust),
+      // kanban #8110: only when the lobby stands in the login page's frame (verify-sw.html); no key otherwise
+      ...(msg.staged === true ? { staged: true } : {}) };
     await save(cfg);
     return { t: 'arena-sw-ready', files: Object.keys(files).length, release: cfg.release, bundle: cfg.bundle, selfHash: mine, node: cfg.node };
   };

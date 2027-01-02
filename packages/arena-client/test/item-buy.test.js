@@ -7,11 +7,19 @@ import assert from 'node:assert/strict';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { buyItem, ownedItems, itemsKeyFor, entryItemsFor, entryUnlocks, shopOf, itemUnlocksOf } from '../src/item-buy.js';
 import { PAID_PURCHASE_PREFIX } from '../src/paid-records.js';
-import { entryItemDigest, encodeEntryContract, decodeEntryContract } from '../../arena-protocol/src/contracts.js';
+import { entryItemDigest, encodeEntryContract, decodeEntryContract, encodeRoundContract, roundId } from '../../arena-protocol/src/contracts.js';
 import { signFinalSig } from '../../arena-protocol/src/final-sig.js';
-import { decodePurchase, purchaseStands, purchaseId } from '../../arena-protocol/src/purchase.js';
+import { decodePurchase, purchaseStands, purchaseId, purchaseCheckDigest } from '../../arena-protocol/src/purchase.js';
+import { RESERVES_VERSION } from '../../arena-protocol/src/constants.js';
+import { DRAWN_SERVED_VERSION } from '../../arena-protocol/src/served-nodes.js';
+import { FEES_TODAY } from '../../arena-protocol/src/fee-proposal.js';
+import { MANIFEST_V3 } from '../../nextblock/plugin/nextblock-v3.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { pointKey } from '../../arena-protocol/test/point-key-fixture.js';  // kanban #1675: fixture keys are curve points
+import { NETWORK_ID_REGTEST } from '../../arena-protocol/src/genesis-ids.js';
+import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
+import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-donation-set-keys-regtest.js';
+import { donationSetId } from '../../arena-protocol/src/donation.js';
 
 // kanban #3867: the page draws every round it credits - here the census draw of this round is its committee
 const DRAWN = async () => ({ keys: new Set(NODE_KEYS_HEX()), threshold: 2 });
@@ -188,4 +196,82 @@ test('the shop of a game is its newest version that sells anything', () => {
   assert.equal(shop.game.id, 'c');
   assert.deepEqual(shop.items, [{ id: 'large-truck', name: 'Larger truck', priceSat: 500n, gameDev: toHex(MANIFEST.gameDevPubkey) }]);
   assert.deepEqual(itemUnlocksOf(MANIFEST), { 'large-truck': toHex(b32(0xa1)) });
+});
+
+// A WHOLE PURCHASE AND THE NODES' NO (kanban #7967, #7968): seven listed nodes, each with its own key, answer the question the page asks
+// before it pays, over POST /item-purchase/check; a yes is signed over the digest of what was asked. The page pays only on five of seven.
+const SEVEN = [0x31, 0x32, 0x33, 0x34, 0x35, 0x36, 0x37].map(b32);
+const SEVEN_KEYS = SEVEN.map((s) => toHex(schnorr.getPublicKey(s)));
+const SEVEN_SEATS = SEVEN.map((_, i) => `https://s${i + 1}`);
+const V4 = { ...MANIFEST_V3, version: 4, requiredProtocolVersion: RESERVES_VERSION, signature: new Uint8Array(64) };
+const FED = 'fe'.repeat(32);
+const WHY_NOT = 'this node counts another list';
+
+// a round of the version from which the page marks a purchase as drawn, and so asks the nodes before it pays
+const drawnContract = () => ({
+  networkId: NETWORK_ID_REGTEST, configHash: b32(3), censusConfirmations: 6, gameVerifySlots: 3, settlementSlots: 3, gameId: b32(4), simCoreHash: b32(5),
+  startTimeMs: 60500n, entryCloseMs: 2000n, objectionWindowMs: 600000n, custody: 'FEDERATION', slashMinimumServed: 20, slashRemainder: 'SPLIT', federationId: TEST_FEDERATION_ID,
+  stakeExpiryBlocks: 144, publicationRelays: ['wss://r.example'], donationSetId: donationSetId(TEST_DONATION_SET_KEYS_REGTEST.recipients), censusHeight: 900000, censusRoot: b32(2),
+  committeeTimeMs: 500n, randomnessRule: 'bitcoin-block-hash', stakeMsat: 100000n, bondMinSats: 50000n, blockTicks: 100, exposureReference: 1000, corridorHalfWidth: 40,
+  spawnFreeRadius: 20, timeFloor: 30, timeCeil: 150, minScore: 1, rankNumerator: 3, rankDenominator: 4, protocolVersion: DRAWN_SERVED_VERSION,
+  nodes: SEVEN.slice(0, 3).map((s) => schnorr.getPublicKey(s)),
+});
+
+// one answer a node, in the order of the seats: 'yes', 'no', or 'false' (a yes whose signature is not over what was asked)
+async function buyAsking(answers) {
+  const asked = new Set(), payments = [];
+  const contract = drawnContract();
+  const rid = toHex(roundId(contract));
+  const signed = SEVEN.slice(0, 3).map((s) => signFinalSig({ roundId: roundId(contract), entryId: b32(1), runId: b32(2), signerPubkey: schnorr.getPublicKey(s), signedAtMs: BigInt(NOW - 3600000) }, (d) => schnorr.sign(d, s)));
+  const fetch = async (url, o = {}) => {
+    const i = Number((url.match(/^https:\/\/s(\d)\//) || [])[1]) - 1;
+    if (url.endsWith('/fees')) return { ok: true, json: async () => ({ inForce: FEES_TODAY }) };
+    if (url.endsWith('/reserves')) return { ok: true, json: async () => ({ federations: [{ federationId: FED, key: toHex(pk33(0xc3)) }] }) };
+    if (url.includes('/served?')) return { ok: true, json: async () => ({ held: [{ roundId: rid, committee: SEVEN_KEYS.slice(0, 3), finals: signed.map(toHex), contract: toHex(encodeRoundContract(contract)) }] }) };
+    if (url.endsWith('/item-purchase/check')) {
+      asked.add(url);
+      if (answers[i] === 'no') return { ok: true, status: 200, json: async () => ({ ok: false, why: WHY_NOT }) };
+      const b = JSON.parse(o.body);
+      const digest = purchaseCheckDigest({ gameDevPubkey: fromHex(b.gameDevPubkey), gameName: b.gameName, itemId: b.itemId, priceSat: BigInt(b.priceSat), gameId: fromHex(b.gameId),
+        playerPubkey: fromHex(b.playerPubkey), servedFromMs: BigInt(b.servedFromMs), servedToMs: BigInt(b.servedToMs), servedRoot: fromHex(b.servedRoot) });
+      const signature = toHex(schnorr.sign(answers[i] === 'false' ? b32(0x01) : digest, SEVEN[i]));
+      return { ok: true, status: 200, json: async () => ({ ok: true, root: b.servedRoot, node: SEVEN_KEYS[i], signature }) };
+    }
+    if (url.endsWith('/item-purchase')) return { ok: true, status: 200, text: async () => '' };
+    throw new Error(`no such door ${url}`);
+  };
+  const paying = walletPaying();
+  const wallet = { ...paying, paySubmit: async (json, tag) => { payments.push(tag); return paying.paySubmit(json, tag); } };
+  const r = await buyItem({ drawnOf: async () => ({ keys: new Set(SEVEN_KEYS), threshold: 2 }), manifest: V4, itemId: 'large-truck', networkSet: NET, gameSet: NET, wallet,
+    federationId: FED, player, seats: SEVEN_SEATS, fetch, verify, nowMs: () => NOW, bondedKeys: SEVEN_KEYS, storage: emptyStore() });
+  return { r, asked: asked.size, payments: payments.length };
+}
+const refusedUnpaid = ({ r, asked, payments }) => {
+  assert.equal(payments, 0, 'nothing paid');
+  assert.deepEqual([r.ok, r.step], [false, 'served'], r.why);
+  assert.match(r.why, /^Nothing was paid/);
+  assert.equal(asked, 7, 'the question reached every node');
+};
+
+test('#7967 all seven nodes say no: nothing paid, and the buyer reads why', async () => {
+  const got = await buyAsking(['no', 'no', 'no', 'no', 'no', 'no', 'no']);
+  refusedUnpaid(got);
+  assert.match(got.r.why, /7 nodes were asked, 0 would keep this purchase\. The most frequent reason: this node counts another list\./);
+});
+
+test('#7967 four signed yeses and three noes are not enough: nothing paid', async () => {
+  const got = await buyAsking(['yes', 'yes', 'yes', 'yes', 'no', 'no', 'no']);
+  refusedUnpaid(got);
+  assert.match(got.r.why, /7 nodes were asked, 4 would keep this purchase/);
+});
+
+test('#7967 five signed yeses and two noes: the wallet pays exactly once', async () => {
+  const { r, asked, payments } = await buyAsking(['yes', 'yes', 'yes', 'yes', 'yes', 'no', 'no']);
+  assert.deepEqual([r.ok, payments, asked], [true, 1, 7], r.why);
+});
+
+test('#7967 five yeses, one with a false signature, count as four: nothing paid', async () => {
+  const got = await buyAsking(['yes', 'yes', 'yes', 'yes', 'false', 'no', 'no']);
+  refusedUnpaid(got);
+  assert.match(got.r.why, /7 nodes were asked, 4 would keep this purchase/);
 });

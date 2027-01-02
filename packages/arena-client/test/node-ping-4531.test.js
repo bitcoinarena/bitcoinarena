@@ -51,12 +51,13 @@ test('#4888 a first visit asks the verified nodes for the sync servers too, not 
   assert.match(js, /W\.syncServersFrom\(\{ seats: others, localOk, census: mayHoldShares\(\),/);
 });
 
-test('#4531 compact: one slim node line, a plain check badge, NWC right under Sign in', () => {
+test('#4531 compact: one slim node line, a plain check badge, no connection field at sign-in', () => {
   const html = readFileSync(new URL('../src/verify-page.html', import.meta.url), 'utf8');
   assert.match(js, /c\.release\.testBuild \? '\\u2713 Test build, files verified'/);
   assert.ok(!/version not signed\) \(verified\)/.test(js));
   const form = html.slice(html.indexOf('<div id="signin-main">'), html.indexOf('<div id="words-box"'));
-  assert.ok(form.indexOf('id="signin"') < form.indexOf('id="nwc-box"') && form.indexOf('id="nwc-box"') < form.indexOf('id="remember"'), 'Sign in, then Nostr Wallet Connect, then the remember box');
+  assert.ok(form.indexOf('id="signin"') > 0 && form.indexOf('id="signin"') < form.indexOf('id="remember"'), 'Sign in, then the remember box');
+  assert.ok(!/nwc-|Nostr Wallet Connect/.test(form), 'kanban #8438: the sign-in step asks for no wallet connection');
   assert.match(html, /<span id="bar-test" class="hidden testb">TESTNET<\/span>/);
   assert.match(html, /<h2>Choose your home base &mdash; fastest first/);
 });

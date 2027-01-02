@@ -287,7 +287,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <div class="grid intro-grid">
     <a class="box link" href="#start"><h4>Play</h4><p>Make a wallet, deposit test sats, join a round.</p></a>
     <a class="box link" href="#wallet"><h4>Wallet and federations</h4><p>Where your sats are.</p></a>
-    <a class="box link" href="#games"><h4>The games</h4><p>Tick Tock, Next Block · Rock Paper Scissors · Bitcoin Up or Down.</p></a>
+    <a class="box link" href="#games"><h4>The games</h4><p>Tick Tock, Next Block · Bitcoin Up or Down.</p></a>
     <a class="box link" href="#run"><h4>Run a node</h4><p>Download, set up, bond, earn.</p></a>
     <a class="box link" href="https://docs.bitcoinarena.io/api/"><h4>Node API reference</h4><p>Every request a node answers.</p></a>
     <a class="box link" href="#game"><h4>Build</h4><p>Your own game or market.</p></a>
@@ -317,7 +317,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <dt>Protocol reserves</dt><dd>The network's own fund, 2% of every paid round, paid out only to proposals the nodes vote for. See <a href="#reserves">Protocol reserves</a>.</dd>
     <dt>Objection window</dt><dd>10 minutes after a result in which anyone can prove it wrong (a head-to-head round may name 60 s). See <a href="#cheat">When a node cheats</a>.</dd>
     <dt>Protocol version</dt><dd>The rule set a round runs on, written in the round. Old and new versions run side by side; a node serves only rounds of versions it speaks. The newest is 42: 40 is the 2.0 rule set, 41 adds the rule that a node drawn for a round must be able to host its game, and 42 adds the pocket, the committee-certified price sample, the gateway's Lightning-key proof and node-signed guardian entries. See <a href="#versions">Protocol versions</a>.</dd>
-    <dt>Pocket</dt><dd>From protocol 42, for wallets made in Chrome, Edge or Brave: the e-cash for one paid entry, its stake and fees, that the login page hands a node's page just before you enter. Your words and your main balance then stay at the login page. See <a href="#pocket">The pocket</a>.</dd>
+    <dt>Pocket</dt><dd>From protocol 42, for wallets made in Chrome, Edge, Brave or Safari: the e-cash for one paid entry, its stake and fees, that the login page hands a node's page just before you enter. Your words and your main balance then stay at the login page. See <a href="#pocket">The pocket</a>.</dd>
     <dt>Pocket ticket</dt><dd>The round's seats' signature that a pocket at a node is covered by that node's bond. It names a claim key that only your login page holds.</dd>
     <dt>Home base</dt><dd>The node you start from: your lobby, wallet and balance. You choose it on the login page and can change it any time.</dd>
     <dt>Host</dt><dd>The node that serves a round's game. Each round is hosted by a random node; you are taken there and back automatically.</dd>
@@ -373,14 +373,14 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   <p>The committee signs the settlement together, 5 of 7. There is no pool wallet. Winnings can also go straight to a Lightning address (<code>POST /payout-address</code>).</p>
 
   <h3 id="pocket">The pocket (protocol 42)</h3>
-  <p>On testnet4 every wallet you make on the login page in Chrome, Edge or Brave, on a computer or Android, <b>runs on a pocket</b>. It opens in those browsers only; Safari and Firefox tell you to go back there. A wallet that is older, or made in another browser, runs without a pocket: the login page hands the node's page that wallet, and your Nostr Wallet Connect link if you set one.</p>
+  <p>On testnet4 every wallet you make on the login page in Chrome, Edge, Brave or Safari, on a computer, Android, iPhone or iPad, <b>runs on a pocket</b>. It opens in those browsers only; Firefox tells you to go back there. In Safari the node's page is shown inside the login page, so the address bar keeps the login page's address. A wallet that is older, or made in another browser, runs without a pocket: the login page hands the node's page that wallet, and your Nostr Wallet Connect link if you set one.</p>
   <p>With the pocket on, in a round of protocol 42 a node's page never holds your words, your main balance or your wallet connection. They stay at the login page, which runs a small <b>wallet frame</b> inside the node's page. For each paid entry the frame sends that page a <b>pocket</b>: the stake and that round's fees (at most the stake plus 2 %, at least 20 sat), no more. The entry's round key is made and used in the frame. What the pocket still holds after the lock goes back to your main wallet at once, and the frame collects your winnings into it every minute. The balance you see is your main wallet plus what is in play.</p>
   <p>Before it sends a pocket, the frame asks the round's seats for a <b>pocket ticket</b> and pays only when a threshold of them signed it. A seat signs only while the open tickets at that node, over every round, stay within the node's bond; past it the answer is "this host is full, choose another". So a bad node can take at most what its bond pays back (<a href="#cheat">When a node cheats</a>). The ticket names a <b>claim key</b> only your login page holds.</p>
   <p>Once the stake is locked, the frame signs your entry with the round key. You do not tap for it. The frame signs only an entry of a round and key it holds a ticket for, never above the ticket's amount, and one entry per ticket; the same entry it signs again after a retry or a reload. The round's seats refuse an entry paid from a pocket without this signature. If that happens after your stake was locked, the stake comes back when its lock runs out: reload the page before you join another round.</p>
   <p>Open <code>wallet.html</code> on the login page by itself to reach your main wallet: its balance, a Lightning withdraw, and your claims on a slashed node. With the pocket on, no node gets your wallet: the login page takes you to a node with a protocol 42 round, and when no node has one you can only play free games. Mainnet keeps the old hand-over for now.</p>
 
   <h2 id="games">The games</h2>
-  <p>Four games run on testnet4.</p>
+  <p>Three games can be played on testnet4.</p>
 
   <h3 id="nextblock">Tick Tock, Next Block</h3>
   <p>Drive a truck through the next Bitcoin block. Load transactions, drive close to the price war front for points, and deliver before time runs out. Everyone in a round gets the same block, and the runs are ranked by score.</p>
@@ -392,6 +392,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
   </ul>
 
   <h3 id="rps">Rock Paper Scissors</h3>
+  <p>Not in the lobby at present. Its rules:</p>
   <p>Both players pick a hidden move, then reveal. The winner takes both stakes less 10 % fees, and a draw gives each player 90 % of their stake back.</p>
   <ul>
     <li>A new table starts every minute, for 100 sat. A third player gets a second table.</li>
@@ -507,7 +508,7 @@ if(kept)['click','auxclick'].forEach(function(n){document.addEventListener(n,fun
     <tr><td>Path B</td><td>The node key's signature given in advance, and the network's census key</td><td>With a proof of cheating: the start of the slash. A panel of the round's seats then pays it out</td></tr>
   </tbody></table></div>
   <p>A mature bond still counts until it is spent. Every node reads the same bonds and gets the same <a href="#census">census</a>, and your app can derive it too.</p>
-  <p>A slash names the proof on chain (<code>OP_RETURN = H(fraud_proof) ‖ slash_height ‖ hint</code>), so anyone can recheck it. From the 2026.2.0 release, each harmed player gets back their real loss and the rest goes to the protocol reserves, so no one in the round can profit from a cheat. Nodes on 1.9 still use the older split: half to the harmed players, and of the rest 75% to the other active nodes and 25% to the developers.</p>
+  <p>A slash names the proof on chain (<code>OP_RETURN = H(fraud_proof) ‖ slash_height ‖ hint</code>), so anyone can recheck it. From the 2027.1.0 release, each harmed player gets back their real loss and the rest goes to the protocol reserves, so no one in the round can profit from a cheat. Nodes on 1.9 still use the older split: half to the harmed players, and of the rest 75% to the other active nodes and 25% to the developers.</p>
   <p>This is the 2.0 bond (template 3). It has no key path and no arbitration set: no key that sits on a running node can move a bond. A bond from before it (template 2) has a key path of the node and an arbitration set together, and a path B of 5 of 7 arbitration keys.</p>
   <p><b>The limits:</b> 5 arbitration keys could take a bond of the older template, and on testnet4 anyone can derive those keys. No live bond has been slashed. Your stake never depends on any of this.</p>
 
@@ -684,7 +685,7 @@ node packages/arena-node/tools/devnet.mjs replay</pre>
       <dt>Earns</dt><dd>1 % of each round, shared by weight: more coins, bigger share.</dd></dl>
     </div>
   </div>
-  <p class="ncap">The installer also asks which apps (games) your node hosts; all are chosen by default. Every role except liquidity needs a <a href="#bond">bond</a>. From version 2026.2.0 a node that signs something false loses it (<a href="https://bitcoinarena.io/security/">slashed</a>); 1.9 on testnet does not slash yet.</p>
+  <p class="ncap">The installer also asks which apps (games) your node hosts; all are chosen by default. Every role except liquidity needs a <a href="#bond">bond</a>. From version 2027.1.0 a node that signs something false loses it (<a href="https://bitcoinarena.io/security/">slashed</a>); 1.9 on testnet does not slash yet.</p>
 
   <h2 id="run">Run a node</h2>
   <!-- RUN A NODE IN PICTURES (kanban #812, 2026-10-30: "Run a Node in docs is way too much text. Make it easier, more pictures and less
@@ -1233,7 +1234,7 @@ await client.createAndPostOrder({ tokenID: data[0].tokens[0].token_id, price: 0.
   <p>A website that brings players earns <b>10% of the nodes' fee</b> on their stakes. The player pays nothing extra: on a 10,000 sat stake the nodes' 400 sat fee splits 40 to the website, 360 to the nodes. bitcoinarena.io itself takes no share: a game played there without a referral link names no website, and the nodes keep the whole fee.</p>
   <ul>
     <li>Create a program in your node's owner area under <b>Referrer</b>; it gets its own key. Each entry signs that key in, so no node can swap it.</li>
-    <li>Link to <code>https://testnet.bitcoinarena.io/?ref=&lt;key&gt;</code> (the page keeps it 30 days) or embed a game with <code>/?game=rock-paper-scissors&amp;ref=&lt;key&gt;</code>. See the <a href="https://testnet.bitcoinarena.io/referral-demo/">demo page</a>.</li>
+    <li>Link to <code>https://testnet.bitcoinarena.io/?ref=&lt;key&gt;</code> (the page keeps it 30 days) or embed a game with <code>/?game=btc-updown&amp;ref=&lt;key&gt;</code>. See the <a href="https://testnet.bitcoinarena.io/referral-demo/">demo page</a>.</li>
     <li>Withdraw over Lightning from Referrer. Earnings show on the <a href="https://explorer.bitcoinarena.io/metrics">Metrics</a> page and at <code>GET /referral-fees</code>.</li>
   </ul>
   <p>A fee proposal can set the share between 0 and 40%. Guide: <a href="https://testnet.bitcoinarena.io/referral/">Referral Program</a>.</p>
@@ -1289,7 +1290,7 @@ await client.createAndPostOrder({ tokenID: data[0].tokens[0].token_id, price: 0.
   <details><summary>What is the smallest deposit?</summary><p>5 sat.</p></details>
   <details><summary>Why does my federation show a load above 1?</summary><p>It holds more than its guardians' bonds cover. On testnet4 that is only a warning.</p></details>
   <details><summary>Which federation?</summary><p>You don't have to choose. The page picks for you.</p></details>
-  <details><summary>Are there free rounds?</summary><p>Yes. On 2.0, Tick Tock, Next Block and Rock Paper Scissors have free rounds beside the 100 sat ones, and Orange Pill Run is always free.</p></details>
+  <details><summary>Are there free rounds?</summary><p>Yes. On 2.0, Tick Tock, Next Block has free rounds beside the 100 sat ones, and Orange Pill Run is always free.</p></details>
   <details><summary>What is taken from a paid stake?</summary><p>10 %: 4 % to the nodes, 2 % to the game's developer, 2 % to the protocol developers and 2 % to the reserves. Up or Down takes 1 % instead. See <a href="#money">Where the money goes</a>.</p></details>
   <details><summary>Who can ask for money from the reserves?</summary><p>Anyone, with a proposal the bonded nodes vote on. See <a href="#proposals">Funding proposals</a> and <a href="https://testnet.bitcoinarena.io/proposals/">testnet.bitcoinarena.io/proposals</a>.</p></details>
   <details><summary>What if a node cheats?</summary><p>One node decides nothing. 5 of 7 must sign the same result, and anyone can object for 10 minutes (60 s in a head-to-head round). If they can't agree, you get your stake back. See <a href="#cheat">When a node cheats</a>.</p></details>

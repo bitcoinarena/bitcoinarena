@@ -160,10 +160,9 @@ test('#8249 the note names another player: his new tab does not take the pocket,
   assert.deepEqual(list(L), [entry]);
 });
 
-test('#8249 a nameless kept pocket is as before: taken where a wallet frame is kept; one marked out never', () => {
-  for (const note of [null, A]) {
-    assert.equal(taken(kept([{ hex: PA, from: 'pocket' }], { note })), PA);
-    assert.equal(taken(kept([{ hex: PA, from: 'pocket' }], { note, framed: false })), null);
+test('#8249 a nameless kept pocket is never taken (kanban #8379: nothing shows whose it is), and one marked out neither', () => {
+  for (const note of [null, '', A]) {
+    for (const player of [undefined, null, '', 'x']) for (const framed of [true, false]) assert.equal(taken(kept([{ hex: PA, from: 'pocket', player }], { note, framed })), null);
     assert.equal(taken(kept([{ hex: PA, from: 'pocket', out: 1 }], { note })), null);
   }
   assert.equal(taken(kept([{ hex: PA, from: 'pocket', player: A, out: 1 }], { note: A })), null);
@@ -252,3 +251,67 @@ test('#8249 only the tab of the newest sign-in notes: a tab whose sign-in mark i
   assert.equal(note(browser(null), tabOf(null)), A);
 });
 
+
+// kanban #8262: a kept list that does not read is set aside unchanged and never written over (a pocket's entry is the only key of its sats)
+const CUT = `[{"hex":"${PA}","from":"pocket","at":1},{"hex":"${PB}","from":"pocket","at":2},{"hex":"c3`;
+function damaged(text, set) {
+  const L = store(), writes = [], put = L.setItem;
+  put('arena.seeds', text);
+  L.setItem = (k, v) => { writes.push(k); if (set) set(k, v, put); else put(k, v); };
+  const copies = () => [...L.map.keys()].filter((k) => k.startsWith('arena.seeds.broken.'));
+  return { L, writes, copies };
+}
+function setAside(text) {
+  const d = damaged(text), a = openTab(d.L);
+  a.tick();
+  assert.equal(d.copies().length, 1, 'one copy of the damaged text');
+  assert.match(d.copies()[0], /^arena\.seeds\.broken\.\d+$/);
+  assert.equal(d.L.getItem(d.copies()[0]), text, 'the copy is the text, unchanged');
+  assert.ok(d.writes.indexOf(d.copies()[0]) < d.writes.indexOf('arena.seeds'), 'the copy stands before the list is written');
+  assert.deepEqual(list(d.L).map((x) => x.hex), [a.seed], 'then a fresh list with this tab\'s entry');
+}
+
+test('#8262 a list that does not parse, holding two pockets: set aside unchanged under arena.seeds.broken.<time>, only then a fresh list', () => setAside(CUT));
+
+test('#8262 a list that parses but is no array is set aside the same way', () => setAside('{"a":1}'));
+
+test('#8262 the copy cannot be written, or does not read back: the damaged text stays under arena.seeds and the keeper goes on', () => {
+  const refused = {
+    throws: (k, v, put) => { if (k.startsWith('arena.seeds.broken.')) throw new Error('QuotaExceededError'); put(k, v); },
+    dropped: (k, v, put) => { if (!k.startsWith('arena.seeds.broken.')) put(k, v); },
+    cut: (k, v, put) => put(k, k.startsWith('arena.seeds.broken.') ? v.slice(0, -1) : v),
+  };
+  for (const [how, set] of Object.entries(refused)) {
+    const d = damaged(CUT, set), a = openTab(d.L);        // two beats: the keeper's own and the tab's
+    assert.equal(d.L.getItem('arena.seeds'), CUT, how);
+    assert.ok(!d.writes.includes('arena.seeds'), how + ': the list is not written');
+    assert.equal(JSON.parse(d.L.getItem('arena.seed.held.' + a.seed.slice(0, 16))).at <= clock, true, how + ': the held mark as always');
+    const tries = d.writes.filter((k) => k.startsWith('arena.seeds.broken.')).length;
+    clock += 4_000; a.tick();
+    assert.equal(d.writes.filter((k) => k.startsWith('arena.seeds.broken.')).length, tries + 1, how + ': tried again at the next beat');
+    assert.equal(d.L.getItem('arena.seeds'), CUT, how);
+  }
+});
+
+test('#8262 control: a list that reads is not copied and gets this tab\'s entry', () => {
+  const before = [{ hex: PA, from: 'pocket', player: A, at: 1 }], d = damaged(JSON.stringify(before)), a = openTab(d.L);
+  assert.deepEqual(d.copies(), []);
+  assert.deepEqual(list(d.L).map((x) => x.hex), [PA, a.seed]);
+  assert.deepEqual(list(d.L)[0], before[0]);
+});
+
+test('#8262 the READ of the list throws, the write works: nothing is written or copied; once it reads again the pocket is listed and the good list is whole', () => {
+  const good = [{ hex: PA, from: 'pocket', at: 1 }, { hex: PB, from: 'pocket', at: 2 }], text = JSON.stringify(good), d = damaged(text);
+  const get = d.L.getItem; let down = true, thrown = 0;
+  d.L.getItem = (k) => { if (k === 'arena.seeds' && down) { thrown += 1; throw new Error('read failed'); } return get(k); };
+  const T = store(); T.setItem('arena.player.seed', 'c3'.repeat(32)); T.setItem('arena.player.seed.from', 'pocket');
+  const a = openTab(d.L, T);
+  clock += 4_000; a.tick();
+  assert.ok(thrown >= 2, 'the read threw at the beats');
+  assert.equal(get('arena.seeds'), text, 'the list was written over');
+  assert.deepEqual(d.writes.filter((k) => k.startsWith('arena.seeds')), [], 'after a read that threw, no list and no copy is written');
+  down = false;
+  clock += 4_000; a.tick();
+  assert.deepEqual(list(d.L).map((x) => x.hex), [PA, PB, a.seed]);
+  assert.deepEqual(list(d.L).slice(0, 2), good);
+});

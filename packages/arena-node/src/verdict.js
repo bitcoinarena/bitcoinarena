@@ -241,12 +241,19 @@ export const runId = (r) => resultId({ ...r, nodePubkey: new Uint8Array(32) });
  * THE RUN AS A SIGNED RESULT NAMES IT, WITH OR WITHOUT ITS PRICE FRONT (kanban #3903): a price round's result carries the front its run ended on (§13
  * front_*, resultFrom priceRound), read off the run's own attested samples. A run rebuilt from a transcript is the same run whichever of the two forms its
  * committee signed: `signedId` given, answers the form that equals it (the front read off `batches`), else the plain run id.
+ *
+ * THE CONSTANT FRONT IS A THIRD FORM (kanban #8447): the close builds its result from Round.canonicalTranscript, which hands out no `batches`, so what
+ * the seats sign for a price round is SIM / FLAT / 0 / 0 whatever samples the run carries. Outcome, score and transcript are in every form, so a wrong
+ * one of those still gives another id.
  */
 export function runIdAs(result, batches, signedId = null) {
   const plain = runId(result);
   if (!signedId || !Array.isArray(batches)) return plain;
-  const fronted = runId({ ...result, ...frontOfRun(batches) });
-  return same(fronted, signedId) ? fronted : plain;
+  for (const front of [frontOfRun(batches), CONSTANT_FRONT]) {
+    const fronted = runId({ ...result, ...front });
+    if (same(fronted, signedId)) return fronted;
+  }
+  return plain;
 }
 /**
  * A ROUND OF A VERSION THE 1.9 LINE WROTE (27..39), AS 1.9.31 JUDGES IT (kanban #3903 in the #4030 form, ruling #4066 comment 12493): its signed

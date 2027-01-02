@@ -36,8 +36,10 @@ test('#2847: a newcomer to a full pool is asked for proof of work, admitted with
     for (let i = 0; i < 40; i++) spam.push(mined(key(), { at: t0 + i }, 10));
     const oks = await publish(r.port, spam, socks);
     assert.ok(oks.every((m) => m[2] === true), JSON.stringify(oks.find((m) => m[2] !== true)));
-    const player = key();
-    const [no] = await publish(r.port, [plain(player, { at: t0 + 100, content: '{"name":"new player"}' })], socks);
+    // one id in 1024 has the 10 zero bits by luck, and that is work like any other: the player asked for work is one without them (kanban #8401)
+    const first = { at: t0 + 100, content: '{"name":"new player"}' };
+    let player = key(); while (leadingZeroBits(plain(player, first).id) >= 10) player = key();
+    const [no] = await publish(r.port, [plain(player, first)], socks);
     assert.deepEqual([no[2], no[3]], [false, 'pow: difficulty 10 required']);
     const [yes] = await publish(r.port, [mined(player, { at: t0 + 101, content: '{"name":"new player"}' }, 10)], socks);
     assert.equal(yes[2], true, yes[3]);

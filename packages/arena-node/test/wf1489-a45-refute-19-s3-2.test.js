@@ -13,8 +13,16 @@ import { encodeInputBatch, batchId } from '../../arena-protocol/src/batch.js';
 import { GENESIS } from '../../arena-protocol/src/transcript.js';
 import { entryFeeMsat } from '../../arena-protocol/src/fee.js';
 import { HOSTED } from './plugins/hosted.js';
+import { NEXTBLOCK } from '../../nextblock/plugin/nextblock.js';
+import { sandboxFor } from '../src/core-sandbox.js';
 // kanban #5839: the seat keeps GHOST_RUNS_KEEP (1,024) warm runs; the rule under test is the same with 32, and 38 drivers are walked, not 1,030
 const KEEP = 32;
+// WHAT IS TESTED IS WHO HOLDS A SLOT, NOT THE MACHINE (kanban #8422): a seat gives one picture 1 s, and asks a core that missed that twice, or held it
+// 2 s within a minute, no more (core-sandbox.js KEPT_MISSES_MAX, KEPT_SLOW_MS). A machine that stood still did both, so this core has two minutes for
+// each ask and none of those counts. Its first load fixes that: it stands before HOSTED is read.
+const SLOW = { oneThread: true, loadMs: 120000, stepMs: 120000, askMs: 120000 };
+for (const core of NEXTBLOCK.cores.values()) sandboxFor(core, SLOW);
+const pictured = (ghosts, d) => { const got = ghosts.latest(d.rid, d.eid); assert.ok(got.ok, got.why); return got; };
 
 const b32 = (n) => new Uint8Array(32).fill(n);
 const k32 = (tag, i) => { const a = new Uint8Array(32).fill(tag); a[0] = i & 255; a[1] = (i >> 8) & 255; return a; };
@@ -70,6 +78,7 @@ test('wf1489-a45-refute-19-s3-2: more live drivers than GHOST_RUNS_KEEP, cycle a
   }
   console.log(`FACTS ${N} drivers, ticks walked per cycle: ${perCycle.join(', ')}; warm runs held ${ghosts.runs.size}`);
   assert.ok(ghosts.runs.size <= KEEP);
+  for (const w of perCycle) assert.ok(w > 0, `no truck was walked, so nothing was tested: ${perCycle.join(', ')}`);
   for (const w of perCycle.slice(1)) assert.ok(w <= N, `a cycle re-walked runs from the join tick: ${perCycle.join(', ')}`);
 });
 
@@ -83,22 +92,22 @@ test('wf1489-a45-refute-19-s3-2: the slot goes back to a driver who drives on; t
   const drivers = [];
   for (let i = 0; i < KEEP; i++) {
     const d = { rid, head: GENESIS }; d.eid = round.enter(entryFor(rid, i)); drive(round, d, 0, 5); drivers.push(d);
-    assert.ok(ghosts.latest(rid, d.eid).ok);
+    pictured(ghosts, d);
   }
   const x = { rid, head: GENESIS }; x.eid = round.enter(entryFor(rid, 7000)); drive(round, x, 0, 5);
   const first = ghosts.latest(rid, x.eid);
   assert.ok(first.ok, `a new truck is not pictured while every held run is idle: ${first.why}`);
   // driver 0, whose slot it took, drives on: pictured again, the slot back
   drive(round, drivers[0], 5, 1);
-  const again = ghosts.latest(rid, drivers[0].eid);
-  assert.ok(again.ok, again.why); assert.equal(again.ghost.tick, 5);
+  const again = pictured(ghosts, drivers[0]);
+  assert.equal(again.ghost.tick, 5);
   // the new truck drives on too: it waits (every other held run was idle only a moment)
   drive(round, x, 5, 1);
   const waits = ghosts.latest(rid, x.eid);
-  assert.equal(waits.ok, false);
+  assert.equal(waits.ok, false); assert.match(waits.why, /already keeps \d+ trucks/);
   // driver 0 asked again with no new tick, then GHOST_IDLE_MS on: the others are long idle, and the new truck gets a slot
   clock += GHOST_IDLE_MS + 1;
-  drive(round, drivers[0], 6, 1); assert.ok(ghosts.latest(rid, drivers[0].eid).ok);
+  drive(round, drivers[0], 6, 1); pictured(ghosts, drivers[0]);
   const later = ghosts.latest(rid, x.eid);
   console.log(`FACTS new truck first ${first.ok ? 'pictured' : first.why}; driver 0 back at ${again.ghost.tick}; the new truck then ${waits.ok ? 'pictured' : 'waited'}, after ${GHOST_IDLE_MS} ms idle: ${later.ok ? 'pictured at ' + later.ghost.tick : later.why}`);
   assert.ok(later.ok, later.why); assert.equal(later.ghost.tick, 5);

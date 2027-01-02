@@ -36,7 +36,7 @@ export class SeedModal extends React.Component {
     this.setState(said.ok ? { pane: 'done', why: '' } : { why: said.why });
   }
   render() {
-    const { words, notReady, onClose } = this.props, { pane, step, picks, options, why } = this.state, at = picks[step];
+    const { words, notReady, note, onClose } = this.props, { pane, step, picks, options, why } = this.state, at = picks[step];
     if (pane === 'verify') return (
       <div className="modal-box">
         <h3>Verify seed phrase</h3>
@@ -50,7 +50,8 @@ export class SeedModal extends React.Component {
     return (
       <div className="modal-box">
         <h3>Your seed phrase</h3>
-        <div className="seed-why"><b>These 24 words are your wallet.</b> Write them down. Never share them.</div>
+        <div className="seed-why"><b>These words are your wallet.</b> Write them down. Never share them.</div>
+        {note ? <div className="seed-why">{note}</div> : null}
         <div className="seed-grid">{notReady || words.map((w, i) => <div key={i} className="seed-cell"><span className="n">{String(i + 1)}</span><span>{w}</span></div>)}</div>
         {notReady ? null : <button type="button" className="primary" onClick={() => this.start()}>Verify seed phrase</button>}
         <button type="button" onClick={onClose}>Close</button>

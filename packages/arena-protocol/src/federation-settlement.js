@@ -75,6 +75,12 @@ function splitPart({ claims, payouts, federationOf, feesOf, part, reserveKeyOf =
         why: `federation ${fid.slice(0, 16)}: its guardians' fees on the fee locks (${inputFeesMsat} msat) take the whole ${poolMsat}, so none of them is claimed and each expires back to its player` });
       continue;
     }
+    // ONE FEDERATION'S TINY LOCKS NEVER HOLD THE OTHERS (kanban #8458): a lone order of 1 sat there costs more to claim than it holds. Its locks are not
+    // claimed and expire back, and it is named
+    if (paying.length && spendableMsat <= 0n && byFed.size > 1) {
+      holes.push({ federation: fid, claims: fc.length, unpaid, why: `federation ${fid.slice(0, 16)}: its guardians' fees on the ${part} locks (${inputFeesMsat} msat) take the whole ${poolMsat}, so none of them is claimed` });
+      continue;
+    }
     if (paying.length && spendableMsat <= 0n) return refuse(`federation ${fid.slice(0, 16)}: its guardians' fees on the ${part} locks (${inputFeesMsat} msat) take the whole ${poolMsat}`);
     let split = [];
     // THE SAME FRACTION OF THIS FEDERATION'S POT TO EVERY PAYOUT; one too small to pay its own output fee here leaves the split
@@ -86,6 +92,12 @@ function splitPart({ claims, payouts, federationOf, feesOf, part, reserveKeyOf =
       if (!small.length) break;
       for (const x of small) unpaid.push({ pubkey: x.p.pubkey, payoutPk: x.p.payoutPk, federation: fid, why: 'its part in this federation does not pay its own output fee' });
       paying = paying.filter((p) => !small.some((x) => x.p === p));
+    }
+    // A FEDERATION WHOSE STAKE LOCKS PAY NO LINE IS LEFT OUT WHOLE (kanban #8458), also where its fee part would pay: claimed, the players' stakes went to
+    // its guardians as fees, and the table of it was not the one rebuilt from the round
+    if (part !== 'fee' && !split.length && unpaid.length) {
+      holes.push({ federation: fid, claims: fc.length, unpaid, why: `federation ${fid.slice(0, 16)}: no line there pays its own output fee, so none of its ${fc.length} ${part} lock(s) is claimed` });
+      continue;
     }
     // A FEE THAT CANNOT REACH A SIGNER NODE IS NOT CLAIMED, IN ANY FEDERATION (2026.0.33, kanban #2983, audit settle-r1-1; owner 2026-11-22): a
     // federation's fee part whose every share fails its own output fee paid nobody, yet its fee locks were claimed into its transaction - the
@@ -149,7 +161,9 @@ export function splitByFederation(plan, { roundId, federationOf, feesOf, reserve
   if (!stake.ok) return stake;
   const fee = splitPart({ claims: onePot ? [] : plan.claims.filter(isFee), payouts: feePayouts, federationOf, feesOf, part: 'fee', reserveKeyOf, unreachedStay: unreachedFeesStay === true });
   if (!fee.ok) return fee;
-  const feds = [...new Set([...stake.byFed.keys(), ...fee.byFed.keys()])].sort();
+  // a federation whose stake locks stay unclaimed is left out whole, its fee locks too: nothing of it is played for
+  const left = new Set(stake.holes.map((h) => h.federation));
+  const feds = [...new Set([...stake.byFed.keys(), ...fee.byFed.keys()])].filter((f) => !left.has(f)).sort();
   const empty = { claims: [], payouts: [], poolMsat: 0n, inputFeesMsat: 0n, spendableMsat: 0n, paidMsat: 0n, outputFeesMsat: 0n, unspentMsat: 0n, unpaid: [] };
   const byOutpoint = (a, b) => (keyOf(a.outpoint) < keyOf(b.outpoint) ? -1 : keyOf(a.outpoint) > keyOf(b.outpoint) ? 1 : 0);
   const byPk = (a, b) => (hexOf(a.payoutPk) < hexOf(b.payoutPk) ? -1 : hexOf(a.payoutPk) > hexOf(b.payoutPk) ? 1 : 0);
@@ -160,5 +174,12 @@ export function splitByFederation(plan, { roundId, federationOf, feesOf, reserve
       poolMsat: s.poolMsat, inputFeesMsat: s.inputFeesMsat, spendableMsat: s.spendableMsat, paidMsat: s.paidMsat, outputFeesMsat: s.outputFeesMsat, unspentMsat: s.unspentMsat,
       feePoolMsat: f.poolMsat, feePaidMsat: f.paidMsat, feeUnspentMsat: f.unspentMsat, unpaid: [...s.unpaid, ...f.unpaid] };
   });
-  return { ok: true, nothing: false, settlements, forfeits: plan.forfeits || [], ...(fee.holes.length ? { feeHoles: fee.holes } : {}) };
+  // A FEDERATION WHOSE PART PAYS NOBODY IS NOT SETTLED (kanban #8458): a lone order of 3 sat left its federation locks to claim and no line above its output
+  // fee. No transaction can be built of that, and the throw ended the pass before every later federation: winners there waited until their locks ran
+  // out. It is left out and named, and its locks expire back
+  const some = settlements.filter((s) => s.payouts.length);
+  if ((settlements.length || left.size) && !some.length) return refuse('no federation of that round has a line that pays its own output fee: every lock expires back to its player');
+  const payHoles = [...stake.holes, ...settlements.filter((s) => !s.payouts.length).map((s) => ({ federation: s.federation, claims: s.claims.length, unpaid: s.unpaid,
+    why: `federation ${s.federation.slice(0, 16)}: no line there pays its own output fee, so none of its ${s.claims.length} lock(s) is claimed` }))];
+  return { ok: true, nothing: false, settlements: some, forfeits: plan.forfeits || [], ...(fee.holes.length ? { feeHoles: fee.holes } : {}), ...(payHoles.length ? { payHoles } : {}) };
 }

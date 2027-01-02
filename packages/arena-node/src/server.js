@@ -219,6 +219,7 @@ import { playAnswer, assetIndex, ASSET_CSP, SERVED_COMMON, ownOriginCheck, clien
 import { playSeen, playOfRound, playersLoad } from './play-seen.js';   // kanban #7013
 import { createHostingDoors } from './hosting-doors.js';   // kanban #3976
 import { createHostingBook } from './hosting-book.js';   // kanban #3982
+import { createBundleFetch } from './hosting-ask.js';   // kanban #8453
 import { createHostingProber, PROBER_TICK_MS } from './hosting-prober.js';   // kanban #3982
 import { runHostingTest } from './hosting-test.js';   // kanban #3984
 import { hostingOriginOf } from '../../arena-protocol/src/hosting-origin.js';   // kanban #4866
@@ -321,7 +322,7 @@ import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/sr
 import { hostOf, payoutAddressRefusal, lnurlPublicFetch } from './public-fetch.js';
 import { WinningsSend, sendPlanToJson, decodeNamedResendList, NAMED_RESEND_MEMBER_BYTES } from './winnings-send.js';
 import { PLAN_ASK, SEND_PLAN_ASK_HEADER, sendPlanAskHeaders, checkSendPlanAsk } from './send-plan-ask.js';
-import { objectionWindowAllowed, mediansAllBonds, timesByRoundClock } from '../../arena-protocol/src/constants.js';   // kanban #1398
+import { objectionWindowAllowed, mediansAllBonds, timesByRoundClock, namesNoDraw } from '../../arena-protocol/src/constants.js';   // kanban #1398
 import { settledListDigest } from '../../arena-protocol/src/settled-list.js';   // kanban #2108, #2123
 import { TYPE_SETTLEMENT_ACK, TYPE_CHECKPOINT, TYPE_INPUT_BATCH, TYPE_SIGNED_INPUT_BATCH, SIGNED_INPUT_BATCH_WIRE_BYTE, TYPE_HALT_ABANDONED_PROOF, STAKE_NOT_SEEN, takesAnyFederation, bindsHandout, networkOf, TYPE_RERUN_RESULT, TYPE_AUDIT_SLASH_PROOF, TYPE_ABANDONED_PROOF, TYPE_THEFT_PROOF, TYPE_BOUND_PROOF, SUPPORTED_PROTOCOL_VERSIONS, GATEWAY_SEAT_VERSION, LIQUIDITY_VERSION, PRESSURE_WEIGHT_VERSION, AUDITOR_VERSION, seatingRulesEpochOf, runsTwoZeroRule } from '../../arena-protocol/src/constants.js';
 import { splitSigned, decodeCheckpoint, checkpointId, encodeCheckpoint, joinSigned } from '../../arena-protocol/src/checkpoint.js';
@@ -495,6 +496,7 @@ import { leaderboardWindow, leaderboardWinners } from '../../arena-protocol/src/
 import { PLACE_AGE_LOOKBACK_DAYS } from '../../arena-protocol/src/place-eligibility.js';   // kanban #2841
 import { FEES, FEES_TODAY, roundSplitBps, ROUND_TOTAL_MAX_BPS, MARKET_TOTAL_MAX_BPS, ITEM_TOTAL_PCT, encodeFeeApproval, feeApprovalId } from '../../arena-protocol/src/fee-proposal.js';
 import { createReservePayouts, lnurlClient, heldBeforeOwnPayment, reserveRowsOfNetwork } from './reserve-payout.js';
+import { stoppedBy } from './reserve-payout-stands.js';
 import { askerOrder } from './payout.js';
 import { paymentIdsOf } from './funding-book.js';
 import { moveTargets } from './reserve-move.js';
@@ -1177,7 +1179,7 @@ const ruleSwitches = [
   'ARENA_CENSUS_KEY_FIRST_HEIGHT', 'ARENA_CENSUS_KEY_0', 'ARENA_BOND_MIN_GUARDIAN', 'ARENA_BOND_LOCK_HEIGHT',
   'ARENA_TEST_SEATING_HOLD', 'ARENA_HOSTING_PROBE_BYTES', 'ARENA_SERVED_FILE_VERSION_IN_FORCE',
   'ARENA_PAGE_CHECK_EACH_OPERATOR', 'ARENA_PAGE_CHECK_PUBLISHERS', 'ARENA_RELEASE_VERSION', 'ARENA_DEVNET_FOREIGN_FILE',
-  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REQUIRE_DEAL_PROOF', 'ARENA_REACH_ALLOW_PRIVATE',
+  'ARENA_SEEN_REACH', 'ARENA_DKG_QUALIFIED', 'ARENA_REACH_ALLOW_PRIVATE',
   'ARENA_HANDOUTS_LOOSE_CEILING', 'ARENA_HANDOUTS_UNENTERED_MAX', 'ARENA_HANDOUT_ENTRY_GRACE_MS',
   'ARENA_UNENTERED_GRACE_MS', 'ARENA_NO_ENTRY_SETTLE_WAIT_MS', 'ARENA_ENTRY_CLOSE_GRACE_MS',
   'ARENA_SILENT_AFTER_MS', 'ARENA_KEY_EPOCH_SHORT_MS', 'ARENA_ALARM_CONFIRM_SEATS',
@@ -1190,8 +1192,8 @@ const ruleSwitches = [
 // kanban #5413: ARENA_DUP_DROP (#742) drops real duplicate day postings on every live testnet4 seat, so it is a testnet switch,
 // not a devnet-only one (in the devnet list a testnet4 seat refused to start)
 // kanban #6976: ARENA_RESERVE_MOVES=1 opens the reserve's moves, which are held without it
-// kanban #7945: ARENA_REQUIRE_CENSUS_DEAL_PROOF=<epoch> reaches only seats whose operator sets it. On testnet4 every holder of the census key is ours; elsewhere the rule comes with a protocol version (23134)
-const testnetSwitches = ['ARENA_FUNDING_SCHEDULE', 'ARENA_DUP_DROP', 'ARENA_RESERVE_MOVES', 'ARENA_REQUIRE_CENSUS_DEAL_PROOF'];
+// kanban #7945: ARENA_REQUIRE_CENSUS_DEAL_PROOF=<epoch> reaches only seats whose operator sets it. On testnet4 every holder of the census key is ours; elsewhere the rule comes with a protocol version (23134); kanban #6273: the deal proof rule is switched on by the operators on testnet4 as well
+const testnetSwitches = ['ARENA_FUNDING_SCHEDULE', 'ARENA_DUP_DROP', 'ARENA_RESERVE_MOVES', 'ARENA_REQUIRE_CENSUS_DEAL_PROOF', 'ARENA_REQUIRE_DEAL_PROOF'];
 export function checkRuleSwitches(env, chain) {
   const network = chain ? String(chain).replace(/^bitcoin-/, '') : env.ARENA_DONATION_NETWORK;
   if (network === 'regtest' || network === 'devnet') return;
@@ -4239,6 +4241,8 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     sign: (digest) => schnorr.sign(digest, round.identity.secret),
     // the chain height a plan's turn and expiry are read at (kanban #1159)
     heightNow: () => fundingTipSeen,
+    // kanban #8594: a federation that stands HALTED or CLOSED by a record its pinned nodes signed, or HALTED by the halt proof
+    stopped: stoppedBy(() => fedRecords, () => halts),
     broadcast: (rec) => { let seats = []; try { seats = networkSeats(); } catch { seats = []; }
       for (const base of seats) fetch(`${base}/reserve-payout/record`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(rec), signal: AbortSignal.timeout(15000) }).catch(() => {}); },
   }) : null;
@@ -5632,16 +5636,10 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     missesOf: (day) => stall.missesOfDay(day, hostingOpts.dayMs || 86400000), missRoundOf: (r) => stall.missRoundOf(r, hostingOpts.dayMs || 86400000),
     // each seat's answer read up to PEER_LISTING_BYTES (kanban #4521) and handed to `accept` (the book's judge): an answer it refuses for its own
     // fault (a proof dropped, a list padded) is passed over for the next seat's (kanban #4522)
-    fetchBundle: async (root, accept = null) => {
-      for (const u of networkSeats()) {
-        try {
-          const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) }); if (!r.ok) continue;
-          const b = await jsonUpTo(r, PEER_LISTING_BYTES);
-          if (b && b.root === root && (!accept || await accept(b))) return b;
-        } catch { /* the next seat */ }
-      }
-      return null;
-    },
+    fetchBundle: createBundleFetch({ seats: networkSeats, askSeat: async (u, root) => {
+      const r = await fetch(`${u}/hosting/standing?root=${root}`, { signal: AbortSignal.timeout(10000) });
+      return r.ok ? jsonUpTo(r, PEER_LISTING_BYTES) : null;
+    } }),
     say: (o) => console.log(`[hosting] ${JSON.stringify(o)}`) }) : null;
   if (hostingBook && hostingOpts.holder) hostingOpts.holder.book = hostingBook;
   const roster = new Roster(round, {
@@ -5819,20 +5817,31 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const t = censusTimeMs(view, Number(contract.censusHeight));
     if (t === null) return null;
     const w = presenceWindow(t);
-    const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
+    const ends = new Map((census.entries || []).filter((e) => e.advert && e.advert.endpoint && toHex(e.pubkey) !== toHex(round.pubkey)).map((e) => [toHex(e.pubkey), baseOf(e.advert.endpoint)]));
     const ask = async (nodes) => {
-      const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean)])];
+      // EVERY SEAT OF THIS CENSUS TOO (kanban #8449): any of them may hold the certificate it would refuse the claim with
+      const urls = [...new Set([...networkSeats(), ...nodes.map((n) => ends.get(n)).filter(Boolean), ...ends.values()])].slice(0, 256);
       // each asked seat's rows kept apart (kanban #5387): one seat's junk or repeated rows filled the shared 4,096 first and pushed
       // the PRESENTs of later seats and of the candidates' own doors out of the claim
-      const presents = urls.map(() => []), certs = urls.map(() => []);
+      // ...and each request's: every answer puts what matters most first, so the first rows of each are taken before the rest of any (kanban #8449)
+      const presents = [], certs = [];
       // 256 node keys a request (the door's limit)
       for (let i = 0; i < nodes.length; i += 256) {
         const part = nodes.slice(i, i + 256);
         const all = await Promise.all(urls.map(async (u) => {
-          try { const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal: AbortSignal.timeout(10000) }); return r.ok ? await r.json() : null; }
-          catch { return null; }
+          // a seat still reading its 24 h says 503 and reads on: asked again within the same 10 s (kanban #8449)
+          const signal = AbortSignal.timeout(10000);
+          try {
+            for (;;) {
+              const r = await fetch(`${u}/presence?nodes=${part.join(',')}&to=${w.toMs}`, { signal });
+              if (r.ok) return await r.json();
+              if (r.status !== 503) return null;
+              await r.text();
+              await new Promise((ok) => setTimeout(ok, 500));
+            }
+          } catch { return null; }
         }));
-        all.forEach((j, k) => { if (j && Array.isArray(j.presents)) presents[k].push(...j.presents); if (j && Array.isArray(j.certs)) certs[k].push(...j.certs); });
+        for (const j of all) { if (j && Array.isArray(j.presents)) presents.push(j.presents); if (j && Array.isArray(j.certs)) certs.push(j.certs); }
       }
       // taken in turn, one row of each seat a pass, each row once, up to the cap: a seat gets no more room than the others' rows leave it
       const fair = (lists, cap) => {
@@ -6399,7 +6408,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const headers = { 'x-audit-seat': toHex(round.pubkey), 'x-audit-forward': toHex(sig) };
     for (const seat of auditSeats(rid)) {
       fetch(`${String(seat).replace(/(?<!\/)\/+$/, '')}/audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
-        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded AUDIT: ${r.status} ${(await r.text()).slice(0, 120)}`); },
+        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded AUDIT: ${r.status} ${(await textUpTo(r, 4096).catch(() => 'its words could not be read')).slice(0, 120)}`); },
           (e) => console.log(`[audit] ${toHex(rid).slice(0, 16)}: forwarding to ${seat}: ${e.message}`));
     }
   }
@@ -6447,7 +6456,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     const headers = { 'x-audit-seat': toHex(round.pubkey), 'x-audit-forward': toHex(sig) };
     for (const seat of auditSeats(rid)) {
       fetch(`${String(seat).replace(/(?<!\/)\/+$/, '')}/h2h-audit`, { method: 'POST', body, headers, signal: AbortSignal.timeout(8000) })
-        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded H2H_AUDIT: ${r.status} ${(await r.text()).slice(0, 120)}`); },
+        .then(async (r) => { if (r.status !== 201 && r.status !== 200) console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: ${seat} refused the forwarded H2H_AUDIT: ${r.status} ${(await textUpTo(r, 4096).catch(() => 'its words could not be read')).slice(0, 120)}`); },
           (e) => console.log(`[h2h-audit] ${toHex(rid).slice(0, 16)}: forwarding to ${seat}: ${e.message}`));
     }
   }
@@ -12511,8 +12520,9 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
     // A CUT IS THE NODE'S OWN, NEVER A PEER'S (kanban #2681, audit #1489 r3-gossip-1, high): `cut=N` is beside the series id (series.js
     // withoutSeries), so one peer answering the pull - or a stranger's POST /series on a node not funding it - with the real published line
     // plus ` cut=0` made this node hold the series and write none of its rounds, for good (held, never pulled again, the cut kept in the
-    // grid file and handed on). A series taken on its publication alone is taken without a cut; only the operator's funded line keeps one.
-    if (published && t && Number.isInteger(t.seriesCutFrom)) { const { seriesCutFrom: _c, ...rest } = t; void _c; t = rest; }
+    // grid file and handed on). A cut stands only in the operator's own series and grid file, read at the start.
+    if ((published || persist) && t && Number.isInteger(t.seriesCutFrom)) { const { seriesCutFrom: _c, ...rest } = t; void _c; t = rest; }   // kanban #8442: nor at the open door, where a stranger posts a funded line first
+    if (t && namesNoDraw(t) && t.nodes && t.nodes.length) t = { ...t, nodes: [] };   // kanban #8442: `nodes` is beside the id as well (idBodyOf): twelve made-up ones let no round be written
     if (!isGridSeries(t)) return { ok: false, code: 400, why: 'this door takes a grid series (a line naming grid, period=N and count=N)' };
     const lead = seriesLeadIsValid(t);
     if (!lead.ok) return { ok: false, code: 409, why: lead.why };
@@ -15663,7 +15673,7 @@ export function serve(db, { port = 0, host = '127.0.0.1', funded = NOTHING_IS_FU
         if (!version) return text(res, 400, 'the stage is asked for a release: ?version=');
         // A RELEASE NAME, AND ONE DECISION PER RELEASE A MINUTE (kanban #1377): an outsider's junk version names no release, and each ask would cost a
         // signed GET /release at every fellow
-        if (!/^\d{4}\.\d{1,4}\.\d{1,4}(\.\d{1,4})?$/.test(version)) return text(res, 400, 'that is not a release name (2026.<minor>.<patch>[.<n>])');
+        if (!/^\d{4}\.\d{1,4}\.\d{1,4}(\.\d{1,4})?(-rc\.?\d{1,4})?$/.test(version)) return text(res, 400, 'that is not a release name (2026.<minor>.<patch>[.<n>][-rc<n>])');
         { const c = stageAsked.get(version); if (c && Date.now() - c.atMs < 60000) return answer(c.body); }
         const own = ownGuardianSeat();
         if (!own) return answer({ go: true, why: 'this node guards no federation: nothing to stage' });

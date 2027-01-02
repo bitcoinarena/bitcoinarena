@@ -1308,6 +1308,41 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     return { verdict: v.slashed, why: v.why, ...(v.ended ? { ended: true } : {}) };
   }
 
+  /**
+   * WHO CONFIRMS A PREDECESSOR (kanban #8454): a succession seats the old federation's seated guardians first (founding.js, SEATED FIRST), so a genuine
+   * predecessor's record carries the signatures of f + 1 of the successor's own guardians - at least one honest one, who read the reserve
+   * itself. A record that only lists them, or that up to f of them signed, is a stranger's word: it is passed over as if it were not there. A
+   * listed federation's record is kept only to its pinned threshold (#8022) and needs no more.
+   */
+  const confirmersOf = (rows) => ({ nodes: new Set(rows.map((g) => toHex(g.nodePubkey))), need: rows.length - thresholdOf(rows.length) + 1 });
+  const signedOnce = new WeakMap();          // record -> Map(node hex -> whether its signature on that record is good): each is checked once
+  function confirmedBy(predFid, rec, bytes, { nodes, need }) {
+    if (nodesOf(bytesOfId(predFid))) return true;
+    try {
+      const s = splitSignedRecord(bytes), by = new Set();
+      if (!signedOnce.has(rec)) signedOnce.set(rec, new Map());
+      const seen = signedOnce.get(rec);
+      let id = null;
+      for (const sig of s.signatures) {
+        const k = toHex(sig.nodePubkey);
+        if (!nodes.has(k)) continue;
+        if (!seen.has(k)) { let good = false; try { good = schnorr.verify(sig.signature, id || (id = federationRecordId(s.record)), sig.nodePubkey); } catch { /* not a signature */ } seen.set(k, good); }
+        if (seen.get(k)) by.add(k);
+      }
+      return by.size >= need;
+    } catch { return false; }
+  }
+  /** The newest confirmed record of `predFid` at or below `height` (recordAt, a stranger's record passed over), or null. */
+  function confirmedAt(predFid, height, mine) {
+    recordAt(predFid, height);   // the stored history is read in
+    const m = history.get(String(predFid).toLowerCase());
+    for (const h of m ? [...m.keys()].filter((x) => x <= Number(height)).sort((x, y) => y - x) : []) {
+      const rec = m.get(h);
+      if (rec.__hex && confirmedBy(predFid, rec, fromHex(rec.__hex), mine)) return rec;
+    }
+    return null;
+  }
+
   /** The body for one federation from a basis, with `gone` - the guardians whose nodes said they are leaving. */
   // A CONSENT TO RETIRE IS ONE MORE BODY, NOT THE ONLY ONE (kanban #1665, state audit 2026-11-12): `retire` false builds the plain body
   // a seat whose owner consented also signs, so three consents of the five needed no longer leave every body short of a threshold
@@ -1325,9 +1360,12 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     // reserve and its seated guardians, so a bond both name counts once in this cap
     let predecessor = null;
     // (its record in force below this record's height, so every signer reads the same figures)
+    // ONLY A CONFIRMED ONE (kanban #8454): a record naming this federation its successor is anybody's word until this federation's own guardians signed it
+    const mine = confirmersOf(rows);
     for (const [predFid, k] of kept) {
       if (!k.record || !k.record.successorId || toHex(k.record.successorId) !== String(fid).toLowerCase()) continue;
-      const rec = recordAt(predFid, b.height - 1) || k.record;
+      if (!confirmedBy(predFid, k.record, k.bytes, mine)) continue;
+      const rec = confirmedAt(predFid, b.height - 1, mine) || k.record;
       predecessor = { reserveSats: rec.reserveSats, closed: recordStatusName(rec) === 'CLOSED', nodeKeys: seatedOf(rec).map((key) => toHex(key)) };
       break;
     }
@@ -1901,6 +1939,9 @@ export function federationRecords({ round, roster, inviteFor, networkId, leaving
     censusNow: () => { const b = basis(); return b.ok ? { ok: true, height: b.height, entries: b.census.entries || [] } : { ok: false, why: b.why }; },
     abandonedSlashes, abandonedProof, takeAbandonedProof, abandonedVerdict, theftSlashes, theftProofsListed: () => [...theftProofIds.entries()].map(([federation, proof]) => ({ federation, proof })), theftProof, takeTheftProof, theftVerdict, takeBoundProof, boundVerdict, boundSlashes, haltAbandonedSlashes, takeHaltAbandonedProof, haltAbandonedVerdict,
     recordOf: (fidHex) => { const k = kept.get(String(fidHex).toLowerCase()); return k ? { record: k.record, status: k.status, height: k.height, bytes: k.bytes } : null; },
+    /** The kept record's status where this seat holds the pinned node list of that federation and its threshold signed exactly those bytes, else null (kanban
+     *  #8594): without the list the kept record may be one strangers signed. */
+    pinnedStatusOf: (fidHex) => { const fid = String(fidHex).toLowerCase(), k = kept.get(fid); return k && nodesOf(bytesOfId(fid)) && signedToPinned(fid, k.bytes) ? k.status : null; },
     /**
      * HOW MANY OF A FEDERATION'S GUARDIAN SEATS HOLD ITS RECORD CLOSED (kanban #577, measured 2026-10-22 on 89ce310e: the first guardian to
      * hold the CLOSED record set its guardian aside at once, and the others, one guardian short, could never close it): each guardian's

@@ -81,7 +81,7 @@ test('delete: this tab\'s phrase, its wallets and the Nostr login are forgotten;
   assert.equal(q.local.getItem('arena.nostr'), '{"npub":"npub1x"}', 'the Nostr login stays during a run');
 });
 
-test('the Account card asks before it deletes: the balance said, "I have my 24 words or my Nostr key" ticked first', () => {
+test('the Account card asks before it deletes: the balance said, "I have my words or my Nostr key" ticked first', () => {
   // the card is React's (kanban #564, arena-web SettingsCards: AccountCard); the page hands it what the wallet holds and the delete
   const src = readFileSync(new URL('../../arena-web/src/arena/SettingsCards.jsx', import.meta.url), 'utf8');
   const card = src.slice(src.indexOf('export class AccountCard'));
@@ -89,7 +89,7 @@ test('the Account card asks before it deletes: the balance said, "I have my 24 w
   assert.match(card, /<button id="arena-acct-go" type="button" className="primary danger" disabled=\{!saved\}/, 'disabled until the box is ticked');
   // since #4406 (7c6659865) the app framed by the login page signs out through the frame after a delete; on its own it reloads as before
   assert.match(HTML, /onDelete: \(\) => window\.ARENA_DELETE_ACCOUNT\(\), onDeleted: \(\) => \(window\.ARENA_FRAME \? window\.ARENA_FRAME\.signOut\(\) : location\.reload\(\)\)/);
-  assert.match(card, /I have my 24 words or my Nostr key/);
+  assert.match(card, /I have my words or my Nostr key/);
 });
 
 // A PAYMENT STILL OUT IS SAID BEFORE THE DELETE, AND ANSWERED BY IT (kanban #7958)
@@ -178,4 +178,68 @@ test('#7958 the page hands the federations it knows to the question before the d
   const local = store(), S2 = store(), L = store(); S2.setItem('arena.player.seed', A);
   pageFunction(PAGE, ['window', 'vault', 'sessionStorage', 'localStorage', 'ARENACLIENT', 'console'], ACTION, 'return window.ARENA_DELETE_ACCOUNT;')(w2, () => L, S2, local, { forgetPhrase: (s, h, said, feds) => { told = feds; return 0; } }, { log: () => {} })();
   assert.deepEqual(told, [F, G]);
+});
+
+// kanban #8262: a kept list that does not read holds other phrases still - the delete does not write it
+test('#8262 delete with a damaged list: the text stands unchanged, the rest of the delete happened', () => {
+  for (const text of [`[{"hex":"${B}","from":"pocket"},{"hex":"cc`, '{"a":1}', 'null']) {
+    const p = page();
+    p.L.setItem('arena.seeds', text);
+    assert.deepEqual(p.del(), { ok: true, forgot: 5, held: 0 }, text);
+    assert.equal(p.L.getItem('arena.seeds'), text, 'not written');
+    assert.equal(p.L.getItem('arena.seed.held.' + A.slice(0, 16)), null);
+    assert.deepEqual([p.L.getItem('arena.nostr'), p.local.getItem('arena.nostr'), p.local.getItem('arena.nwc')], [null, null, null]);
+    assert.equal(p.S.getItem('arena.player.seed'), null);
+    assert.equal(p.S.getItem('arena.wallet.fresh'), '1');
+  }
+});
+
+// kanban #8355: a pocket's own seed is the only key of its sats - a delete in a tab that nothing frames must not remove it.
+const P = 'cc'.repeat(32);
+const WHY_POCKET = 'This browser plays from a play wallet that can still hold sats, and deleting it here would lose them. Log out instead: your sats stay.';
+// the client the page ships, not the modules it is built from: what is gone is gone by the code a browser runs
+const BUILT = () => Function(`${readFileSync(new URL('../../../src/arena-ui/arena-client.js', import.meta.url), 'utf8')}\nreturn ARENACLIENT;`)();
+function playTab({ from = 'pocket', framed = false } = {}) {
+  const L = store(), S = store(), local = store();
+  L.setItem('arena.seeds', JSON.stringify([{ hex: P, from, at: 1 }, { hex: B, from: 'minted', at: 2 }]));
+  L.setItem('arena.seed.held.' + P.slice(0, 16), '{"tab":"t","at":1}');
+  L.setItem('arena.nostr', '{"npub":"npub1x"}'); local.setItem('arena.nostr', '{"npub":"npub1x"}'); local.setItem('arena.nwc', 'nostr+walletconnect://x');
+  L.setItem(`arena.ledger.${FED}`, '[]');
+  for (let i = 0; i < 3; i++) L.setItem(dbOf(P) + 'k' + i, 'v');
+  markSeedRecover(L, P);
+  S.setItem('arena.player.seed', P); S.setItem('arena.player.seed.from', from);
+  const window = { ARENA_UNITY_LOBBY: { showing: true }, ARENA_BROWSER_STORE: () => local, ...(framed && { ARENA_TO_LOGIN: () => {} }) };
+  const del = pageFunction(PAGE, ['window', 'vault', 'sessionStorage', 'localStorage', 'ARENACLIENT', 'console'], ACTION, 'return window.ARENA_DELETE_ACCOUNT;')(window, () => L, S, local, BUILT(), { log: () => {} });
+  const all = () => [[...L.map], [...S.map], [...local.map]];
+  // every key that left or changed since `before`, by store
+  const gone = (before) => ['L', 'S', 'local'].flatMap((n, i) => { const now = new Map(all()[i]); return before[i].filter(([k, v]) => now.get(k) !== v).map(([k]) => `${n} ${k}${now.has(k) ? ' (changed)' : ''}`); });
+  return { del, L, S, all, gone };
+}
+const rows = (L) => JSON.parse(L.getItem('arena.seeds')).map((x) => x.hex);
+
+test('#8355 delete in a play wallet tab that nothing frames: refused, its row, wallet data, seed and mark stay byte for byte', () => {
+  const p = playTab(), before = p.all();
+  const got = p.del();
+  assert.deepEqual(p.gone(before), [], 'keys gone or changed by the delete');
+  assert.equal(phraseWalletEntries(p.L, P), 3, 'the play wallet\'s data is still there');
+  assert.deepEqual(rows(p.L), [P, B], 'its row is still in the kept list');
+  assert.deepEqual([p.S.getItem('arena.player.seed'), p.S.getItem('arena.player.seed.from')], [P, 'pocket'], 'the tab keeps its seed and its mark');
+  assert.deepEqual(p.all(), before, 'nothing else changed');
+  assert.deepEqual(got, { ok: false, why: WHY_POCKET });
+});
+
+test('#8355 control: the same tab with a seed that is not from a play wallet is deleted as before', () => {
+  const p = playTab({ from: 'imported' });
+  assert.deepEqual(p.del(), { ok: true, forgot: 4, held: 0 });
+  assert.equal(phraseWalletEntries(p.L, P), 0);
+  assert.deepEqual(rows(p.L), [B]);
+  assert.equal(p.S.getItem('arena.player.seed'), null);
+});
+
+test('#8355 control: a play wallet tab inside the login page\'s frame is deleted as before (the login page keeps the pocket)', () => {
+  const p = playTab({ framed: true });
+  assert.deepEqual(p.del(), { ok: true, forgot: 4, held: 0 });
+  assert.equal(phraseWalletEntries(p.L, P), 0);
+  assert.deepEqual(rows(p.L), [B]);
+  assert.equal(p.S.getItem('arena.player.seed'), null);
 });

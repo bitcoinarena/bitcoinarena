@@ -64,6 +64,6 @@ for (const version of [40, 41]) test(`#3903 protocol ${version}: the honest obje
 });
 
 test('#3903 a front the run\'s samples do not show is still contradicted', async () => {
-  const { said } = await objected(41, { attests: SAMPLES, front: { front: FRONT.FLAT, frontOpenCents: 0, frontCloseCents: 0, frontMode: 2 } });
+  const { said } = await objected(41, { attests: SAMPLES, front: { front: FRONT.BEARS, frontOpenCents: 8_300_500, frontCloseCents: 8_300_000, frontMode: 1 } });   // the samples rise; SIM / FLAT / 0 / 0 is a form the seats sign (kanban #8447, objection-front-8447.test.js)
   assert.equal(said.holds, true, said.why);
 });

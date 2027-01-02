@@ -24,8 +24,8 @@ function open({ parts, exact = 990000n }) {
   const ARENACLIENT = { toHex: (b) => Buffer.from(b).toString('hex'), invoiceAmountMsat: (t) => ({ ok: true, msat: BigInt(t.length) }),
     playerWithdrawable: async (o) => { calls.withdrawable.push(o); return exact; },
     withdrawPlayerWallet: async (o) => { calls.withdraw.push(o); return { ok: true }; } };
-  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'vault', 'paintHistory'], SRC, 'return openWithdraw;')(
-    { getElementById: (id) => els[id] }, window, ARENACLIENT, () => ({ store: 1 }), () => { calls.history++; });
+  const fn = pageFunction(PAGE, ['document', 'window', 'ARENACLIENT', 'vault', 'paintHistory', 'sessionStorage'], SRC, 'return openWithdraw;')(
+    { getElementById: (id) => els[id] }, window, ARENACLIENT, () => ({ store: 1 }), () => { calls.history++; }, { getItem: () => null });   // no pocket mark: a plain wallet tab
   const ctx = { round: { federationId: fid }, invite: 'fed1x', seed: 's', gateways: ['gw'] };
   fn(ctx);
   return { els, calls, window, ctx, props: calls.open[0].props, fidHex: Buffer.from(fid).toString('hex') };

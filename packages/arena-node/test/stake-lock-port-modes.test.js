@@ -34,6 +34,8 @@ if (hang[mode] === 'after') setInterval(() => {}, 1000); else process.exit(exit[
   chmodSync(bin, 0o755);
   return { bin, argv: () => (existsSync(log) ? readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)) : []) };
 }
+/** The kept answer comes at once and the tool is asked beside it: waited for, however long a busy machine takes to start it (kanban #8422). */
+const askedTwice = async (t) => { for (const stop = Date.now() + 60_000; t.argv().length < 2 && Date.now() < stop;) await new Promise((r) => setTimeout(r, 50)); };
 const KEYS = ['02' + '11'.repeat(32), '03' + '22'.repeat(32), '02' + '33'.repeat(32)];
 
 test('guardians: asked of the READ client dir; the federation id, count, threshold and 33-byte keys read back; not asked again within 60 s', async () => {
@@ -53,7 +55,7 @@ test('guardians: asked of the READ client dir; the federation id, count, thresho
   assert.equal(t.argv().length, 1, 'within 60 s the tool is not asked again');
   clock += 2;
   await port.guardians();
-  await new Promise((r) => setTimeout(r, 300));
+  await askedTwice(t);
   assert.equal(t.argv().length, 2, 'past 60 s it is read again');
 });
 
@@ -165,7 +167,7 @@ test('gateways: every field of a live and a not-live gateway parsed as the tool 
   assert.equal(t.argv().length, 1, 'within 60 s: not read again');
   clock += 2;
   assert.deepEqual(await port.gateways(), g, 'past 60 s: the held answer at once');
-  await new Promise((r) => setTimeout(r, 400));
+  await askedTwice(t);
   assert.equal(t.argv().length, 2, 'and read again behind it');
   // live:true read only when the tool says exactly true; a gateway with no routing fields reads as null, not as zeros
   const odd = fakeTool({ answer: { gateways: { mode: 'gateways', federation_id: 'fe'.repeat(32), gateways: [{ url: 'https://gw-c.example/', live: 'yes' }] } } });

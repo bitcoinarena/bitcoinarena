@@ -6,11 +6,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
 import * as LOCK from '../src/page-lock.js';
 import { restorePoints, pointEvent, pointOfEvent, pointKeys } from '../src/wallet-point.js';
 import { checkpointRow, pointBytes, pointOf, pointText, pointOfText, POINT_NOTES_MAX, POINT_STEP } from '../src/restore-point.js';
 import { pageCurve } from '../src/page-curve.js';
 import { readBorn, BORN_MARGIN } from '../src/wallet-born.js';
+import { handedPoint, tellBorn } from '../src/play-point.js';
 import { inviteForGuardians } from '../../arena-node/src/invite.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
@@ -219,4 +221,36 @@ test('#6019 where a new wallet\'s read may start: the smallest answer less a sli
   assert.equal(await ask([{ count: 9e9 }, { count: 9e9 }, ...all.slice(2)]), N + 2 - BORN_MARGIN, 'two that name too much change nothing');
   assert.equal(await ask([...all.slice(0, 6), { count: N, modules: [2] }]), null, 'not agreed which module it is'); assert.equal(await ask([...all.slice(0, 6), { count: N, modules: [1, 2] }]), N - BORN_MARGIN, 'one with two such modules says nothing');
   assert.equal(await ask(all.map(() => ({ count: BORN_MARGIN }))), null); for (const o of [{ nominal: NaN }, { threshold: 8 }, { nominal: 3, threshold: 2 }, { invite: 'junk' }]) assert.equal(await ask(all, o), null);
+});
+
+// kanban #8375: the play wallet's first point comes with its seed from the login page; tab() is a frame whose storage ended with the browser
+const noteAt = (n, b = 1, fed = FED) => ({ seed: toHex(seedOf(b)), federation: toHex(seedOf(fed)), n });
+test('#8375 100 random histories, the frame\'s storage gone: the play wallet is read from the handed item and finds what a full read finds, each time again', async () => {
+  for (let n = 0; n < 100; n++) {
+    const r = rng(n + 900), before = history(r, { own: 0, tag: 'b' }), items = [...before, ...history(r, {})]; useRestorePoints(handedPoint(noteAt(before.length)));
+    for (let again = 0; again < 2; again++) { const log = [], w = await open(clientOf(items, { log }), tab(), seedOf(1)); await settle(); assert.deepEqual(w.found, truth(items), `history ${n}`); assert.equal(log[0], before.length); }
+  }
+});
+test('#8375 the point of the drawn seed is none for a pocket taken back, another federation, or without a number: read in full', async () => {
+  const items = Array.from({ length: 90 }, (_, i) => ({ out: `n${i}`, own: i % 20 === 5 })), P = handedPoint(noteAt(80)); useRestorePoints(P); const log = [];
+  assert.equal((await P.load(who(seedOf(1)))).point.n, 80); assert.equal((await P.load({ secret: walletSecretFor(seedOf(1), seedOf(0x22)) })).point, null);
+  assert.deepEqual((await open(clientOf(items, { log }), tab(), seedOf(2))).found, truth(items), 'the older pocket shows all it has'); assert.equal(log[0], 0);
+  for (const note of [null, noteAt(undefined), noteAt(0), noteAt(-1), noteAt(NaN)]) assert.equal(handedPoint(note), null);
+});
+test('#8375 the lobby takes the note only for the seed its tab plays with now, and only in the login page\'s frame', () => {
+  const html = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8'), a = html.indexOf("    try {\n      const b = window.ARENA_STAGE_POCKET &&"), code = html.slice(a, html.indexOf('    // WHAT THE POCKET STILL HOLDS', a)); assert.ok(a > 0);
+  const run = (seed, note, framed = true) => { const window = framed ? { ARENA_STAGE_POCKET() {} } : {}, used = []; new Function('window', 'sessionStorage', 'ARENACLIENT', code)(window, { getItem: (k) => (k.endsWith('.born') ? note : seed) }, { handedPoint: (b) => b, useRestorePoints: (b) => used.push(b) }); assert.deepEqual(used, window.ARENA_BORN ? [window.ARENA_BORN] : []); return window.ARENA_BORN || null; };
+  const own = toHex(seedOf(1)), note = JSON.stringify({ of: own.slice(0, 16), federation: 'fe', n: 7 }); assert.deepEqual(run(own, note), { of: own.slice(0, 16), federation: 'fe', n: 7, seed: own });
+  for (const x of [[toHex(seedOf(2)), note], [null, note], [own, null], [own, '{'], [own, note, false]]) assert.equal(run(...x), null);
+});
+test('#8375 a faulty point hides notes; the player\'s whole read finds them, and this tab does not go back to that point', async () => {
+  const items = Array.from({ length: 90 }, (_, i) => ({ out: `n${i}`, own: i % 20 === 5 })), all = truth(items), o = { seed: seedOf(1), federationId: seedOf(FED) }, s = tab(), log = []; useRestorePoints(handedPoint(noteAt(80)));
+  const w = await open(clientOf(items, { log }), s, seedOf(1)); assert.deepEqual([w.found.length, all.length], [1, 5]); await settle(); assert.equal(LOCK.readFromPoint(s, o.seed, o.federationId), 'read');
+  log.length = 0; await LOCK.readWholeWallet(w, { ...o, storage: s }); assert.equal(log[0], 0, 'from the first item'); await settle(); assert.equal(LOCK.readFromPoint(s, o.seed, o.federationId), null, 'no button after it');
+  assert.ok(pointIn(s).g > 0, 'the handed point stands no more in this tab');
+});
+test('#8375 the count is told for that seed; too few guardians: nothing is told', async () => {
+  const invite = inviteForGuardians(seedOf(FED), Array.from({ length: 7 }, (_, i) => ({ peer: i, url: `wss://g${i}.example` }))), client = { guardians: async () => JSON.stringify({ guardians: 7, threshold: 5 }) }, seven = Array.from({ length: 7 }, () => ({ count: 50_000 }));
+  const ask = async (list) => { const told = []; await tellBorn(client, { note: noteAt(), federation: toHex(seedOf(FED)), invite, tell: async (seed) => (born) => told.push([seed, born]), born: { WebSocketCtor: guardians(list), waitMs: 60, graceMs: 20 } }); return told; };
+  assert.deepEqual(await ask(seven), [[toHex(seedOf(1)), { ask: 'born', federation: toHex(seedOf(FED)), n: 50_000 - BORN_MARGIN }]]); assert.deepEqual(await ask([null, null, null, null, null, ...seven.slice(5)]), []);
 });

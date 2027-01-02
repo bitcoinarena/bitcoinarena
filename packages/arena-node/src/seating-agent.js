@@ -1607,8 +1607,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
         const ids = [...set]; const got = {};
         for (let i = 0; i < ids.length; i += BATCH_ROUNDS) {
           const j = await getJson(b, `/seating-batch?rounds=${ids.slice(i, i + BATCH_ROUNDS).join(',')}`);
-          if (!j || !j.rounds) { answers.set(b, null); return; }
-          Object.assign(got, j.rounds);
+          if (!j || !j.rounds || typeof j.rounds !== 'object' || Array.isArray(j.rounds)) { answers.set(b, null); return; }   // kanban #8457
+          for (const id of ids.slice(i, i + BATCH_ROUNDS)) if (Object.hasOwn(j.rounds, id)) got[id] = j.rounds[id];   // only what was asked
         }
         answers.set(b, got);
       }));
@@ -1991,8 +1991,8 @@ export function seatingAgent({ round, roster, sign, verify, fetcher = fetch, now
       const ids = [...set]; const got = {};
       for (let i = 0; i < ids.length; i += BATCH_ROUNDS) {
         const j = await getJson(b, `/seating-batch?rounds=${ids.slice(i, i + BATCH_ROUNDS).join(',')}`);
-        if (!j || !j.rounds) { answers.set(b, null); return; }
-        Object.assign(got, j.rounds);
+        if (!j || !j.rounds || typeof j.rounds !== 'object' || Array.isArray(j.rounds)) { answers.set(b, null); return; }   // kanban #8457
+        for (const id of ids.slice(i, i + BATCH_ROUNDS)) if (Object.hasOwn(j.rounds, id)) got[id] = j.rounds[id];   // only what was asked
       }
       answers.set(b, got);
     }));

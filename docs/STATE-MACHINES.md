@@ -33,6 +33,8 @@ release commit and brings this file up to date with it - new machines added, cha
 15. [State audit 2026-11-12](#15-state-audit-2026-11-12)
 15. [State audit 2026-11-12 (kanban #1489, base f64efd1bb)](#15-state-audit-2026-11-12-kanban-1489-base-f64efd1bb)
 16. [Protocol 42: the pocket, slash claims, certified prices, activation (kanban #5152, base eb92e74d5b)](#16-protocol-42-the-pocket-slash-claims-certified-prices-activation-kanban-5152-base-eb92e74d5b)
+17. [Seats: a settlement that can never land, a run read for a resume (kanban #1205)](#17-seats-a-settlement-that-can-never-land-a-run-read-for-a-resume-kanban-1205)
+18. [State added or changed on 31 December 2026](#18-state-added-or-changed-on-31-december-2026)
 
 ## 1. Rounds and settlement
 
@@ -2634,3 +2636,165 @@ The release gate's audit of the protocol 42 candidate. Its findings are on the b
 - Test: `packages/arena-node/test/sm5242-ballot-depth-version.test.js`. A proposal published under 41 is decided at depth 1, and a
   repeal there takes cooldown 0. One published under 42 is decided 3 deep, a repeal there needs cooldown 2, and a too-short activation
   is never counted. A census that cannot be read gives a 503 and no decision.
+
+## 17. Seats: a settlement that can never land, a run read for a resume (kanban #1205)
+
+#### A settlement row given up (settlement.js; the round's row, a federation's row, a late entry's row; memory `releasedDead`, `doorAsked`; kanban #8190)
+
+A settlement spends all its claimed locks at once. When one of them is gone and another is still held in a read made after that, it can never land.
+
+| From | Event | To |
+|---|---|---|
+| SUBMITTING on T | T can never land, no other known txid of the scope can | REFUSED, the reason marked "it can never land"; the gone stake locks are kept |
+| SUBMITTING on T | T can never land, another known txid still may | SUBMITTING on that txid |
+| SUBMITTING on T | a read fails, or the row or its txids changed during the reads | unchanged, asked again |
+| REFUSED, "it can never land" | the same txid is built again | unchanged: not signed, not submitted, no word at a door |
+| REFUSED, "it can never land" | another txid is signed | SUBMITTING on that txid |
+
+- A door frees only this seat's own SUBMITTING row, by this seat's own reads, at most once in 10 seconds per scope.
+- `releasedDead` keeps the asking going after a release that changed the next build. It is lost in a restart; the row is not.
+
+#### An open run read for a resume (verify.js `catchUpMarks`, resume-read.js; memory `caughtUp`; kanban #8094)
+
+| State | Event | Next |
+|---|---|---|
+| none | a read signed by the entry's own player | waiting |
+| waiting | one second since the last pull, and fewer than four pulls on the seat | pulling |
+| waiting | no room, or the round closed | none; the read is answered with the run held |
+| pulling | the peers' batches and receipted marks are taken, or the pull fails | none, removed after 5 seconds |
+
+- One pull runs and at most one waits per entry. A read waits at most 8 seconds and is never refused for it.
+- Only batches the player signed are taken, and nothing is taken after the round closed. A restart loses only the turn.
+
+#### A forfeit share (forfeit.js)
+
+The signer list is checked before the lock is marked RETURNING: a list that cannot sign moves nothing.
+
+## 18. State added or changed on 31 December 2026
+
+The settlement row given up (kanban #8190) is in section 17.
+
+#### First-mark pulls open for an entry (verify.js `openPulls`, `#provenAfterOpenPulls`; memory; kanban #8051)
+
+| State | Event | Next |
+|---|---|---|
+| none | a door begins a pull of the peers' first-mark proofs | open |
+| open | another door begins a pull for the same entry | open, both counted |
+| open | the last pull ends or fails | none |
+| open | a close is about to write an ending without a proof | the close waits for the open pulls, then asks once more if a pair is held |
+
+- No no-quorum ending is written while a pull of its entry is open. New pulls are followed for one pull's longest time at most.
+- Only a pair whose two marks count inside the evidence window proves anything, whoever pulled it.
+- The signatures are counted after the wait, not before. A restart loses the map together with the pulls it names.
+
+#### Sweep of the price tables (price-feed.js; memory `endsSweeping`, `endsSweepCursor`, `endsSweptAt`; kanban #8378)
+
+| State | Event | Next |
+|---|---|---|
+| idle | a tidy, an hour or more after the last pass began | sweeping from the first round |
+| sweeping | a tidy reads a full page of 2048 rounds | sweeping, from the last round read |
+| sweeping | a page that is not full, or a read that fails | idle |
+
+- Only a round whose row is not in the store loses its prices. A restart begins a new pass.
+
+#### An app's files in the cache (app-fetch.js `fill`; files on disk; kanban #8393)
+
+- A file counts as there only when its SHA-256 is the pinned one. A content that several paths share is downloaded once and copied.
+- A stop between the download and its copies is made good by the next run, which copies from the checked path.
+
+#### Play wallet seeds kept by the login page (stage-pocket-seed.js; localStorage `arena.login.stage.pocket.<player>.<node>`, Web Locks, sessionStorage `arena.login.stage.pocket.tab`; kanban #8110, #8306, #8375)
+
+| State of an entry | Event | Next |
+|---|---|---|
+| none | a tab needs a pocket, no kept one is free, fewer than 8 are kept | written, read back, then held by that tab |
+| free | a tab opens the lobby | held by that tab for the page's life |
+| free | another tab without a noted pocket opens the lobby | handed over to be collected, held for 3 minutes |
+| held to be collected | the lobby says its tab took this pocket | held for the page's life, noted as this tab's pocket |
+| held | the page ends | free |
+
+- No entry is ever removed. A list that cannot be read is not written over, and no pocket is opened then.
+- The list is read and written under one lock per player and node. A seed is handed to the frame only after it was read back from storage.
+- The tab notes a hash of the seed, never the seed. While other pockets are handed over, the note waits for the lobby's word.
+- `born`, the first point of a pocket: none -> n, once, by the page load that made the seed and within 10 minutes; any -> 0 when the player reads everything again. 0 is final.
+
+#### The stage (verify-stage.js, stage-back.js; sessionStorage `arena.login.place`, `arena.login.staged`; kanban #5414, #8110)
+
+| State | Event | Next |
+|---|---|---|
+| closed | a hand-over of a pocket, without the wallet's seed or connection | shown; the node is kept for this tab |
+| shown | the lobby asks for the sign-in | closed, the login page opens |
+| shown | the lobby says the player logged out | closed; the kept place and node are forgotten |
+| shown | a game begins | shown, the back key moves the login page only |
+| shown | a game that took the frame ends | the same, until the stage closes |
+
+- Only messages of the shown frame's own window at the node's own origin count.
+- A reload opens the kept node again, after the same checks as any chosen node.
+
+#### A log out that arrives (logout-arrives.js; address `?logout=1`; kanban #8110)
+
+- Both remembered logins are forgotten first, then the word leaves the address. A visit that ends in between forgets on its next load.
+
+#### The tab's pocket and another player (pocket-lobby.js `otherPlayerPocket`; sessionStorage, `arena.seeds`; kanban #8306, #8379, #8261)
+
+| State | Event | Next |
+|---|---|---|
+| the pocket is this player's, or unnamed | he signs in | his; an unnamed one takes his name |
+| the pocket is another player's, or was marked at a log out | a sign-in, on a page of its own | the tab gets a new pocket, kept under the new player; the old entry stays |
+| the same | a sign-in, in the stage | back to the login page, once; after that nothing is paid from it |
+
+#### The node a wallet knows (wallet-frame.js `nodesForWallet`, pocket-lobby.js `hosterKnown`; memory; kanban #8415)
+
+- The node the player chose is always in the list his wallet is handed, unless its safety check failed. A later check that passes puts it back.
+- A wallet frame that names no node for the page is waited for up to 3 seconds. Then the join stops, before anything is locked.
+
+#### A kept phrase list that does not read (join.js `restoreSeed`; `arena.seeds`, `arena.seeds.broken.<time>`; kanban #8262)
+
+- The unreadable text is copied aside and the copy read back before a new list is written. Without that copy nothing is written over.
+
+#### The wallet frame opens a wallet made just now (wallet-page.js `OPENING_NEW`, `NOTED_NEW`; memory; kanban #8110)
+
+| State, by wallet and federation | Event | Next |
+|---|---|---|
+| none | a wallet made just now, with no mark of an earlier open and nothing kept of it, is opened | opening as new |
+| opening as new | the frame starts again for the same wallet | the second start waits |
+| opening as new | the open ends well | marked as opened; the second start opens it again without a full read |
+| opening as new | the open fails | none; the second start judges afresh |
+
+- The mark is written only once the wallet is open. An open cut short is read back in full next time.
+
+#### Whose wallet the frame runs (wallet-page.js `topAsk`, `topSeed`; memory; kanban #5414, #8110)
+
+| State | Event | Next |
+|---|---|---|
+| not named | the login page on top answers with the nonce of this load | named, for this load of the frame |
+| named | a sealed wallet or a hand-over of another account | unchanged |
+| running from a sealed wallet | the page on top names another account | the named account runs |
+
+- The page on top is asked only when the lobby is itself a frame in it, with the login page's own origin as target.
+
+#### A hand-over in the login page's frame (verify-sw.html; sessionStorage `arena.player.seed*`, localStorage `arena.seeds`; kanban #5414, #8110, #8375)
+
+- Only a pocket's hand-over is taken in a frame. One with the wallet's seed or a wallet connection is refused before anything is kept.
+- A different pocket held by the tab goes into the kept list before the handed one replaces it. If the list cannot be written, the tab keeps the one it holds.
+- Other pockets handed over are marked to be read back from the federation before they are listed. If the list is not written, the marks are taken back.
+- The guard is registered, and once more afresh if the first registration does not take the list. The second try asks its own registration.
+
+#### The lobby in the login page's frame (index.html `ARENA_TO_LOGIN`; memory; kanban #5414, #8337)
+
+| State | Event | Next |
+|---|---|---|
+| none | the lobby needs a sign-in, or the player logs out | asked |
+| asked | the same is asked again | asked, no second message |
+| asked | the login page says yes | none; that page takes the frame away |
+| asked | it says no, or nothing for 2 s | none; a link to the login page is shown |
+
+- The lobby makes no seed in this frame.
+
+#### The guard is gone under an open page (index.html `ARENA_GUARD_ASK`; kanban #8372)
+
+| State | Event | Next |
+|---|---|---|
+| guarded | the browser removes the guard | a line with the way to sign in; no further file is loaded late |
+| that line is shown | the page is about to load itself again | the load is stopped and the words cover the page |
+
+- What is under way in the page goes on. When the tab's phrase lock was taken, its wallets are shut first.

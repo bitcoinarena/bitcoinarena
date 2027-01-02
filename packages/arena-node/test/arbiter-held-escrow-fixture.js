@@ -81,15 +81,16 @@ const pooled = async (run) => {
 /** [proof, node] of the named proofs of `a`, as `listed` takes them */
 export const of = (a, ...names) => names.map((name) => [a[name], a.node]);
 
-/** The false round (falseRound) with its `accused`, by the id of the holder's proof: `pays` that proof (A is owed), `below` and `above` two results (nobody is), by where their id sorts. */
+/** The false round (falseRound) with its `accused`, by the id of `pays`: the holder's proof signed again (A is owed), `below` and `above` two results (nobody is), by where their id sorts. */
 export async function heldEscrow(options) {
   const round = await falseRound(options), { w } = round;
   const fid = toHex(round.contract.federationId);
   const keyA = toHex(refundKeyOf(fromHex(Object.entries(round.players).find(([, name]) => name === 'A')[0])));
-  const accused = round.allListed.map(({ proof: pays, node }) => {
-    const secret = w.others.find((s) => toHex(schnorr.getPublicKey(s)) === node);
+  // `below` and `above` are drawn against `pays`: with an id at an end of the range that took minutes with the loop held, so it is drawn from the middle half first
+  const accused = round.allListed.map(({ proof, node }) => {
+    const secret = w.others.find((s) => toHex(schnorr.getPublicKey(s)) === node), pays = round.againOf(proof, secret, (id) => id >= '4' && id < 'c');
     return { node, pays, secret, below: round.doubleOf(secret, (id) => id < pays), above: round.doubleOf(secret, (id) => id > pays) };
-  });
+  }).sort((a, b) => (a.pays < b.pays ? -1 : 1));
   const dir = mkdtempSync(join(tmpdir(), 'arbiter-6936-')), bin = join(dir, 'stake-lock.cjs');
   writeFileSync(join(dir, 'cookie'), 'u:p');
   writeFileSync(bin, STAKE_LOCK); chmodSync(bin, 0o755);

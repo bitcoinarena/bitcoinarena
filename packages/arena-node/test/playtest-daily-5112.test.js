@@ -46,7 +46,7 @@ test('#5112 a step\'s verdict: its STEP line and exit code; a kill or a crash is
   assert.match(verdictOf('#2905 timeout after 1500 s', 124).why, /timed out/);
   assert.match(verdictOf('Error: boom\n', 1).why, /exited 1 without a verdict: Error: boom/);
   // paid rounds only (owner 2026-12-16), and Orange Pill Run's free day round; no updown-free (kanban #4901: none is listed)
-  assert.deepEqual(STEPS.map((s) => s[0]), ['rps-paid', 'rps-reload', 'updown-paid', 'nextblock-paid', 'opr-free']);
+  assert.deepEqual(STEPS.map((s) => s[0]), ['updown-paid', 'nextblock-paid', 'opr-free']);   // kanban #8439: no Rock Paper Scissors step
 });
 
 test('#5112 the watcher alerts each failed line once, and no run for 26 h; a pass is one quiet line', () => {

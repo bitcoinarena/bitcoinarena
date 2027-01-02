@@ -14,19 +14,19 @@ const HTML = readFileSync(new URL('../../../src/arena-ui/verify-sw.html', import
 const SCRIPT = /<script>([\s\S]*?)<\/script>/.exec(HTML)[1];
 const VP = readFileSync(new URL('../src/verify-page.js', import.meta.url), 'utf8');
 
-function registrar({ hash, guardSays, search = searchOf(hash), referrer = FROM_LOGIN.referrer, framed = false, before = null }) {
+function registrar({ hash, guardSays, search = searchOf(hash), referrer = FROM_LOGIN.referrer, framed = false, before = null, refuse = () => false, drop = () => false, sw = null, clock = setTimeout }) {
   const session = new Map(), local = new Map(), moves = [], replaced = [], posted = [];
   const el = { textContent: '', className: '', style: {}, links: [], appendChild: (a) => { el.links.push(a); } };
   const reg = { update: async () => {}, active: { postMessage: (m, [port]) => { posted.push(m); setTimeout(() => port.postMessage(guardSays(m)), 0); } } };
   class MC { constructor() { this.port1 = {}; this.port2 = { postMessage: (d) => this.port1.onmessage && this.port1.onmessage({ data: d }) }; } }
   const win = {};
   const ctx = {
-    ...BROWSER, window: win, document: { referrer, getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout,
-    navigator: { serviceWorker: { register: async () => reg, ready: Promise.resolve(reg) } }, caches: { delete: async () => true },
+    ...BROWSER, window: win, document: { referrer, getElementById: () => el, createElement: () => ({ style: {} }) }, MessageChannel: MC, JSON, setTimeout: clock,
+    navigator: { serviceWorker: sw || { register: async () => reg, ready: Promise.resolve(reg) } }, caches: { delete: async () => true },
     location: { hash, search, hostname: 'seat6.testnet.example.org', pathname: '/site/verify-sw.html', replace: (u) => replaced.push(u), assign: (u) => moves.push(u) },
     history: { replaceState: (a, b, u) => moves.push(['replaceState', u]) },
     sessionStorage: { setItem: (k, v) => session.set(k, v), getItem: (k) => session.get(k) ?? null },
-    localStorage: { setItem: (k, v) => local.set(k, v), getItem: (k) => local.get(k) ?? null, removeItem: (k) => local.delete(k) },
+    localStorage: { setItem: (k, v) => { if (refuse(k)) throw new Error('QuotaExceededError'); if (!drop(k)) local.set(k, v); }, getItem: (k) => local.get(k) ?? null, removeItem: (k) => local.delete(k) },
     decodeURIComponent, URL, Array, String,
   };
   if (before) for (const [k, v] of Object.entries(before)) local.set(k, v);
@@ -39,7 +39,7 @@ const handover = (o = {}) => '#arena-handover=' + encodeURIComponent(JSON.string
   nodes: [{ node: 'ef'.repeat(32), endpoint: 'https://seat6.testnet.example.org' }, { endpoint: 'http://10.0.0.1:1' }], back: `${LOGIN}/login.html?net=testnet`, alt: { 'seat-host.tail0000aa.ts.net/guardian-6': 'testnet.bitcoinarena.io', 'x/y': 'bad host/', }, federation: 'fed11' + 'q'.repeat(40), ...o }));
 // THE REGISTRAR'S END, not a fixed time (its sha256 and the guard's answer take longer on a busy machine): it moves on, or it stands with a link to tap.
 // Then a moment more, so that anything it did after its end is seen too
-const settle = async (r) => { const until = Date.now() + 40000;
+const settle = async (r, ms = 40000) => { const until = Date.now() + ms;
   while (!r.replaced.length && !r.el.links.length) { assert.ok(Date.now() < until, `the registrar came to no end: ${r.el.textContent}`); await new Promise((res) => setTimeout(res, 5)); }
   await new Promise((res) => setTimeout(res, 20)); };
 
@@ -97,7 +97,9 @@ test('#4708 the testnet login page moves to the node\'s registrar by default, th
 // page" - it ran only framed. On a node's /site/ under its guard it runs as the page itself; anywhere else as a tab it still refuses.
 test('#4708 the app runs as a tab on a node\'s /site/ under the guard, and only there', () => {
   const INDEX = readFileSync(new URL('../../../src/arena-ui/index.html', import.meta.url), 'utf8');
-  const from = INDEX.indexOf('(function () {\n    if (window.ARENA_FRAME) return;');
+  // the first script from its start: the login page's own addresses are named before the frame is asked for (kanban #5414), so the cut begins at the function
+  const from = INDEX.lastIndexOf('(function () {', INDEX.indexOf('if (window.ARENA_FRAME) return;'));
+  assert.ok(from > 0 && INDEX.indexOf('if (window.ARENA_FRAME) return;') - from < 2000, 'the first script is found');
   const code = INDEX.slice(from, INDEX.indexOf("if (top) { d.write(NOTICE", from)) + "if (top) { d.write(NOTICE + '<plaintext hidden>'); return; }";
   const run = (pathname, sw) => { const written = []; const win = {}; win.top = win; win.parent = win;
     vm.runInNewContext(code + '})();', { window: win, document: { write: (x) => written.push(x) }, location: { pathname }, URL,
@@ -159,4 +161,99 @@ test('#6937 the login page names its origin on the way to a node and nowhere els
   assert.match(read('../src/verify-page.html'), /<meta name="referrer" content="no-referrer">/);
   assert.equal((VP.match(/strict-origin/g) || []).length, 1); assert.equal((VP.match(/toNode\(`/g) || []).length, 2); assert.doesNotMatch(VP, /location\.assign\(`\$\{base\}/);
   assert.ok(HTML.includes(`const LOGINS = ['${LOGIN}'];`)); assert.ok(read('../../../src/arena-ui/verify-sw.js').includes(`u.origin!=='${LOGIN}'`));
+});
+
+// kanban #8262: the kept list is the only place a pocket's key stands; a list that cannot be read is set aside unchanged, never written over
+const POCKETS = `[{"hex":"${'a1'.repeat(32)}","from":"pocket"},{"hex":"${'b2'.repeat(32)}","from":"pocket"}`;
+const DAMAGED = [POCKETS, `{"0":"${'a1'.repeat(32)}","1":"${'b2'.repeat(32)}"}`];   // does not parse; parses to no array
+const ready = (m) => ({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash });
+const asideIn = (local) => [...local.keys()].filter((k) => k.startsWith('arena.seeds.broken.'));
+
+test('#8262 a list that does not parse, holding two pockets: after the hand-over the damaged text stands unchanged under arena.seeds.broken.<time>, and the fresh list holds the new entry', async () => {
+  for (const damaged of DAMAGED) {
+    const from = Date.now();
+    const r = registrar({ hash: handover(), guardSays: ready, before: { 'arena.seeds': damaged } });
+    await settle(r);
+    const aside = asideIn(r.local);
+    assert.equal(aside.length, 1, 'no copy of the damaged list');
+    const at = Number(aside[0].slice('arena.seeds.broken.'.length));
+    assert.ok(at >= from && at <= Date.now(), `not a time in ms: ${aside[0]}`);
+    assert.equal(r.local.get(aside[0]), damaged);
+    assert.deepEqual(JSON.parse(r.local.get('arena.seeds')), [{ hex: SEED, from: 'imported' }]);
+    assert.deepEqual(r.replaced, ['./']);
+  }
+});
+
+test('#8262 the copy cannot be written: the damaged text is still under arena.seeds, byte for byte; the sign-in went on', async () => {
+  const broken = (k) => k.startsWith('arena.seeds.broken.');
+  for (const damaged of DAMAGED) for (const fails of [{ refuse: broken }, { drop: broken }]) {   // the store throws; it keeps nothing, so the read back differs
+    const r = registrar({ hash: handover(), guardSays: ready, before: { 'arena.seeds': damaged }, ...fails });
+    await settle(r);
+    assert.equal(r.local.get('arena.seeds'), damaged, 'the damaged list was written over');
+    assert.equal(r.session.get('arena.player.seed'), SEED);
+    assert.deepEqual(r.replaced, ['./']);
+    assert.equal(r.local.get('arena.wallet.invite'), 'fed11' + 'q'.repeat(40), 'the rest of the hand-over was not kept');
+  }
+});
+
+test('#8262 control: a good list gets the entry as before and no copy is made', async () => {
+  const kept = [{ hex: 'a1'.repeat(32), from: 'pocket' }];
+  const r = registrar({ hash: handover(), guardSays: ready, before: { 'arena.seeds': JSON.stringify(kept) } });
+  await settle(r);
+  assert.equal(r.local.get('arena.seeds'), JSON.stringify([...kept, { hex: SEED, from: 'imported' }]));
+  assert.deepEqual(asideIn(r.local), []);
+});
+
+// kanban #8371: `navigator.serviceWorker.ready` IS ONE PROMISE PER PAGE (the standard, and every browser): answered once, it hands out that registration for ever, also after the browser
+// deleted it (Safari's cleaning of a site nobody tapped) or the page unregistered it. The stand-in above answers with a living guard always, this one does not.
+// `guards`: what each registered guard answers, in turn. `clear`: when the browser deletes the first one: 'before' ready - its register() is dropped without an answer - or 'after' it.
+// `silent`: update() of the deleted one is never answered (Safari)
+// `late`: the first register() answers only once the second guard is active, with a registration that is gone
+// `slow`: the ms (of the fast clock) a guard installs; `never`: the second one never gets active; `stays`: an unregistered guard stays active as long as the page is open (the standard: it is in use)
+function oneReady({ guards, clear = null, slow = 0, never = false, stays = false, dead = false, late = false, silent = false }) {
+  const made = []; let answer, first; const ready = new Promise((res) => { answer = res; });
+  const gone = (r) => { r.active = null; r.gone = true; };
+  const register = () => {
+    const says = guards[made.length], r = { active: null, installing: {}, waiting: null, asked: 0, unregister: async () => { r.gone = true; if (!stays) r.active = null; return true; } }; made.push(r);
+    if (dead || (clear === 'before' && made.length === 1)) return new Promise(() => {});
+    if (late && made.length === 1) return new Promise((res) => { first = () => res(r); });
+    r.update = async () => { if (clear === 'after' && r === made[0]) { gone(r); r.installing = r.waiting = null; if (silent) return new Promise(() => {}); throw new Error('newestWorker is null'); } };
+    if (!(never && made.length > 1)) setTimeout(() => { if (r.gone) return; if (first) first(); r.installing = null; r.active = { postMessage: (m, [port]) => { r.asked++; setTimeout(() => port.postMessage(says(m)), 0); } }; answer(r); }, slow);
+    return Promise.resolve(r);
+  };
+  return { sw: { register, get ready() { return ready; }, getRegistrations: async () => made.filter((r) => !r.gone) }, made };
+}
+const fast = (f, ms) => setTimeout(f, ms / 40), takes = (m) => ({ t: 'arena-sw-ready', files: 52, release: 'r', selfHash: m.selfHash }), refuses = () => ({ t: 'arena-sw-refused', why: 'an older guard' });
+for (const [name, o] of Object.entries({
+  'deleted before ready: its register() is never answered': { guards: [takes, takes], clear: 'before' },
+  'deleted after ready, before it took the list': { guards: [takes, takes], clear: 'after' },
+  'the first guard refuses the list and is unregistered': { guards: [refuses, takes] },
+  'the first guard refuses, is unregistered and stays active while the page uses it': { guards: [refuses, takes], stays: true },
+  'deleted after ready, and each guard needs 6 s to become active': { guards: [takes, takes], clear: 'after', slow: 6000 / 40 },
+  'the first register() answers only while the second guard is asked for': { guards: [takes, takes], late: true },
+})) test(`#8371 the second try opens the lobby: ${name}`, async () => {
+  const c = oneReady(o), r = registrar({ hash: handover(), guardSays: takes, sw: c.sw, clock: fast });
+  await settle(r);
+  assert.equal(c.made.length, 2, 'the guard was registered a second time');
+  assert.deepEqual(r.replaced, ['./'], r.el.textContent);
+  assert.equal(c.made[1].asked, 1, 'the new guard was asked, and only once');
+  assert.equal(r.session.get('arena.player.seed'), SEED);
+});
+test('#8371 the guard is deleted and its update() is never answered: the second try begins when the guard is seen gone, not when a limit runs out', async () => {
+  const c = oneReady({ guards: [takes, takes], clear: 'after', silent: true });
+  const r = registrar({ hash: handover(), guardSays: takes, sw: c.sw, clock: (f, ms) => (ms >= 5000 ? null : fast(f, ms)) });   // no limit of 5 s or more ever ends
+  await settle(r, 5000);
+  assert.deepEqual(r.replaced, ['./'], r.el.textContent); assert.equal(c.made.length, 2); assert.equal(c.made[1].asked, 1);
+});
+test('#8371 no guard of the two serves: it stops, keeps nothing, and the words name the step that ran out, of both tries', async () => {
+  for (const [o, words] of [
+    [{ guards: [refuses, takes], never: true }, /\(no active guard within 10 s; first: an older guard\)/],
+    [{ guards: [takes, refuses], clear: 'after' }, /\(an older guard; first: the guard did not become ready\)/],
+    [{ guards: [], dead: true }, /\(no registration within 10 s; first: no registration within 10 s\)/],
+  ]) {
+    const r = registrar({ hash: handover(), guardSays: takes, sw: oneReady(o).sw, clock: fast });
+    await settle(r);
+    assert.match(r.el.textContent, /^Stopped/); assert.match(r.el.textContent, words);
+    assert.equal(r.session.size + r.local.size, 0); assert.deepEqual(r.replaced, []);
+  }
 });

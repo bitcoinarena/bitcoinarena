@@ -37,6 +37,7 @@ import * as S from './sync-crypto.js';
 import { endpointRoot, nodeEndpointRefusal, localHostName } from './node-discovery.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 import { peerAnswer } from '../../arena-protocol/src/peer-answer.js';
+import { wordsFor } from './bip39.js';
 import { sha256 } from '@noble/hashes/sha2.js';
 
 export const PORTABLE_SECRET_MIN = 6;
@@ -427,7 +428,7 @@ async function commitAt(fetcher, s, prep, { id, rev, threshold, count, index, sh
  * no write, or a 2 of 2 wallet) the writes stop there, failed, and the old records stand. A kept member without a good record that answers
  * the write with a clear no does not end it: the others are written while t new records can still be reached (`failed` names it).
  */
-async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc = null, notes = null }) {
+async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc = null, entropy = null, notes = null }) {
   const owner = S.ownerKeyOf(seed), shape = { threshold, count };
   const avoid = new Set(targets.map((t) => t.server.node));
   const ready = [];
@@ -471,7 +472,7 @@ async function writeSet({ fetcher, name, pin, seed, servers, targets, threshold,
   const K = random(32);
   const shares = S.shamirSplit(K, threshold, count, random);
   const set = ready.map((t) => t.server.node);
-  const blob = await S.sealBlob(K, { seed: toHex(seed), set, created: nowMs(), nwc }, rev);   // kanban #4887: the NWC URI sealed with the seed
+  const blob = await S.sealBlob(K, { seed: toHex(seed), set, created: nowMs(), nwc, entropy: wordsFor(seed, entropy) ? entropy : null }, rev);   // kanban #4887: the NWC URI sealed with the seed; #8435: and the 12 words' bytes
   const written = [];
   const part = (t) => (t.fresh ? 0 : t.good ? 2 : 1);
   const order = ready.map((_, i) => i).sort((a, b) => part(ready[a]) - part(ready[b]));
@@ -558,7 +559,7 @@ const unfinishedOf = (name, now) => unfinished.filter((u) => u.name === S.syncNa
 /**
  * The name is held: is it by a creation of this page that failed less than 10 minutes ago? Only when this page itself wrote under exactly this
  * name and password is a sign-in made - so Create never tests a password of somebody else - and only the wallet with the seed of that
- * creation is taken. A set found short is re-shared, as after a sign-in. -> { set, rev, threshold, count, seed, nwc } or null.
+ * creation is taken. A set found short is re-shared, as after a sign-in. -> { set, rev, threshold, count, seed, nwc, entropy } or null.
  */
 async function resumeOwn({ name, pin, servers, fetcher = fetch, random, nowMs = () => Date.now(), onStep = () => {}, nwc = null }) {
   const own = unfinishedOf(name, nowMs()).filter((u) => u.pin === pin);
@@ -574,12 +575,12 @@ async function resumeOwn({ name, pin, servers, fetcher = fetch, random, nowMs = 
       if (!rs.failed) ({ set, rev } = rs);
     } catch (e) { console.warn(`[arena] #6115 create: the wallet found again was not re-shared (${cutHex((e && (e.detail || e.message)) || e)})`); }
   }
-  return { set, rev, threshold: r.threshold, count: r.count, seed: r.seed, nwc: newNwc || r.nwc };
+  return { set, rev, threshold: r.threshold, count: r.count, seed: r.seed, nwc: newNwc || r.nwc, entropy: r.entropy };
 }
 
 /** One try of createPortableWallet -> the wallet made, or { failed, set, written } when a share was not written. */
 async function createOnce({ name, pin, seed, servers, threshold = S.SYNC_DEFAULT.threshold, count = S.SYNC_DEFAULT.count, fetcher = fetch,
-  random = randomBytes, nowMs = () => Date.now(), onStep = () => {}, fewOk = false, nwc = null }, run) {
+  random = randomBytes, nowMs = () => Date.now(), onStep = () => {}, fewOk = false, nwc = null, entropy = null }, run) {
   const why = signInNameRefusal(name) || portableSecretRefusal(pin) || shapeRefusal(threshold, count);
   if (why) throw new Error(why);
   if (!(seed instanceof Uint8Array) || seed.length !== 32) throw new Error('a wallet seed is 32 bytes');
@@ -617,7 +618,7 @@ async function createOnce({ name, pin, seed, servers, threshold = S.SYNC_DEFAULT
   }
   if (!drawn) throw plainError('Not enough backup nodes are online right now to save your wallet. Please try again in a few minutes.', { code: SAVE_CODE.FEW_SERVERS, detail: String((last && last.message) || last) });
   const targets = drawn.map((s) => ({ server: s, id: probes.find((p) => p.server === s).id, held: false, fresh: true }));
-  const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: run.rev, nowMs, random, draw, onStep, nwc, notes: run.notes });
+  const w = await writeSet({ fetcher, name, pin, seed, servers, targets, threshold, count, rev: run.rev, nowMs, random, draw, onStep, nwc, entropy, notes: run.notes });
   if (w.failed) return { failed: w.failed, set: w.set, written: w.written };
   return { set: w.set, rev: w.rev, threshold, count, ...(sameOperator ? { sameOperator: true } : {}) };
 }
@@ -811,7 +812,7 @@ export async function signInPortableWallet({ name, pin, servers, fetcher = fetch
       const holdsRev = new Set(holders.filter((p) => p.rev === rev && !p.locked).map((p) => p.server.node));
       const missing = set.filter((n) => !byNode.has(n) || !holdsRev.has(n));
       const rec = used[0].rec;
-      return { seed: fromHex(blob.seed), set, rev, threshold: rec.threshold, count: rec.count, created: blob.created, nwc: typeof blob.nwc === 'string' ? blob.nwc : null, opened: evaluated, holders, missing,
+      return { seed: fromHex(blob.seed), set, rev, threshold: rec.threshold, count: rec.count, created: blob.created, nwc: typeof blob.nwc === 'string' ? blob.nwc : null, entropy: wordsFor(fromHex(blob.seed), blob.entropy) ? blob.entropy : null, opened: evaluated, holders, missing,
         needsReshare: missing.length > 0 || set.length < rec.count, locked, ...(mark == null && wholeLocked(holders) ? { unread: true } : {}) };
     }
   }
@@ -908,7 +909,7 @@ export async function resharePortableWallet({ name, pin, newPin = null, signedIn
   const prepOf = (s) => (newPin == null && opened.has(s.node) && good(s) ? { out: opened.get(s.node).out, nonce: null } : null);
   const targets = [...fresh.map((s) => ({ server: s, id: idAt(s), held: false, fresh: true })),
     ...keep.map((s) => ({ server: s, id: idAt(s), held: true, prep: prepOf(s), good: good(s) }))];
-  return writeSet({ fetcher, name, pin: usePin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc: nwc === undefined ? (signedIn.nwc || null) : nwc });
+  return writeSet({ fetcher, name, pin: usePin, seed, servers, targets, threshold, count, rev, nowMs, random, draw, onStep, nwc: nwc === undefined ? (signedIn.nwc || null) : nwc, entropy: signedIn.entropy || null });
 }
 
 /**

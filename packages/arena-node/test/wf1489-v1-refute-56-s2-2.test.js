@@ -8,7 +8,8 @@
 // /batch-proposal hands the leader all of them, the leader checks each one's Ed25519 signature again for every proposal (#sellStands) and
 // runs the ledger over them - and a batch that should be certified inside its 0.5 s interval takes seconds, every interval, for the whole
 // market. It costs the player one small order and nothing per sell (no lock, no fee: a sell that never fills owes nothing).
-// SAFE: the seats bound what one entry keeps pending (or refuse a sell its entry cannot back), so a batch still certifies inside its interval.
+// SAFE: a leader checks one signature of such a proposal, its first item's leaderSig, and nothing more of the list. Counted, not timed (kanban #8422:
+// a slow machine held the batch past its interval all the same).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -25,6 +26,7 @@ import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { sellId, YES, NO } from '../../arena-protocol/src/order-book.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { watchChecks, checksMade } from './signature-checks.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-wf1489-3', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
@@ -60,7 +62,8 @@ async function run(name, patch) {
     const A = await order(0, YES, 10);
     await batch(nextK());
     const results = [];
-    for (let r = 0; r < 2; r++) {
+    // on a busy machine a batch can be led without the one seat's long answer: up to six batches, until a leader has read it
+    for (let r = 0; r < 2 || (r < 6 && !results.some((x) => x.checks)); r++) {
       await order(10 + 2 * r, YES, 61); await order(11 + 2 * r, NO, 56);
       // k far enough ahead that building the flood (signing it, done before) is over before k's cutoff
       const k = nextK() + 16;
@@ -74,20 +77,22 @@ async function run(name, patch) {
       // a modified seat: its GET /batch-proposal answers its honest proposal plus the extra items (built beforehand: answering is instant)
       bad.orderBook.proposal = (rid, kk) => { const p = orig(rid, kk); return { ...p, cancels: [...(p.cancels || []), ...(extra.cancels || [])], pending: [...(p.pending || []), ...(extra.pending || [])] }; };
       assert.ok(testNow() < k * B, 'the flood was built before batch k opened');
-      try { results.push(await batch(k)); } finally { bad.orderBook.proposal = orig; }
+      watchChecks([toHex(cancelId({ roundId: w.rid, entryId: A.eid })), ...extra.pending.map((x) => x.batchId)]);
+      try { results.push({ ...await batch(k), checks: checksMade() }); } finally { bad.orderBook.proposal = orig; }
     }
-    console.log(`  MEASURED ${name}:`, JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, certified: x.certified, why: x.why })), intervalMs: B }));
+    console.log(`  MEASURED ${name}:`, JSON.stringify({ baselineLeadMs: base.ms, rounds: results.map((x) => ({ ms: x.ms, checks: x.checks, certified: x.certified, why: x.why })), intervalMs: B }));
     for (const x of results) {
       assert.equal(x.certified, true, `${name}: lead() took ${x.ms} ms (baseline ${base.ms} ms) and the batch was not certified: ${x.why}`);
-      assert.ok(x.ms < B, `${name}: one seat's proposal held the batch ${x.ms} ms (interval ${B} ms; baseline ${base.ms} ms)`);
+      assert.ok(x.checks <= 1, `${name}: ${x.checks} signatures of one seat's ${FLOOD} invented items were checked`);
     }
+    assert.ok(results.some((x) => x.checks), `${name}: no leader read the flood in ${results.length} batches`);
   } finally { await w.close(); }
 }
 
 // VARIANT (one seat, the pending/resume path): every item of a proposal's `pending` list goes through #pendingStands -> #recordId ->
 // #cancelStands before the leader's Schnorr signature is checked. FLOOD invented pending items for the current k, each record holding one
 // cancel of a real order with a fresh stranger signature: FLOOD Ed25519 verifies per lead(), no bound per seat, none kept as refused.
-test('wf1489-v1-refute-56-s2-2: one seat\'s proposal of invented pending batches does not hold a batch past its interval', { timeout: 170000 }, async () => {
+test('wf1489-v1-refute-56-s2-2: one seat\'s proposal of invented pending batches does not hold a batch past its interval', { timeout: 300000 }, async () => {
   await run('pending', ({ w, k, A, leaderHex }) => {
     const id = cancelId({ roundId: w.rid, entryId: A.eid });
     return { pending: Array.from({ length: FLOOD }, () => ({ k: String(k), batchId: toHex(rnd()), ownSig: null,

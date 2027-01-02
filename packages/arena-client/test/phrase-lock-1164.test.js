@@ -70,6 +70,27 @@ test('#1164 a lock taken from a live tab anyway (an older page) is a transition:
   } finally { process.off('unhandledRejection', on); }
 });
 
+// kanban #8372: the page's own reload of its keeper and what stands before it, on real wallet stores; `gone`: the browser took the guard, so the page's reload is stopped
+const takenFrom = (gone, location) => {
+  const window = {}, DROPPED = 'the check is gone', line = (html.match(/^ *window\.ARENA_LOCK_TAKEN = .*$/m) || [''])[0];
+  new Function('window', 'ARENACLIENT', 'gone', 'DROPPED', line)(window, PL, () => gone, DROPPED);
+  return new Function('window', 'location', 'return ' + html.match(/, reload: (\(\w*\) => .*),$/m)[1])(window, location);
+};
+for (const gone of [true, false]) test('#8372 the lock is taken by an older page, ' + (gone ? 'the guard gone and the reload stopped: this tab\'s open wallet writes nothing more' : 'the guard there: the reload alone, as before'), async () => {
+  const L = store(), all = { ...L, key: (i) => [...L.map.keys()][i] ?? null, get length() { return L.map.size; } }, locks = browserLocks(), T = store(); let reloads = 0;
+  const k = Keeper({ L, T, now: () => clock, every: () => {}, on: () => {}, random: () => `tab${++tabs}`, locks, reload: takenFrom(gone, { reload: () => { reloads++; } }) });
+  const seed = Buffer.from(tabSeed({ storage: T, random: rnd })).toString('hex'); k.beat(); await settle();
+  const st = PL.walletStoreNamed(all, 'aa.bb'); st.put('01', '05');
+  try {
+    takenFrom(gone, { reload() {} })(); st.put('01', '05');   // a reload with no lock taken (the player's press for a phrase, a doubled tab) shuts nothing
+    locks.request('arena.phrase.' + seed.slice(0, 16), { steal: true }, () => new Promise(() => {})); await settle();
+    assert.equal(k.state(), 'lost'); assert.equal(reloads, 1);
+    const row = [...L.map.keys()].find((x) => x.startsWith('arena.walletdb.')); L.setItem(row, '06');   // the older page takes the next note index; it leaves no mark
+    assert.equal(st.stale(), false, 'the fixture: nothing says that another tab wrote');
+    if (gone) { assert.throws(() => st.put('01', '06'), /the check is gone/); assert.throws(() => st.remove('01'), /the check is gone/); assert.equal(L.getItem(row), '06'); } else st.put('01', '06');
+  } finally { PL.shutWalletStores(null); }
+});
+
 test('#1164 while another tab\'s collect holds the phrase, this tab\'s wallet does not open: it waits for the lock (old: only the reload waited)', async () => {
   const L = store(); const locks = browserLocks();
   const a = openTab(L, locks); const p = a.seed; await settle();

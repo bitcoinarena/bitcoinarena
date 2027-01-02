@@ -99,10 +99,12 @@ const rows = [];
 test('every load-time attack is refused before a line of the core runs, and the node keeps answering', async () => {
   for (const [name, kind, parts, says] of LOAD) {
     const c = core(parts);
-    assert.throws(() => sandboxFor(c, { loadMs: limitOf(kind) }), says, name);
+    // under the seat's own limits first: that compiles the core, and this thread keeps the compile. The 400 ms are then the endless loop's alone; with
+    // the compile in them a busy machine ran out of time before the loop began (kanban #8422)
     const r = run(c);
     assert.equal(r.ok, false, name);
     assert.match(r.why, /does not load in one/, name);
+    assert.throws(() => sandboxFor(c, { loadMs: limitOf(kind) }), says, name);
     await stillAnswering();
     rows.push([kind, name, 'refused at load', r.why.replace(/^.*does not load in one: /, '')]);
   }

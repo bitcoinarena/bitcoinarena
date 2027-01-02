@@ -1,8 +1,9 @@
 <!doctype html>
 <!-- SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0 -->
 <!-- THE GUARD'S REGISTRAR (kanban #4531, #4708): https://<node>/site/verify-sw.html registers verify-sw.js (scope: this directory) and passes it
-     the signed list the login page checked. Two ways in:
+     the signed list the login page checked. Three ways in:
      - framed (hidden) by the login page: the list comes by postMessage, the guard's word goes back the same way (kanban #4531);
+     - framed by the login page as the player's lobby (kanban #5414): the hand-over below, but only a pocket's, never one with a seed;
      - opened as the page itself (kanban #4708, the owner 2026-12-12: no visible frame, the wallet handed to the node's origin): the login page
        navigates here with #arena-handover=<the list, release, the guard's sha256, the wallet's seed, the verified node addresses>. A browser
        keeps a framed page's storage and service worker apart per top site, so only a page opened as itself can set up the node's own origin.
@@ -22,14 +23,14 @@ window.ARENA_LOGOUT_HERE = () => {
     const cur = (sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
     // kanban #8232: a pocket's seed is the only key of its sats - never forgotten, and put into the list if it is not there
     const pocket = sessionStorage.getItem('arena.player.seed.from') === 'pocket' && /^[0-9a-f]{64}$/.test(cur);
-    let kept = [], unread = false; try { kept = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { kept = []; unread = true; }
-    if (!Array.isArray(kept)) kept = [];
+    let kept = [], text = null, unread = false; try { text = localStorage.getItem('arena.seeds'); kept = JSON.parse(text || '[]'); } catch { kept = []; unread = true; }
+    if (!Array.isArray(kept)) { kept = []; unread = true; } const damaged = unread; if (unread && text !== null) try { const aside = 'arena.seeds.broken.' + Date.now(); localStorage.setItem(aside, text); unread = localStorage.getItem(aside) !== text; } catch { /* no copy */ }   // kanban #8262: parses but is no list - unread too; unread text is copied aside and read back
     const gone = kept.filter((x) => x && x.from !== 'pocket' && (x.from === 'imported' || String(x.hex || '').toLowerCase() === cur));
     const stay = kept.filter((x) => !gone.includes(x));
     if (pocket && !stay.some((x) => x && String(x.hex || '').toLowerCase() === cur)) stay.push({ hex: cur, from: 'pocket', at: Date.now() });
-    if (pocket) for (const x of stay) if (x && String(x.hex || '').toLowerCase() === cur && !x.player) x.out = 1;   // nobody's until its owner's tap: no tab takes it (the seed keeper)
-    let keep = pocket && unread;   // the tab keeps the pocket's seed: the list could not be read (not written over) or written
-    if (!keep) try { localStorage.setItem('arena.seeds', JSON.stringify(stay)); } catch (e) { if (!pocket) throw e; keep = true; }
+    for (const x of stay) if (x && !x.player && (x.from === 'pocket' || (pocket && String(x.hex || '').toLowerCase() === cur))) x.out = 1;   // any pocket naming no player: nobody's until its owner's tap, no tab takes it (the seed keeper)
+    let keep = pocket && unread;   // the tab keeps the pocket's seed: the list could not be read or written. An unread list is written over only once its copy stands
+    if (!unread) try { localStorage.setItem('arena.seeds', JSON.stringify(stay)); } catch (e) { if (!pocket && !damaged) throw e; keep = pocket; }
     for (const x of gone) localStorage.removeItem('arena.seed.held.' + String(x.hex || '').toLowerCase().slice(0, 16));
     if (pocket) localStorage.removeItem('arena.seed.held.' + cur.slice(0, 16));
     // the mark "a pocket was used here" outlives the frame's address, which was that mark on a page from before it (page-lock.js, kanban #7593)
@@ -45,7 +46,11 @@ window.ARENA_LOGOUT_HERE = () => {
   const LOGINS = ['https://arena-verify.github.io'];
   const near = (h) => /^(localhost|127\.0\.0\.1|\[::1\])$|\.localhost$/.test(h);
   const loginOf = (u) => { try { const x = new URL(String(u)); return LOGINS.includes(x.origin) || (/^https?:$/.test(x.protocol) && near(x.hostname) && near(location.hostname)) ? x.origin : null; } catch { return null; } };
-  const from = window.parent === window ? loginOf(document.referrer) : null;   // the login page this page was opened from, as the page itself
+  // the login page this page was opened from: as the page itself, or in that page's own frame (kanban #5414, packages/arena-client/src/verify-stage.js) - then the login page is the direct parent and
+  // the top, by the browser's own word (ancestorOrigins; a browser without it has no such frame)
+  const framed = window.parent !== window;
+  const over = framed && window.parent === window.top && location.ancestorOrigins && location.ancestorOrigins.length === 1 ? loginOf(location.ancestorOrigins[0]) : null;
+  const sender = loginOf(document.referrer), from = !framed || (over && over === sender) ? sender : null;
   const loginPage = LOGINS[0] + '/login.html' + (/(^|\.)testnet\./.test(String(location.hostname || '')) ? '?net=testnet' : '');
   const up = (m) => { try { if (window.parent !== window) for (const o of LOGINS) window.parent.postMessage(m, o); } catch { /* no parent */ } };
   // THE BAR (kanban #6259): a step is shown only when it happened - 40 the guard is registered and active, 80 it took the signed list and the wallet is
@@ -58,7 +63,7 @@ window.ARENA_LOGOUT_HERE = () => {
   const askLogin = (words) => {
     say(words, true);
     // a fresh copy: one the browser kept from before a page swap does not name itself
-    const a = document.createElement('a'); a.href = loginPage + (loginPage.includes('?') ? '&' : '?') + 'at=' + Date.now(); a.textContent = 'Open the login page'; document.getElementById('state').appendChild(a);
+    const a = document.createElement('a'); a.href = loginPage + (loginPage.includes('?') ? '&' : '?') + 'at=' + Date.now(); a.textContent = 'Open the login page'; if (framed) a.target = '_top'; document.getElementById('state').appendChild(a);
   };
   // LOG OUT (kanban #4887): the login page sends the player here with #arena-logout=<its own address>; the login this browser keeps for
   // this node is forgotten - the tab's wallet, the wallets taken over from the login page, the wallet connection - and the player goes back.
@@ -66,7 +71,7 @@ window.ARENA_LOGOUT_HERE = () => {
   if (location.hash.indexOf('#arena-logout=') === 0) {
     let to = ''; try { to = decodeURIComponent(location.hash.slice('#arena-logout='.length)); } catch { to = ''; }
     try { history.replaceState(null, '', location.pathname); } catch { /* kept until the move */ }
-    if (!from) { askLogin('Nothing was changed here. To log out, use Log out on the login page. '); return; }
+    if (!from || framed) { askLogin('Nothing was changed here. To log out, use Log out on the login page. '); return; }
     window.ARENA_LOGOUT_HERE();
     say('Logged out on this node.');
     endBar();
@@ -81,19 +86,22 @@ window.ARENA_LOGOUT_HERE = () => {
     try { own = !!(from && h) && Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(made))), (b) => b.toString(16).padStart(2, '0')).join('') === h[1]; } catch { own = false; }
     if (!own) { askLogin('Please sign in again on the login page. '); return; }
     try { handover = JSON.parse(decodeURIComponent(made)); } catch { handover = null; }
+    // IN A FRAME ONLY A POCKET'S (kanban #5414): one with a seed or a wallet connection is refused before anything is kept or started
+    if (framed && !(handover && handover.pocket === 1 && !('seed' in handover) && !('nwc' in handover))) { askLogin('Please sign in again on the login page. '); return; }
   }
   const back = handover && loginOf(handover.back) === from ? String(handover.back) : null;
   const stop = (why) => {
     say('Stopped: ' + why + '. ', true);
-    if (back) { const a = document.createElement('a'); a.href = back; a.textContent = 'Back to the login page'; document.getElementById('state').appendChild(a); }
+    if (back) { const a = document.createElement('a'); a.href = back; a.textContent = 'Back to the login page'; if (framed) a.target = '_top'; document.getElementById('state').appendChild(a); }
     up({ t: 'arena-sw-refused', why });
   };
   if (!('serviceWorker' in navigator)) { stop('this browser has no service workers'); return; }
   // kanban #4531: with a handover the guard's kept configuration is cleared first (it is sent again below), so a new release's guard installs
   // kanban #5129: the guard keeps it in IndexedDB too - cleared there as well
   const forget = () => Promise.all([caches.delete('arena-verify-sw').catch(() => false), new Promise((res) => { try { const d = indexedDB.deleteDatabase('arena-verify-sw'); d.onsuccess = d.onerror = d.onblocked = () => res(true); setTimeout(() => res(false), 3000); } catch { res(false); } })]);
+  let own = null;   // the registration the first register() answered with; the second try has its own, a late answer of the first never takes its place
   const ready = (handover ? forget() : Promise.resolve())
-    .then(() => navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' })).then(() => navigator.serviceWorker.ready);
+    .then(() => navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' })).then((r) => { own = r; return navigator.serviceWorker.ready; });
   // NEVER A SILENT WAIT (kanban #5121b, the owner 2026-12-15 17:30 local: "Opening your lobby..." at 40 % and nothing): every wait on the service
   // worker has a limit - its registration 10 s, its answer to the configuration 5 s
   const within = (p, ms, v) => Promise.race([p, new Promise((res) => setTimeout(() => res(v), ms))]);
@@ -109,7 +117,7 @@ window.ARENA_LOGOUT_HERE = () => {
     const seats = nodes.map((n) => n && originOf(n.endpoint)).filter((o) => o && /^https:/.test(o) && o !== location.origin);
     reg.active.postMessage({ t: 'arena-sw-config', list: String(c.list), release: String(c.release || ''), bundle: String(c.bundle || ''), selfHash: String(c.selfHash || ''),
       node, releaseId: hex64(c.releaseId) ? String(c.releaseId) : '', sums: typeof c.sums === 'string' ? c.sums : '', sigs: typeof c.sigs === 'string' ? c.sigs : '',
-      back: loginOf(c.back) ? String(c.back) : '', seats, ...(c.trust && typeof c.trust === 'object' ? { trust: c.trust } : {}) }, [ch.port2]);   // kanban #5121b
+      back: loginOf(c.back) ? String(c.back) : '', seats, ...(c.trust && typeof c.trust === 'object' ? { trust: c.trust } : {}), ...(handover && framed && over ? { staged: true } : {}) }, [ch.port2]);   // kanban #5121b; staged #8110: this page took a hand-over in the login page's own frame
   }), 5000, { t: 'arena-sw-refused', why: 'the guard did not answer within 5 s' });
   if (handover) {
     say('Opening your lobby…');
@@ -118,15 +126,19 @@ window.ARENA_LOGOUT_HERE = () => {
     // A GUARD OF AN EARLIER RELEASE IN THIS BROWSER (kanban #4531): it keeps the configuration that named its own bytes, refuses a list
     // naming another guard and refuses to be replaced by bytes it did not name. The configuration is cleared before the register (above),
     // so this release's guard - whose sha256 the login page checked - installs; it is configured once it is the active one
-    const NO = { t: 'arena-sw-refused', why: 'the guard did not start within 10 s' };
-    const tries = async (first) => {
+    const no = (why) => ({ t: 'arena-sw-refused', why });
+    // DELETED BY THE BROWSER (kanban #8371, Safari's log): update() of a registration that is gone is never answered. Seen at once, not after 9 s; then 1 s, so that the same cleaning is through
+    const pause = (ms) => new Promise((res) => setTimeout(res, ms)), gone = (r) => !r.active && !r.installing && !r.waiting;
+    const left = async (r) => { for (let i = 0; i < 100 && !gone(r); i++) await pause(50); };
+    const tries = async (first, now, came) => {
       let reg = await within(first, 10000, null);
-      if (!reg) return NO;
+      if (!reg || !reg.active) return no(came() ? 'no active guard within 10 s' : 'no registration within 10 s');
       say('Opening your lobby…', false, 40);
-      try { await within(reg.update(), 5000); } catch { /* the one there */ }
-      let w = NO;
+      try { await within(Promise.race([reg.update(), left(reg)]), 5000); } catch { /* the one there */ }
+      let w = no('the guard did not become ready');
       for (let i = 0; i < 8; i++) {
-        reg = await within(navigator.serviceWorker.ready, 5000, null);
+        reg = await within(now(), 5000, null);
+        if (reg && gone(reg)) { await pause(1000); return w; }
         if (reg && reg.active && !reg.installing && !reg.waiting) { w = await configure(reg, handover); if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w; }
         await new Promise((res) => setTimeout(res, 500));
       }
@@ -135,14 +147,49 @@ window.ARENA_LOGOUT_HERE = () => {
     // A GUARD OF AN OLDER PAGE THAT WILL NOT STEP ASIDE (kanban #5121b): every registration of this origin is dropped with its kept
     // configuration, the current guard registered afresh and asked once more
     const fresh = async () => {
-      const w = await tries(ready);
+      const w = await tries(ready, () => navigator.serviceWorker.ready, () => own);
       if (w.t === 'arena-sw-ready' && w.selfHash === handover.selfHash) return w;
       console.warn('[arena] #5121b the guard did not take the list (' + (w.why || w.t) + '): registered afresh');
       try { for (const r of await within(navigator.serviceWorker.getRegistrations(), 5000, [])) await within(r.unregister(), 5000); } catch { /* none to drop */ }
-      try { await forget(); } catch { /* nothing kept */ }
-      return tries(navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' }).then(() => navigator.serviceWorker.ready));
+      try { await within(forget(), 5000); } catch { /* nothing kept */ }
+      // NOT `ready` AGAIN (kanban #8371): it is one promise per page. Answered once, it hands out the registration dropped above, or one the browser deleted, for ever. The new one is asked
+      // itself, once it is active: register() answers when the install starts
+      let next = null; const it = () => next;
+      const active = async (r) => { next = r; for (let i = 0; i < 200 && !r.active; i++) await new Promise((res) => setTimeout(res, 50)); return r; };
+      return tries(navigator.serviceWorker.register('verify-sw.js', { scope: './', updateViaCache: 'none' }).then(active), it, it)
+        .then((again) => (again.t === 'arena-sw-ready' ? again : no(again.why + '; first: ' + (w.why || 'another guard'))));
     };
-    fresh().then((w) => {
+    // kanban #8110: IN THE FRAME, after the browser was quit, the login page hands this player's other pockets too. The mark to recover each (page-lock.js, markSeedRecover: a hash of
+    // the 32 bytes) is made before the wallet is set below, which stays in one piece. No mark, no entry: it would be opened as an empty wallet; the login page has it still
+    let more = framed && handover.pocket === 1 && hex64(handover.pocketSeed) && hex64(handover.pocketPlayer) && Array.isArray(handover.pocketMore) ? handover.pocketMore.slice(0, 8).filter(hex64) : [];
+    let unmarked = false, print = null;
+    const marked = !more.length ? null : Promise.all(more.map(async (hex) => ({ hex, mark: 'arena.recover.' + Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', Uint8Array.from(hex.match(/../g), (b) => parseInt(b, 16)))), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16) })))
+      .then((l) => { more = l; }, () => { more = []; unmarked = true; });
+    // the login page notes this tab's pocket only when it hears that the others are kept, by the print index.html (ARENA_STAGE_POCKET) says: made here, before the wallet is set
+    const printed = !(framed && handover.pocket === 1 && hex64(handover.pocketSeed) && hex64(handover.pocketPlayer) && Array.isArray(handover.pocketMore)) ? null
+      : crypto.subtle.digest('SHA-256', Uint8Array.from(handover.pocketSeed.toLowerCase(), (c) => c.charCodeAt(0)))
+        .then((d) => { print = Array.from(new Uint8Array(d), (b) => b.toString(16).padStart(2, '0')).join('').slice(0, 16); }, () => {});
+    // into the kept list as this player's, where the lobby collects them (pocket-lobby.js, owns). An entry that is there is not doubled, and another player's stays his
+    const keepMore = () => {
+      const own = String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase(), marks = [];
+      try {
+        const list = JSON.parse(localStorage.getItem('arena.seeds') || '[]');
+        if (!Array.isArray(list)) return false;
+        let changed = false;
+        for (const { hex, mark } of more) {
+          if (hex === own || hex === handover.pocketSeed) continue;
+          const x = list.find((y) => y && String(y.hex || '').toLowerCase() === hex);
+          if (x) { if (x.from === 'pocket' && !x.player) { x.player = handover.pocketPlayer; delete x.out; changed = true; } continue; }
+          list.push({ hex, from: 'pocket', player: handover.pocketPlayer, at: Date.now() }); changed = true;
+          if (localStorage.getItem(mark) === null) { marks.push(mark); localStorage.setItem(mark, '1'); }
+        }
+        if (!changed) return true;
+        const json = JSON.stringify(list); localStorage.setItem('arena.seeds', json);
+        if (localStorage.getItem('arena.seeds') !== json) throw new Error('not kept');
+        return true;
+      } catch { for (const m of marks) localStorage.removeItem(m); return false; }
+    };
+    (marked || printed ? Promise.all([fresh(), marked, printed]).then(([w]) => w) : fresh()).then((w) => {
       if (w.t !== 'arena-sw-ready' || w.selfHash !== handover.selfHash) { stop('this node\'s check did not start on this device (' + (w.why || 'another guard') + ')'); return; }
       try {
         // the wallet for this tab (the app's seed keeper reads it), kept in this browser's list of phrases like an imported one
@@ -151,18 +198,62 @@ window.ARENA_LOGOUT_HERE = () => {
           // pocket's (it may hold sats), else made here - in no kept phrase list; the seed, the main wallet and the wallet connection stay with
           // the wallet frame at the login page's origin (pocket-lobby.js); a connection an earlier hand-over left here is not kept
           const held = String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase();
-          if (!(hex64(held) && sessionStorage.getItem('arena.player.seed.from') === 'pocket')) {
-            sessionStorage.setItem('arena.player.seed', Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join(''));
-            sessionStorage.setItem('arena.player.seed.from', 'pocket');
+          const own = hex64(held) && sessionStorage.getItem('arena.player.seed.from') === 'pocket';
+          // kanban #8110: IN THE FRAME the login page hands the pocket's seed, which it keeps: this frame's storage is gone when the browser is quit
+          if (framed && hex64(handover.pocketSeed)) {
+            let take = held !== handover.pocketSeed || !own;
+            // another pocket seed is held here: it goes into the kept list BEFORE it is replaced; a list that does not read or write keeps it in place
+            if (take && own) {
+              try {
+                const list = JSON.parse(localStorage.getItem('arena.seeds') || '[]');
+                if (!Array.isArray(list)) throw new Error('not a list');
+                if (!list.some((x) => x && String(x.hex || '').toLowerCase() === held)) {
+                  localStorage.setItem('arena.seeds', JSON.stringify([...list, { hex: held, from: 'pocket', at: Date.now() }]));
+                  if (!String(localStorage.getItem('arena.seeds')).includes(held)) throw new Error('not kept');
+                }
+              } catch { take = false; }
+            }
+            if (take) {
+              sessionStorage.setItem('arena.player.seed', handover.pocketSeed); sessionStorage.setItem('arena.player.seed.from', 'pocket');
+              // kept from before (pocketAgain): its store here may be lost, the federation gives the notes back
+              if (handover.pocketAgain === true) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
+            }
+            // kanban #8375: this seed's first point, or that the login page drew it just now (no pocketAgain); tied to that seed by its first 16 hex, never the seed: a log-out leaves this note
+            sessionStorage.setItem('arena.player.seed.born', JSON.stringify({ of: handover.pocketSeed.slice(0, 16), ...(handover.pocketAgain === true ? { n: 0, ...handover.pocketBorn } : {}) }));
+            // WHAT: the listed row of the handed pocket that names nobody or this player is this player's, and a log out's mark goes. WHY: the login page handing it is
+            // its owner's coming; unnamed or marked, the lobby took it for another's (kanban #8306)
+            if (hex64(handover.pocketPlayer) && String(sessionStorage.getItem('arena.player.seed') || '').toLowerCase() === handover.pocketSeed && sessionStorage.getItem('arena.player.seed.from') === 'pocket') {
+              try {
+                const list = JSON.parse(localStorage.getItem('arena.seeds') || '[]');
+                const row = Array.isArray(list) ? list.find((x) => x && x.from === 'pocket' && String(x.hex || '').toLowerCase() === handover.pocketSeed) : null;
+                if (row && (!row.player || (row.player === handover.pocketPlayer && row.out))) {
+                  row.player = handover.pocketPlayer; delete row.out;
+                  const json = JSON.stringify(list); localStorage.setItem('arena.seeds', json);
+                  if (localStorage.getItem('arena.seeds') !== json) throw new Error('not kept');
+                }
+              } catch { /* not noted: the list stays as it is, the sign-in goes on */ }
+            }
+            // to the login page alone, at the origin the hand-over was checked against
+            if ((!more.length || keepMore()) && !unmarked && print) try { window.parent.postMessage({ t: 'arena-stage/1', ask: 'pocket', print }, from); } catch { /* that page is gone */ }
+          } else if (!own) {
+            const made = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) => b.toString(16).padStart(2, '0')).join('');
+            // kanban #8379: kept with its player's name before the tab has it: logged out or closed before the wallet frame has said the name, it was nobody's. A list that does
+            // not read or write stays as it is, and the lobby notes the name later. What a tab holds already gets no name here: it may be the player's before
+            if (typeof handover.pocketPlayer === 'string' && hex64(handover.pocketPlayer)) try {
+              const list = JSON.parse(localStorage.getItem('arena.seeds') || '[]');
+              if (Array.isArray(list)) localStorage.setItem('arena.seeds', JSON.stringify([...list, { hex: made, from: 'pocket', player: handover.pocketPlayer, at: Date.now() }]));
+            } catch { /* not noted */ }
+            sessionStorage.setItem('arena.player.seed', made); sessionStorage.setItem('arena.player.seed.from', 'pocket');
           }
           localStorage.removeItem('arena.nwc');
           // kanban #6586: no stake from this pocket, and why - one of two words; the lobby has the sentence
           if (handover.free === 'norounds' || handover.free === 'paused') sessionStorage.setItem('arena.pocket.free', handover.free); else sessionStorage.removeItem('arena.pocket.free');
         } else if (hex64(handover.seed)) {
           sessionStorage.setItem('arena.player.seed', handover.seed); sessionStorage.setItem('arena.player.seed.from', 'imported');
-          let list = []; try { list = JSON.parse(localStorage.getItem('arena.seeds') || '[]'); } catch { list = []; }
-          if (!Array.isArray(list)) list = [];
-          if (!list.some((x) => x && x.hex === handover.seed)) { list.push({ hex: handover.seed, from: 'imported' }); localStorage.setItem('arena.seeds', JSON.stringify(list)); }
+          let text = null, list = null; try { text = localStorage.getItem('arena.seeds'); list = JSON.parse(text || '[]'); } catch {}
+          // kanban #8262: a list that cannot be read is copied aside unchanged first; without that copy it is not written over
+          if (!Array.isArray(list)) { list = null; try { const aside = 'arena.seeds.broken.' + Date.now(); if (text !== null) { localStorage.setItem(aside, text); if (localStorage.getItem(aside) === text) list = []; } } catch {} }
+          if (list && !list.some((x) => x && x.hex === handover.seed)) { list.push({ hex: handover.seed, from: 'imported' }); localStorage.setItem('arena.seeds', JSON.stringify(list)); }
         } else { stop('the login page handed over no wallet'); return; }
         const nodes = (Array.isArray(handover.nodes) ? handover.nodes : []).filter((n) => n && /^https:\/\//.test(String(n.endpoint)))
           .slice(0, 64).map((n) => ({ endpoint: String(n.endpoint), node: hex64(n.node) ? String(n.node) : null }));
@@ -190,7 +281,8 @@ window.ARENA_LOGOUT_HERE = () => {
         if (typeof handover.unread === 'string' && /^[0-9a-f]{16}$/.test(handover.unread)) localStorage.setItem('arena.wallet.unread', handover.unread); else localStorage.removeItem('arena.wallet.unread');
         // kanban #4903: a wallet the player signed in to (not one just made) is recovered from each federation on its first open in this browser - joined
         // empty, it read "0 sat" (measured: an account holding 3,300 sat, signed in from a fresh WebKit and Chrome, 0 sat for 90 s and after a reload)
-        if (handover.welcome !== true && handover.pocket !== 1) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover');
+        if (handover.pocket !== 1) { if (handover.welcome !== true) sessionStorage.setItem('arena.player.seed.recover', '1'); else sessionStorage.removeItem('arena.player.seed.recover'); }
+        else if (!(framed && hex64(handover.pocketSeed))) sessionStorage.removeItem('arena.player.seed.recover');   // kanban #8110: a mark set above for the handed pocket seed stays
       } catch (e) { stop('this browser keeps nothing for this node (' + ((e && e.message) || e) + ')'); return; }
       say('Opening your lobby…', false, 80);
       const q = typeof handover.search === 'string' && /^\?[\w=&%.,-]*$/.test(handover.search) ? handover.search : '';

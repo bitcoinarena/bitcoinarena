@@ -6,7 +6,7 @@
 // that serves the proposal is itself the leader of a k (every seat leads k = its index mod n), so it signs a record of its own k: the
 // Schnorr check passes and #recordId verifies every sell's Ed25519 signature. The sells are signed by the session key of one cheap order
 // the attacker holds (any order entry the seat holds: #sellVerify asks no lock and no share), a fresh nonce each batch (a cache miss).
-// SAFE: one seat's pending list costs the leader a bounded number of signature checks; the batch certifies inside its interval.
+// SAFE: a leader decides a pending item without checking one signature of its sells. Counted, not timed (kanban #8397: a slow machine passed the time).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { ed25519 } from '@noble/curves/ed25519.js';
@@ -21,6 +21,7 @@ import { TEST_DONATION_SET_KEYS_REGTEST } from '../../arena-protocol/src/test-do
 import { donationSetId } from '../../arena-protocol/src/donation.js';
 import { UP_DOWN_OUTCOMES } from '../../arena-protocol/src/up-down.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
+import { watchChecks, checksMade } from './signature-checks.js';
 
 const UPDOWN = testAttestedGame({ name: 'btc-updown-15m-wf1489-s3', outcomes: [...UP_DOWN_OUTCOMES] });
 const NETWORK = TEST_DONATION_SET_KEYS_REGTEST.recipients;
@@ -69,12 +70,13 @@ test('wf1489-v1-refute-56-s3-1: one seat\'s pending item, a record of its own k 
       const orig = bad.orderBook.proposal.bind(bad.orderBook);
       bad.orderBook.proposal = (rid, kk) => { const p = orig(rid, kk); return { ...p, pending: [...(p.pending || []), item] }; };
       assert.ok(testNow() < k * B, 'the item was built before batch k opened');
-      try { results.push(await batch(k)); } finally { bad.orderBook.proposal = orig; }
+      watchChecks(sells.map((x) => x.id));
+      try { results.push({ ...await batch(k), checks: checksMade() }); } finally { bad.orderBook.proposal = orig; }
     }
-    console.log('  MEASURED s3-1:', JSON.stringify({ baselineLeadMs: base.ms, sells: SELLS, rounds: results.map((x) => ({ ms: x.ms, certified: x.certified, decided: x.decided, why: x.why })), intervalMs: B }));
+    console.log('  MEASURED s3-1:', JSON.stringify({ baselineLeadMs: base.ms, sells: SELLS, rounds: results.map((x) => ({ ms: x.ms, checks: x.checks, certified: x.certified, decided: x.decided, why: x.why })), intervalMs: B }));
     for (const x of results) {
       assert.equal(x.certified, true, `lead() took ${x.ms} ms and the batch was not certified: ${x.why}`);
-      assert.ok(x.ms < B, `one seat's pending record of its own k with ${SELLS} signed sells held the batch ${x.ms} ms (interval ${B} ms; baseline ${base.ms} ms)`);
+      assert.equal(x.checks, 0, `the signatures of ${x.checks} sells in one seat's pending record were checked`);
     }
   } finally { await w.close(); }
 });

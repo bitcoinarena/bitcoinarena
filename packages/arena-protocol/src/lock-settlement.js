@@ -910,7 +910,11 @@ export function bookLockSettlement({ roundId, table, entries, locks, feeLocks, f
   const gross = (msat) => msat + lnv2FeeMsat(fees, msat);
   const split = owed.map((x) => ({ ...x, msat: largestPayoutMsat(fees, (x.owedMsat * spendableMsat) / poolMsat) }));
   const dust = spendableMsat - split.reduce((s, x) => s + (x.msat > 0n ? gross(x.msat) : 0n), 0n);
-  if (dust > 0n && split.length) split[0].msat = largestPayoutMsat(fees, gross(split[0].msat) + dust);
+  // kanban #8446: the rest goes to the first line that is paid. A share below its own output fee (a partly filled order's 182 msat) has no output, and given
+  // the rest it took a base fee nobody had counted: every seat refused the whole book
+  const first = split.find((x) => x.msat > 0n);
+  if (!first) return refuse('no line of this book pays its own output fee: nothing is claimed, and every lock expires back');
+  if (dust > 0n && first) first.msat = largestPayoutMsat(fees, gross(first.msat) + dust);
   const payouts = [];
   const unpaid = [];
   for (const x of split) {

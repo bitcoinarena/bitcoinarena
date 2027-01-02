@@ -103,7 +103,9 @@ test('#7940 the pocket of a closed tab taken back for its round: that one is tri
 test('#6120 the node\'s address opened again without the login page: the kept seed is still a pocket\'s, so the lobby finds the wallet frame', () => {
   const src = part('function arenaSeedKeeper(', '\n    try {\n      window.ARENA_SEED_KEEPER'), Keeper = pageFunction(PAGE_URL, [], src, '; return arenaSeedKeeper;')();
   const local = nodeStorage(), open = (T) => { let left; Keeper({ L: local, T, now: () => 1, every() {}, on: (n, f) => { left = f; }, random: () => 't' }); return left; };
-  const a = store(); keepPocketSeed(a); open(a)();   // the tab closed
+  const a = store(), player = '0a'.repeat(32); keepPocketSeed(a); open(a)();   // the tab closed
+  // its row names the player, who is noted as signed in (kanban #8379: one that names nobody is not taken)
+  local.setItem('arena.seeds', JSON.stringify(JSON.parse(local.getItem('arena.seeds')).map((x) => ({ ...x, player })))); local.setItem('arena.pocket.player', player);
   const b = store(); open(b);
   assert.equal(b.getItem('arena.player.seed'), a.getItem('arena.player.seed'));
   assert.equal(pocketMode({ session: b, local }), true, 'an ordinary lobby on a pocket\'s seed never asks the frame');
@@ -137,4 +139,155 @@ test('#6120 a paid round is not opened under a key of the tab: the wallet is con
   assert.equal(await run({ connectMs: 300 }, 100000n), framed, 'waited for');
   assert.match(await run({ connectMs: null, needsTap: true }, 100000n), /Connect your wallet/);
   assert.match(await run({ connectMs: null, needsTap: true }, 0n), /^[0-9a-f]{64}$/, 'a free round needs no wallet');
+});
+
+// kanban #8259: A SLOW WALLET FRAME. The look gave up after 10 s and the tile said "Could not start"; nothing went on when the frame answered
+const PAID = 'ab'.repeat(32), NOT_YET = 'your wallet at the login page is not connected yet - try again in a moment', WAITS = 'Waiting for your wallet to answer …';
+const lookAt = (o) => {
+  const x = tab({ local: nodeStorage(), ...o }), join = x.w.ARENA_JOIN = { state: 'joining', round: PAID, lockWait: '' };
+  vm.runInContext(`${part('    window.ARENA_HOSTED_LOOK = async', '      const sessionPubkey = k.pub')} return k; };`, x.w);
+  return { ...x, join, look: () => x.w.ARENA_HOSTED_LOOK(PAID, { stakeMsat: 100000n }).then((k) => k.pkcs8Hex.slice(32), (e) => e.message) };
+};
+
+test('#8259 a wallet frame that connects after 25 s: the look waits and goes on', async () => {
+  const x = lookAt(), real = x.pocket.ready;   // nothing waits here: the stand-in answers ok only to a look that would wait that long
+  x.pocket.ready = async (ms) => (ms >= 25000 ? real(ms) : { ok: false, why: NOT_YET });
+  assert.equal(await x.look(), (await ask(frameAt(SEAT1), SEAT1, { round: PAID })).secret);
+});
+
+test('#8259 while it waits the tile says so, and the words are gone afterwards', async () => {
+  // the look's own 1 s timer is held, and `ready` answers when the test lets it
+  const held = async ({ round = PAID } = {}) => {
+    const x = lookAt(), real = x.pocket.ready, timers = [];
+    let answer, fail, asked = false;
+    x.join.round = round;
+    x.w.setTimeout = (f, ms) => (ms === 1000 ? timers.push(f) : setTimeout(f, ms));
+    x.pocket.ready = () => new Promise((ok, no) => { asked = true; answer = ok; fail = no; });
+    const done = x.look(); await until(() => asked, 2000, 'the wallet is asked');
+    return { ...x, done, second: () => timers.forEach((f) => f()), connect: async () => answer(await real(2000)), refuse: () => answer({ ok: false, why: NOT_YET }), fail: () => fail(new Error('the frame broke')) };
+  };
+  for (const [end, result] of [['connect', /^[0-9a-f]{64}$/], ['refuse', new RegExp(NOT_YET)], ['fail', /the frame broke/]]) {
+    const x = await held(); assert.equal(x.join.lockWait, '', 'no words in the first second'); x.second(); assert.equal(x.join.lockWait, WAITS);
+    await x[end](); assert.match(await x.done, result); assert.equal(x.join.lockWait, '', `the words are gone (${end})`);
+  }
+  const other = await held(); other.second(); other.join.lockWait = 'checking your earlier stake'; await other.connect(); await other.done; assert.equal(other.join.lockWait, 'checking your earlier stake', 'another step\'s words stay');
+  const quick = await held(); await quick.connect(); await quick.done; quick.second(); assert.equal(quick.join.lockWait, '', 'a timer that fires after the wait writes nothing');
+  const elsewhere = await held({ round: 'cd'.repeat(32) }); elsewhere.second(); assert.equal(elsewhere.join.lockWait, '', 'the join of another round is not written on'); await elsewhere.connect(); await elsewhere.done;
+});
+
+test('#8259 a frame that needs the player\'s tap is refused at once, as before', async () => {
+  const x = lookAt({ connectMs: null, needsTap: true });
+  assert.match(await x.look(), /Connect your wallet/); assert.equal(x.join.lockWait, '');
+});
+
+// the look's wait is held until the test moved the player; `after` notes what of the look runs after the wait
+const movedWhileWaiting = async (move) => {
+  const x = lookAt(), real = x.pocket.ready, read = x.pocket.read, key = x.w.ARENA_HOSTED_SESSION_KEY, after = [];
+  let answer, asked = false;
+  x.pocket.ready = () => new Promise((ok) => { asked = true; answer = ok; });
+  x.pocket.read = (...a) => { after.push('wallet read'); return read(...a); };
+  x.w.ARENA_HOSTED_SESSION_KEY = (...a) => { after.push('session key'); return key(...a); };
+  const done = x.look(); await until(() => asked, 2000, 'the wallet is asked'); move(x); answer(await real(2000));
+  return { result: await done, after };
+};
+const otherJoin = () => ({ state: 'joining', round: 'cd'.repeat(32) });
+
+test('#8259 the player went on to another round while the look waited: the look ends, nothing is handed over', async () => {
+  for (const [how, move] of [['replaced and cancelled', (x) => { x.join.cancelled = true; x.w.ARENA_JOIN = otherJoin(); }], ['replaced', (x) => { x.w.ARENA_JOIN = otherJoin(); }], ['cancelled', (x) => { x.join.cancelled = true; }]]) {
+    const { result, after } = await movedWhileWaiting(move);
+    assert.equal(result, 'you went on to another round', how); assert.deepEqual(after, [], how);
+  }
+});
+
+test('#8259 the join still in place after the wait, or none of this round to begin with: the look goes on', async () => {
+  const kept = await movedWhileWaiting(() => {});
+  assert.match(kept.result, /^[0-9a-f]{64}$/); assert.deepEqual(kept.after, ['wallet read', 'session key']);
+  for (const start of [null, otherJoin()]) {
+    const x = lookAt(); x.w.ARENA_JOIN = start;
+    assert.match(await x.look(), /^[0-9a-f]{64}$/);
+  }
+});
+
+// the whole look up to the hand-over: the player does `move` while the later wait `at` is out; `start` is the join the look begins with
+const handedAfter = async (at, move, { stakeMsat = 100000n, start = { state: 'joining', round: PAID, lockWait: '' } } = {}) => {
+  const x = tab({ local: nodeStorage() }), handed = [], moved = [];
+  x.w.ARENA_JOIN = start;
+  x.w.ARENA_GAMES_FULL = [{ id: 'aa'.repeat(32), manifest: { clients: ['cc'.repeat(32)] } }];
+  x.w.ARENA_HOSTED_COMMITTEE = async () => [{}, {}];
+  x.w.ARENA_HANDOFF = async (o) => { handed.push(o.roundIdHex); return { ok: true }; };
+  vm.runInContext(part('    window.ARENA_HOSTED_LOOK = async', '    window.ARENA_EXCHANGE_INTO = async'), x.w);
+  const of = at === 'read' ? x.pocket : x.w, real = of[at];
+  of[at] = async (...a) => { const r = await real(...a); moved.push(at); move(x.w, start); return r; };
+  const said = await x.w.ARENA_HOSTED_LOOK(PAID, { stakeMsat, gameId: new Uint8Array(32).fill(0xaa), startTimeMs: 1 }).then((r) => r, (e) => e.message);
+  return { said, handed, moved };
+};
+const replaced = (w) => { w.ARENA_JOIN = otherJoin(); }, cancelled = (w, join) => { join.cancelled = true; };
+
+test('#8259 the player goes on to another round in a later wait of the look: nothing is handed over', async () => {
+  for (const at of ['read', 'ARENA_HOSTED_SESSION_KEY', 'ARENA_HOSTED_COMMITTEE']) {
+    const r = await handedAfter(at, replaced);
+    assert.deepEqual(r.moved, [at], 'the later wait ran'); assert.deepEqual(r.handed, [], `handed over the round he left (${at})`); assert.equal(r.said, 'you went on to another round', at);
+  }
+});
+
+test('#8259 a free round, no wallet wait: the join is replaced or cancelled while the committee is asked: nothing is handed over', async () => {
+  for (const [how, move] of [['replaced', replaced], ['cancelled', cancelled]]) {
+    const r = await handedAfter('ARENA_HOSTED_COMMITTEE', move, { stakeMsat: 0n });
+    assert.deepEqual(r.moved, ['ARENA_HOSTED_COMMITTEE'], how); assert.deepEqual(r.handed, [], `handed over the round he left (${how})`); assert.equal(r.said, 'you went on to another round', how);
+  }
+});
+
+test('#8259 the join still in place through the later waits, or none of this round to begin with: the round is handed over', async () => {
+  for (const stakeMsat of [100000n, 0n]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', () => {}, { stakeMsat })).handed, [PAID], `join kept, stake ${stakeMsat}`);
+  for (const start of [null, otherJoin()]) assert.deepEqual((await handedAfter('ARENA_HOSTED_COMMITTEE', replaced, { stakeMsat: 0n, start })).handed, [PAID], 'no join of this round');
+});
+
+// kanban #8259, its second half: THE FRAME ANSWERS "RESTORING" FIRST. The look took that as a no; seconds later the balance was right and nothing went on. The clock of the look is
+// the test's: each of its pauses takes `step` ms, and `at` maps a pause's number to what happens in it
+const restoringLook = async ({ pauses = 3, closeInMs = Infinity, step = 500, at = {} } = {}) => {
+  const x = lookAt(), T0 = 1_800_000_000_000, seen = []; let now = T0, left = pauses, n = 0;
+  x.w.Date = class extends Date { static now() { return now; } };
+  x.pocket.ready = async () => ({ ok: true }); x.pocket.read = async () => null;
+  x.w.ARENA_WALLET_RESTORING = () => (left > 0 ? { percent: 40, words: 'Your wallet is being restored on this device: 40 % read.' } : null);
+  x.w.setTimeout = (f, ms) => { if (ms >= 1000) return 0; setTimeout(() => { n += 1; left -= 1; now += step; seen.push(x.join.lockWait); if (at[n]) at[n](x); f(); }, 0); return 0; };
+  const said = await x.w.ARENA_HOSTED_LOOK(PAID, { stakeMsat: 100000n, entryCloseMs: T0 + closeInMs }).then((k) => k.pkcs8Hex.slice(32), (e) => e.message);
+  return { said, seen, pauses: n, lockWait: x.join.lockWait, waitedMs: now - T0 };
+};
+test('#8259 the wallet is still being restored when the frame answers: the look waits, says so, and goes on by itself', async () => {
+  const r = await restoringLook();
+  assert.match(r.said, /^[0-9a-f]{64}$/); assert.equal(r.pauses, 3); assert.ok(r.seen.every((t) => /being restored/.test(t)), 'the tile says the wallet\'s words'); assert.equal(r.lockWait, '', 'the words are gone');
+});
+test('#8259 a wallet restored for longer than the wait: refused in its own words, nothing is placed', async () => {
+  const r = await restoringLook({ pauses: Infinity });
+  assert.match(r.said, /being restored.*Nothing was placed\.$/); assert.ok(r.waitedMs >= 90000 && r.waitedMs < 95000, String(r.waitedMs)); assert.equal(r.lockWait, '');
+});
+test('#8259 the round closes while the wallet is being restored, also over a sleep that ends with the wallet ready: it is not opened', async () => {
+  assert.match((await restoringLook({ pauses: Infinity, closeInMs: 2000 })).said, /being restored.*Nothing was placed\.$/);
+  for (const o of [{ closeInMs: 60000 }, {}]) { const r = await restoringLook({ pauses: 1, step: 300000, ...o }); assert.match(r.said, /took too long.*Nothing was placed\./); assert.equal(r.lockWait, ''); }
+});
+test('#8259 the player goes on to another round while the wallet is being restored: the look ends', async () => {
+  for (const move of [(x) => { x.w.ARENA_JOIN = otherJoin(); }, (x) => { x.join.cancelled = true; }]) {
+    const r = await restoringLook({ pauses: Infinity, at: { 2: move } }); assert.equal(r.said, 'you went on to another round'); assert.equal(r.pauses, 2); assert.equal(r.lockWait, '');
+  }
+});
+
+// kanban #8415: connected, but the frame names no node for this page: it would refuse the session key, which is asked only after the lock
+import { NO_HOSTER_WORDS as noHoster8415 } from '../src/pocket-lobby.js';
+const lobby8415 = (state, client = {}) => { const session = store(); keepPocketSeed(session); const p = startPocketLobby({ win: {}, doc: {}, session, local: nodeStorage(), mount: () => ({ client, state, ready: Promise.resolve() }) }); p.stop(); return p; };
+test('#8415 a connected frame that names no node for this page: ready refuses in the player\'s words, so the join stops before a lock', async () => {
+  for (const ms of [null, 0, 200]) assert.deepEqual(await lobby8415({ paired: true, hoster: null }).ready(ms), { ok: false, why: noHoster8415 }, String(ms));
+});
+test('#8415 the newer node list on its way is waited for; a hoster named, or a frame that says no such field, is ready as before', async () => {
+  const late = { paired: true, hoster: null }; setTimeout(() => { late.hoster = 'aa'.repeat(32); }, 80);
+  assert.deepEqual(await lobby8415(late).ready(), { ok: true });
+  assert.deepEqual(await lobby8415({ paired: true, hoster: 'aa'.repeat(32) }).ready(), { ok: true });
+  assert.deepEqual(await lobby8415({ paired: true }).ready(), { ok: true });
+});
+test('#8415 a connected frame that names no node refuses hello: framedKeys throws in those words, so no lock is made for a key of this tab; no such ask, or a frame that says no hoster field: false as before', async () => {
+  const elsewhere = 'https://seat3.example', real = { hello: () => ask(frameAt(elsewhere), elsewhere, {}, 'hello') };
+  assert.equal((await real.hello()).ok, false, 'the real frame refuses at a node it has no hoster for');
+  await assert.rejects(lobby8415({ paired: true, hoster: null }, real).framedKeys(), { message: noHoster8415 });
+  assert.equal(await lobby8415({ paired: true }, real).framedKeys(), false);
+  assert.equal(await lobby8415({ paired: true, hoster: null }, { hello: async () => ({ ok: false, why: 'no such ask: hello' }) }).framedKeys(), false);
+  assert.equal(await lobby8415({ paired: true, hoster: 'aa'.repeat(32) }, { hello: () => ask(frameAt(SEAT1), SEAT1, {}, 'hello') }).framedKeys(), true);
 });

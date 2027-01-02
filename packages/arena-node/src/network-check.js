@@ -21,7 +21,7 @@ import { decodeDonationSetBody, encodeDonationSetBody, donationSetBodyId, decode
   authorityRotationId, authorityAt, donationSetSignedBy, rotationSignedBy, donationSetInForce } from '../../arena-protocol/src/authority.js';
 import { donationSetId, donationSetStands } from '../../arena-protocol/src/donation.js';
 import { donationKeysForNetworkId } from '../../arena-protocol/src/donation-keys.js';
-import { networkOf } from '../../arena-protocol/src/constants.js';
+import { networkOf, namesNoDraw } from '../../arena-protocol/src/constants.js';
 import { genesisFor } from '../../arena-protocol/src/genesis.js';
 import { decodeRoundContract, encodeRoundContract } from '../../arena-protocol/src/contracts.js';
 import { seriesId, seriesLeadIsValid } from '../../arena-protocol/src/series.js';
@@ -206,7 +206,8 @@ export function checkNetworkPackage(pkg, { verify: verifyOnce, seatChain, hostsG
     add(`series ${tag} starts on the genesis grid with its lead`, lead.ok, lead.ok ? `starts ${new Date(Number(t.startTimeMs)).toISOString().slice(0, 16)}Z` : lead.why);
     const game = t.gameId instanceof Uint8Array ? toHex(t.gameId) : '';
     add(`series ${tag} is of a game this seat hosts`, !!game && hostsGame(game), game.slice(0, 16) + '…');
-    series.push(t);
+    // `nodes` is beside the series id (kanban #8442): made-up ones in a peer's package let no round of the series be written after the next start
+    series.push(namesNoDraw(t) && t.nodes && t.nodes.length ? { ...t, nodes: [] } : t);
   }
   add('it carries what its manifest names, and nothing else',
     (m.donationSets || []).length === sets.length && (m.rotations || []).length === rotations.length && (m.series || []).length === series.length,
