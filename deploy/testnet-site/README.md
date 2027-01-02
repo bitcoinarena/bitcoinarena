@@ -6,12 +6,13 @@
 ## Once: the setting
 
 The guardian sockets `/guardian-1..7/guardian` and `/fed2-8` go to the host in `GUARDIAN_ORIGIN` (`https://<host>`). Without it they
-answer 503. Set it as a secret, before the first deploy from this folder:
+answer 503. It is a secret of the Worker and goes in with the first version that needs it, from a file outside the repository:
 
-    wrangler secret put GUARDIAN_ORIGIN
+    {"GUARDIAN_ORIGIN": "https://<host>"}
 
 A secret stays across deploys. A plain variable set in the dashboard is removed by the next deploy, and one written into `wrangler.toml`
-would put the host into this repository.
+would put the host into this repository. Not `wrangler secret put`: it is refused while the newest upload is not the live version (after
+a rollback, for example), and a deploy right behind it then goes out without the setting.
 
 ## Every deploy
 
@@ -20,8 +21,15 @@ would put the host into this repository.
        node tools/release/worker-check.mjs https://testnet.bitcoinarena.io
        wrangler deployments list
 
-2. `wrangler deploy` in this folder.
-3. Compare after, with the same command as in step 1. Every line must say `ok` (exit 0).
+2. Upload without making it live, and look that the setting is in it:
+
+       wrangler versions upload            (with `--secrets-file <file>` when the setting is new or changes)
+       wrangler versions view <new id>
+
+3. Make it live, compare with the same command as in step 1, and go back at once when a line does not say `ok`:
+
+       wrangler versions deploy <new id>@100% -y
+       wrangler rollback <id from step 1> -y
 
 A second address (a deployed or a local copy) is asked beside the first one and held to the same list, `paths.json`. A path added to the
 Worker gets a line there.
