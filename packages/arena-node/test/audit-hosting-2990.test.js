@@ -128,7 +128,9 @@ async function updatesAskedFor() {
     const u = new URL(req.url, 'http://seat');
     if (u.pathname === '/games') sweeps++;
     if (u.pathname === '/plugin') asked.set(u.searchParams.get('game'), (asked.get(u.searchParams.get('game')) || 0) + 1);
-    const got = await fetch(`http://127.0.0.1:${c.port}${req.url}`);
+    // a kept connection the other side has just let go of answers with a reset: read again, as the seat's own ask counts only once
+    const read = () => fetch(`http://127.0.0.1:${c.port}${req.url}`);
+    const got = await read().catch(read);
     res.writeHead(got.status, { 'content-type': got.headers.get('content-type') || 'application/json' });
     res.end(Buffer.from(await got.arrayBuffer()));
   });
