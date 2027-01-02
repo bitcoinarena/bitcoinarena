@@ -26,7 +26,7 @@ import { seedWordForEntry } from '../../arena-protocol/src/seed.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 import { HOSTED } from './plugins/hosted.js';
 
-async function genesisRun(version) {
+async function genesisRun(version, signs = false) {
   const mk = (db) => serve(db, { plugins: HOSTED, port: 0, ...opts, finality: { everyMs: 100 } });
   let a, b;
   const close = async () => { let err; for (const d of [a, b]) if (d) try { await d.close(); } catch (e) { err ??= e; } a = b = null; if (err) throw err; };
@@ -67,7 +67,7 @@ async function genesisRun(version) {
     for (const d of [a, b]) assert.equal(await say(d.port, `close ${toHex(rid)}`), 'closed');
     const results = (d) => [...new Set(d.round.results(rid, eid).map((r) => { const p = decodePlayerResult(splitSignedResult(r.bytes).body); return `${p.outcome}/${p.score}`; }))];
     const transcripts = () => new Set([a, b].flatMap((d) => d.round.results(rid, eid).map((r) => toHex(decodePlayerResult(splitSignedResult(r.bytes).body).transcriptHash)))).size;
-    for (let t = Date.now(); Date.now() - t < 8000 && !(results(a).length && results(b).length); await wait(100));
+    for (let t = Date.now(); Date.now() - t < (signs ? 60000 : 8000) && !(results(a).length && results(b).length); await wait(100));   // one that signs is waited for: a busy machine's worker took 10 s
     const closing = async (d) => ((await (await fetch(`http://127.0.0.1:${d.port}/closing?round=${toHex(rid)}`)).json()).find((s) => s.entry === toHex(eid)) || {});
     const out = { a: results(a), b: results(b), transcripts: transcripts(), closingA: (await closing(a)).state, whyA: String((await closing(a)).lastWhy || '').slice(0, 60) };
     await close();
@@ -83,7 +83,7 @@ test('#3762 below protocol 34 a run whose marks name GENESIS stays as today: hel
 });
 
 test('#3762 from protocol 34 a run whose marks name GENESIS is FORFEIT 0 at every seat, over one transcript', { skip: !SUPPORTED_PROTOCOL_VERSIONS.includes(GENESIS_RUN_VERSION) && 'protocol 34 is not on this build' }, async () => {
-  const r = await genesisRun(GENESIS_RUN_VERSION);
+  const r = await genesisRun(GENESIS_RUN_VERSION, true);
   console.log('  FACTS (v34):', JSON.stringify(r));
   assert.deepEqual([r.a, r.b], [['FORFEIT/0'], ['FORFEIT/0']]);
   assert.equal(r.transcripts, 1);

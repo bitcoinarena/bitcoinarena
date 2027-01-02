@@ -7,7 +7,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lockRound, openLockRound, lockAndPlay, closeRound, nameAddress } from './lock-round-fixture.js';
 import { b32 } from './window-fixture.js';
-import { skipTo, testNow } from './test-clock.js';
+import { skipTo, testNow, clockByTurns } from './test-clock.js';
 import { ENTRY_CLOSE_GRACE_MS } from '../src/round.js';
 import { toHex } from '../../arena-protocol/src/hash.js';
 
@@ -33,14 +33,17 @@ async function missed(entries, rounds = 1, opts = {}) {
     for (let r = 1; r < rounds; r++) ws.push(await openLockRound(w, { endMs: w.endMs + 2000 }));
     skipTo(Math.max(...ws.map((x) => Number(x.c.committeeTimeMs))) + 20);
     const holders = w.nodes.map((_, i) => i).filter((i) => i !== AWAY), of = [];
-    for (let r = 0; r < rounds; r++) {
-      const list = [];
-      for (let k = 0; k < entries; k++) {
-        const P = { name: `p${r}-${k}`, key: k ? new Uint8Array(32).fill(0x80 + k + 30 * r) : b32(0x61 + r), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] };
-        list.push(await lockAndPlay(ws[r], P, { only: holders, noMarks: true }));
+    // the joins go one after the other: on a slow machine 20 of them took longer than the entry is open (a run on GitHub: 69 ms too late)
+    await clockByTurns(async () => {
+      for (let r = 0; r < rounds; r++) {
+        const list = [];
+        for (let k = 0; k < entries; k++) {
+          const P = { name: `p${r}-${k}`, key: k ? new Uint8Array(32).fill(0x80 + k + 30 * r) : b32(0x61 + r), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0] };
+          list.push(await lockAndPlay(ws[r], P, { only: holders, noMarks: true }));
+        }
+        of.push({ w: ws[r], list });
       }
-      of.push({ w: ws[r], list });
-    }
+    });
     // the hand-on ran and gave up: its asks stand still for 6 s
     for (let was = -1; refused === 0 || was !== refused;) { was = refused; await pause(6000); }
     const d = w.nodes[AWAY];

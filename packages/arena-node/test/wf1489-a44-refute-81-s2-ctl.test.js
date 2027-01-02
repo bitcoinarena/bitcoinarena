@@ -7,6 +7,7 @@
 // b refuses it and is VOID; (2) a seat b that is restarting (unreachable) for the one moment a hands it on never gets it - the
 // daemon's retry to a is "held already" (200, not handed on again), and the daemon reaches b after D. FINAL at a, VOID at b.
 import { test } from 'node:test';
+import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { schnorr } from '@noble/curves/secp256k1.js';
@@ -145,11 +146,13 @@ test('kanban #7977: a contradicting outcome crosses the common cut between seat 
     await post(w.b, 0);
     assert.deepEqual([await stateOf(w.a), await stateOf(w.b)], ['ATTESTED', 'ATTESTED']);
     skipTo(cutMs - 1000); holdClock(); skipTo(cutMs - 5);
-    // seat a: the clock passes the cut right after the first reading that follows its look at the round for the contradiction
-    const get = w.a.round.get.bind(w.a.round), now = w.a.round.now.bind(w.a.round);
-    let armed = false, crossed = false, sent = false;
-    w.a.round.get = (rid) => { if (sent && !crossed) armed = true; return get(rid); };
-    w.a.round.now = () => { const t = now(); if (armed && !crossed) { crossed = true; skipBy(10); } return t; };
+    // seat a: the clock passes the cut right after the door's own reading. Named by its line: on a busy machine a reading of the seat's other
+    // work came first, and the outcome then reached a door already past the cut, which is another case
+    const line = readFileSync(new URL('../src/server.js', import.meta.url), 'utf8').split('\n').findIndex((l) => l.trim() === 'atMs = round.now();') + 1;
+    assert.ok(line > 0, 'the door reads the clock in one place');
+    const now = w.a.round.now.bind(w.a.round);
+    let crossed = false, sent = false;
+    w.a.round.now = () => { const t = now(); if (sent && !crossed && new Error().stack.includes(`/src/server.js:${line}:`)) { crossed = true; skipBy(10); } return t; };
     sent = true;
     const atB = await post(w.b, 1);                  // seat b takes it before the cut and hands it on to seat a
     releaseClock();
