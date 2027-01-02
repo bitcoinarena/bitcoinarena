@@ -54,7 +54,7 @@ function afterLogin([from, error, wordsDone]) {
 }
 
 // From the five ways of "Login with Nostr" (toSignIn) to the signed-in state, with "Browser extension".
-async function logIn(page, host, asked) {
+async function logIn(page, host, asked, pressed = () => {}) {
   // The page calls the extension when its "Browser extension" button starts the login; its words then ask the player to confirm.
   await page.evaluate(() => {
     const act = document.getElementById('nostr-act-text');
@@ -62,6 +62,7 @@ async function logIn(page, host, asked) {
       .observe(act, { childList: true, characterData: true, subtree: true });
   });
   await page.locator('#nostr-ext').click();
+  pressed();
   let signedIn = false;
   try {
     const at = await (await page.waitForFunction(afterLogin, [host, PAGE_ERROR])).jsonValue();
@@ -203,8 +204,7 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     const page = await context.newPage();
     await page.goto(address, { waitUntil: 'domcontentloaded' });
     await toSignIn(page);
-    stage = 'log in';
-    await logIn(page, host, asked);
+    await logIn(page, host, asked, () => { stage = 'log in'; });
     checks.login = 'ok';
     stage = 'read seed from relay';
     // Read the signed event back from our relay rather than just trusting local storage.
