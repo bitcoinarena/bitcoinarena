@@ -256,10 +256,22 @@ test('our return payment that fails says nothing about the wallet that had answe
 const PACKAGE = join(mkdtempSync(join(tmpdir(), 'compat-package-')), 'extension.crx');
 writeFileSync(PACKAGE, crx({ 'manifest.json': '{"version":"2"}' }));
 
+// kanban #7854: the walk below is played with made-up steps, so the button's name is read from the page itself. The tool waited 90 s for
+// "button.pick", a class the rows of the node list do not have: every extension read as "our side failed".
+test('#7854 the button the tool presses in the node list is the one the page puts on its rows', () => {
+  const page = readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
+  const tool = readFileSync(new URL('../tools/compat-extension.mjs', import.meta.url), 'utf8');
+  const wanted = /'li\.suggested button\.([a-z-]+)'/.exec(tool);
+  assert.ok(wanted, 'the tool names the button of the suggested row');
+  const row = /const use = el\('button', \{ type: 'button', cls: '([^']+)'[^\n]*\n\s*const li = el\('li', \{ cls: 'node pickrow'/.exec(page);
+  assert.ok(row, 'the page builds a row of the node list with its button');
+  assert.ok(row[1].split(' ').includes(wanted[1]), `the row's button has the classes "${row[1]}", the tool presses "${wanted[1]}"`);
+});
+
 // The login page as the tool walks it (kanban #7854): trust this page, the suggested home base, "Login with Nostr", "Browser
 // extension", then the words of the new wallet. The page asks the extension after that last button, unless `notAsked` says why not.
 function stubBrowser({ noButton = null, notAsked = null, afterClick = null, noClose = false }) {
-  const steps = ['#trust-yes', 'li.suggested button.pick', '#nostr-go'];
+  const steps = ['#trust-yes', 'li.suggested button.use', '#nostr-go'];
   const clicked = [];
   let asked = false, at = null;
   const page = {

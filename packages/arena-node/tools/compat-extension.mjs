@@ -31,7 +31,7 @@ const PAGE_ERROR = '#signin-state.errcard, #signin-state.bad';
 async function toSignIn(page) {
   for (;;) {
     const next = await (await page.waitForFunction((error) => {
-      for (const s of ['#nostr-go', '#trust-yes', 'li.suggested button.pick']) if (document.querySelector(s)?.checkVisibility()) return s;
+      for (const s of ['#nostr-go', '#trust-yes', 'li.suggested button.use']) if (document.querySelector(s)?.checkVisibility()) return s;
       const why = document.querySelector(error)?.textContent?.trim();
       if (why) throw new Error(why);
       return false;
