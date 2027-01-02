@@ -4,6 +4,9 @@
   "private": true,
   "type": "module",
   "description": "What a game imports from the Arena (kanban #568): the protocol's manifest, hashes, donation sets, series and encodings - one door, so a game can live in its own repository and take the Arena as a dependency.",
+  "scripts": {
+    "test": "node ../../tools/test-tmp.mjs --test --test-timeout=120000 test/*.test.js"
+  },
   "exports": {
     "./manifest": "./src/manifest.js",
     "./hash": "./src/hash.js",

@@ -29,13 +29,15 @@ const store = async (fill) => {
   db.exec('COMMIT'); db.close();
   return startRelay({ port: 0, dbPath: path });
 };
-// the attacker sends one REQ; an honest player asks 20 ms later (its timer fires once the event loop is free)
+// the attacker sends one REQ; an honest player asks 20 ms later (its timer fires once the event loop is free). Counted in this process's own processor time
+// where that is less (kanban #3919): a walk that holds the loop uses the processor all the while, a runner that gives this process no processor does not
 const stall = async (r, filters) => {
   const attacker = await open(r.port), player = await open(r.port);
   try {
-    const t0 = performance.now();
+    const t0 = performance.now(), cpu0 = process.cpuUsage();
+    const spent = () => { const u = process.cpuUsage(cpu0); return Math.min(performance.now() - t0, (u.user + u.system) / 1000); };
     const heavy = ask(attacker, ['REQ', 'h', ...filters], (m) => m[0] === 'EOSE' || m[0] === 'CLOSED');
-    const answered = new Promise((x) => setTimeout(() => ask(player, ['REQ', 'mine', { kinds: [0], authors: ['f'.repeat(64)] }], (m) => m[0] === 'EOSE').then(() => x(performance.now() - t0)), 20));
+    const answered = new Promise((x) => setTimeout(() => ask(player, ['REQ', 'mine', { kinds: [0], authors: ['f'.repeat(64)] }], (m) => m[0] === 'EOSE').then(() => x(spent())), 20));
     await heavy; const at = await answered;
     console.log(`player answered at ${Math.round(at)} ms`);
     return at;

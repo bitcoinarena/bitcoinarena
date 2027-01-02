@@ -230,6 +230,16 @@ async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow(
     ...(drafted.protocolVersion > 1 ? { protocolVersions: Array.from({ length: drafted.protocolVersion }, (_, i) => i + 1) } : {}) });
   const c = { ...drafted, censusRoot: bonded.censusRoot, committeeTimeMs: bonded.committeeTimeMs };
   const rid = roundId(c);
+  // EVERY SEAT HAS DEALT, AND HOLDS EVERY DEAL, BEFORE THE FIRST ONE HEARS OF THE ROUND (kanban #8401): a round whose seating closed long ago (the
+  // fixture's default, its entries closed before it was built) has its DKG deadline behind it, so the first two of three seats formed the key at once;
+  // a third that had not dealt yet was left out of it and never got a share. Deals alone (deal, pull) start no clock: the round names its own below.
+  const deals = (d) => { const e = d.dkg.epochFor(c.nodes); return e.ok ? d.round.contributionsOf(e.epochId).length : 0; };
+  if (nodes.every((d) => d.dkg.canDeal) && !nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
+    for (const d of nodes) await d.dkg.deal(c.nodes, { needed: receiptsNeeded(c.settlementSlots) });
+    for (const stop = Date.now() + KEY_SHARED_MS; Date.now() < stop && !nodes.every((d) => deals(d) >= nodes.length); await wait(50)) {
+      for (const d of nodes) { const e = d.dkg.epochFor(c.nodes); if (e.ok) await d.dkg.pull(toHex(e.epochId), d.dkg.peers, d.dkg.peersOf(toHex(e.epochId))); }
+    }
+  }
   for (const d of nodes) {
     const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
     assert.equal(r.status, 201, await r.text());
@@ -241,7 +251,6 @@ async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow(
   // every seat's deal: one whose deal comes after the deadline is left out of the key (kanban #8401)
   if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
     const at = Math.max(0, ...nodes.map((d) => d.dkg.deadlineAt(c.nodes) || 0));
-    const deals = (d) => { const e = d.dkg.epochFor(c.nodes); return e.ok ? d.round.contributionsOf(e.epochId).length : 0; };
     while (testNow() < at && !nodes.every((d) => deals(d) >= nodes.length)) { await wait(50); for (const d of nodes) await d.dkg.run(c.nodes); }
     if (at > testNow()) skipTo(at + 1);
   }
@@ -556,7 +565,15 @@ export async function closeRound(w, { window = true, inside = null, awaited = nu
       const f = resultFinality(d.round, w.rid, entryId);
       return (f.state === PROVISIONALLY_FINAL && f.published === true) || (!sitOut && splitForGood(w, d, entryId));
     }));
-    for (const stop = Date.now() + 30000; Date.now() < stop && !ready(); await wait(100));
+    // AND AS LONG AS A REPLAY IS STILL AT WORK, up to 80 s (kanban #3919): on a starved runner one took 55 s, the clock was skipped over it, and every
+    // entry of an honest round was VOID by the rule (its postings came after final_after)
+    const t0 = Date.now(); let busyAt = t0;
+    const goesOn = () => {
+      const now = Date.now();
+      if (nodes.some((d) => d.verifier.pool && d.verifier.pool.running + d.verifier.pool.waiting > 0)) busyAt = now;
+      return now - t0 < 30000 || (now - busyAt < 5000 && now - t0 < 80000);
+    };
+    while (!ready() && goesOn()) await wait(100);
     if (inside) await inside();
     skipTo(Number(win.finalAfterMs) + 50);
   }

@@ -31,7 +31,9 @@ const SPAN_MS = Number(msForTicks(2 * START_DEADLINE + BLOCK_TICKS).ms);
 const ROUND = { gameId: RPS_GAME_ID, simCoreHash: RPS_CORE_HASH, configHash: RPS_CONFIG_HASH, blockTicks: BLOCK_TICKS, startDeadlineTicks: START_DEADLINE };
 const mk = (n) => ({ name: `p${n}`, key: b32(0x60 + n), worldSecret: new Uint8Array(32), ticks: 0, words: () => [0, 0, 0, 0, 0], session: ed25519.utils.randomSecretKey() });
 
-test('#1489 refute 2 #1485: a head-to-head handout the seat takes must not be followed by a made lock and a refused entry when the funding beside it runs past the lead', async () => {
+// the order of one fixture; false when the handout came inside the kept lead: a runner that gives this process no processor for 200 ms (kanban #3919), and
+// nothing of the refute has run then
+async function refute() {
   const LEAD = 900, KEPT = Math.ceil(LEAD * 3 / 2), FUNDING_AND_LOCK = 1840;
   const PAGE_LEAD = KEPT;   // the page's ARENA_H2H_LEAD_MS (4 s live, the seat keeps 4.05 s), scaled as the seat's
   const w = await lockRound({ stakeMsat: 0n, serveOpts: { plugins: [NEXTBLOCK, RPS], h2hHandoutLeadMs: LEAD }, round: ROUND, minScore: 2, endMs: testNow() + SPAN_MS + 25000 });
@@ -79,6 +81,7 @@ test('#1489 refute 2 #1485: a head-to-head handout the seat takes must not be fo
     console.log('  FACTS (#1489 refute 2 #1485, #1892):', JSON.stringify({ leftAtHandout, kept: KEPT, fundingAndLock: FUNDING_AND_LOCK, ownClockLeft,
       seatAheadMs: seatClockAheadMs(late.put, close), late: { seen: late.seen, got: late.got } }));
     assert.ok(ownClockLeft > PAGE_LEAD, 'the player clock here must be slow, or this measures nothing the old check missed');
+    if (late.seen.join() === '/handout 409' && /needs 1\.35 s before it/.test(late.got)) return false;
     assert.ok(late.seen.some((s) => /^\/handout 201/.test(s)), 'the seat took the handout (outside its kept lead)');
     // feedback #010's harm: a lock let through by the page and the entry refused after the close
     const refusedEntry = late.seen.some((s) => /^\/entry 4/.test(s));
@@ -86,5 +89,11 @@ test('#1489 refute 2 #1485: a head-to-head handout the seat takes must not be fo
       `the seat took the handout ${leftAtHandout} ms before the close (kept lead ${KEPT} ms), the funding and lock took ${FUNDING_AND_LOCK} ms and the entry was refused: ${late.got}`);
     assert.ok(!late.seen.some((s) => /^\/entry /.test(s)), 'nothing was sent after the check refused the lock');
     assert.equal(w.nodes[0].round.entriesOf(w.rid).length, 0, 'no entry stands, and none was refused');
+    return true;
   } finally { globalThis.fetch = realFetch; await w.close(); }
+}
+
+test('#1489 refute 2 #1485: a head-to-head handout the seat takes must not be followed by a made lock and a refused entry when the funding beside it runs past the lead', async () => {
+  for (let i = 0; i < 5; i++) if (await refute()) return;
+  assert.fail('no handout of five reached the seat outside its kept lead');
 });

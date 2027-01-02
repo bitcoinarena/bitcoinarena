@@ -310,7 +310,9 @@ test('#8375 the point of a seed drawn just now is kept beside it, under the list
 test('#8375 no point: a seed this page load did not draw, an entry of ten minutes or of a later clock, a second one, a print not in the list', async () => {
   const b = browser(), { seed } = await b.tab().take(), at = listOf(b)[0].at, before = b.kept.get([...b.kept.keys()][0]);
   for (const o of [{ drew: false }, { now: () => at + 600_000 }, { now: () => at - 1 }, { print: '0'.repeat(16) }]) assert.equal(await bornOf(b, seed, o), false);
-  assert.equal([...b.kept.values()][0], before); const two = await Promise.all([bornOf(b, seed), bornOf(b, seed, { n: 90_000 })]); assert.deepEqual(two, [true, false]); assert.equal(listOf(b)[0].born.n, 70_000);
+  assert.equal([...b.kept.values()][0], before); const two = await Promise.all([bornOf(b, seed), bornOf(b, seed, { n: 90_000 })]);
+  assert.equal(two.filter(Boolean).length, 1, 'one of two at once is taken, whichever has the list first');
+  assert.equal(listOf(b)[0].born.n, two[0] ? 70_000 : 90_000, 'and its own point is the one kept'); assert.equal(await bornOf(b, seed, { n: 95_000 }), false);
 });
 test('#8375 a full read voids the point for good, whoever drew the seed and however old, also for a second run of this page', async () => {
   const b = browser(), first = b.tab(), { seed } = await first.take(); await bornOf(b, seed); await first.close();

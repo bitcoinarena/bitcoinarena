@@ -125,7 +125,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        package: [arena-protocol, arena-installer, arena-web, orange-pill-run]
+        package: [arena-protocol, arena-installer, arena-web, orange-pill-run, arena-sdk, arena-donor, arena-attestor]
         include:   # arena-client's test files are cut into two jobs by their measured time, test/timings.json (kanban #7772)
           - { package: arena-client, part: 1/2 }
           - { package: arena-client, part: 2/2 }
@@ -144,13 +144,18 @@ jobs:
           rm -f packages/arena-node/node_modules
           (cd packages/arena-node && npm ci --no-audit --no-fund --ignore-scripts)
           # Installer tests also load arena-client/src/sync-crypto.js, which resolves dependencies from arena-client.
-          if [ "$PKG" = arena-installer ]; then
+          # The attestor's seat discovery test loads the client's page-curve.js the same way (kanban #8073).
+          if [ "$PKG" = arena-installer ] || [ "$PKG" = arena-attestor ]; then
             (cd packages/arena-client && npm ci --no-audit --no-fund --ignore-scripts)
           elif [ -f "packages/$PKG/package-lock.json" ]; then
             (cd "packages/$PKG" && npm ci --no-audit --no-fund --ignore-scripts)
           fi
           # the installer runs on arena-node's node_modules, as in the release (build-release.sh links it the same way)
           ln -sfn ../arena-node/node_modules packages/arena-installer/node_modules
+          # the SDK, the donation client and the attestor install nothing of their own: arena-node's node_modules, where none is (kanban #8073)
+          for p in arena-sdk arena-donor arena-attestor; do
+            [ -e "packages/$p/node_modules" ] || ln -s ../arena-node/node_modules "packages/$p/node_modules"
+          done
       # the apps at their pins (kanban #575: this repository tracks none) - arena-web's build bundles their views before its tests run
       - name: apps at their pins
         run: node tools/fetch-apps.mjs arena-app-next-block arena-app-rock-paper-scissors arena-app-up-or-down
@@ -200,7 +205,8 @@ jobs:
           files=$(node ../../tools/pr-tests.mjs node "$SHARD" "$SHARDS")
           echo "shard files:" $files
           if [ -z "$files" ]; then exit 0; fi   # node --test with no file named runs them all
-          node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=120000 $files
+          # the limit ends a test that hangs (kanban #3919): on a crowded runner twenty files that take 30 to 60 s elsewhere take 80 to 170 s
+          node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=300000 $files
 
   # THE SPEED GUARDS (kanban #5149, operator decision B): the arena-node files that bound the wall-clock time of some work fail on a shard
   # runner busy with the shard's other files, with no bug. They run here, on a runner of their own, one file at a time; no rerun.

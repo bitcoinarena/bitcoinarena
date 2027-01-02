@@ -16,7 +16,7 @@ import { seatsAndAuditor, winnerUnder, owedTable, WEBSITE, str } from './protoco
 import { refundKeyOf } from '../../arena-protocol/src/stake-lock.js';
 import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
 
-test('the AUDIT contradicted by a valid objection: the auditors\' line is paid to no auditor but to the reserves, the seats take the rest of the nodes\' part, the evidence kept', { timeout: 170000 }, async () => {
+test('the AUDIT contradicted by a valid objection: the auditors\' line is paid to no auditor but to the reserves, the seats take the rest of the nodes\' part, the evidence kept', { timeout: 400000 }, async () => {
   const { w, auditor, key: auditorKey, close } = await seatsAndAuditor();
   try {
     const winner = await winnerUnder(w);
