@@ -6,10 +6,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { run, inTime, paid } from './entry-missed-fixture.js';
 
-test('#7865 three of seven seats were away at the hand-on, back before the close: seven DELIVERED, one settlement, the winner paid', { timeout: 170000 }, async () => {
+test('#7865 three of seven seats were away at the hand-on, back before the close: seven DELIVERED, one settlement, the winner paid', { timeout: 400000 }, async () => {
   const r = await run({ away: 3 });
   inTime(r, 3);
   assert.deepEqual(r.got, [true, true, true]);
   paid(r);
 });
-test('#7865 two of seven away, back before the close: the winner is paid', { timeout: 170000 }, async () => { const r = await run({ away: 2 }); inTime(r, 2); paid(r); });
+test('#7865 two of seven away, back before the close: the winner is paid', { timeout: 400000 }, async () => { const r = await run({ away: 2 }); inTime(r, 2); paid(r); });

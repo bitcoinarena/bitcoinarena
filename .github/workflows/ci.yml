@@ -205,7 +205,8 @@ jobs:
           files=$(node ../../tools/pr-tests.mjs node "$SHARD" "$SHARDS")
           echo "shard files:" $files
           if [ -z "$files" ]; then exit 0; fi   # node --test with no file named runs them all
-          node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=120000 $files
+          # the limit ends a test that hangs (kanban #3919): on a crowded runner twenty files that take 30 to 60 s elsewhere take 80 to 170 s
+          node ../../tools/test-tmp.mjs --experimental-test-module-mocks --test --test-timeout=300000 $files
 
   # THE SPEED GUARDS (kanban #5149, operator decision B): the arena-node files that bound the wall-clock time of some work fail on a shard
   # runner busy with the shard's other files, with no bug. They run here, on a runner of their own, one file at a time; no rerun.
