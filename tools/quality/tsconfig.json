@@ -1,0 +1,18 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strictNullChecks": true,
+    "noFallthroughCasesInSwitch": true,
+    "allowUnreachableCode": false,
+    "target": "ES2022",
+    "types": [],
+    "skipLibCheck": true
+  },
+  "files": [
+    "../../packages/arena-protocol/src/census-median.js",
+    "../../packages/arena-protocol/src/market-check.js",
+    "../../packages/arena-protocol/src/release-sums.js"
+  ]
+}
