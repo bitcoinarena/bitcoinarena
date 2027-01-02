@@ -230,6 +230,14 @@ async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow(
     ...(drafted.protocolVersion > 1 ? { protocolVersions: Array.from({ length: drafted.protocolVersion }, (_, i) => i + 1) } : {}) });
   const c = { ...drafted, censusRoot: bonded.censusRoot, committeeTimeMs: bonded.committeeTimeMs };
   const rid = roundId(c);
+  // EVERY SEAT HAS DEALT BEFORE THE FIRST ONE HEARS OF THE ROUND (kanban #8401): a round whose seating closed long ago (the fixture's default, its entries
+  // closed before it was built) has its DKG deadline behind it, so the first two of three seats formed the key at once; a third that was slow to take the
+  // round was left out of it and never got a share. Dealt with a deadline still ahead, no seat proposes meanwhile.
+  const deals = (d) => { const e = d.dkg.epochFor(c.nodes); return e.ok ? d.round.contributionsOf(e.epochId).length : 0; };
+  if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
+    const ahead = { seatingCloseMs: testNow() };
+    for (const stop = Date.now() + KEY_SHARED_MS; Date.now() < stop && !nodes.every((d) => deals(d) >= nodes.length); await wait(50)) for (const d of nodes) await d.dkg.run(c.nodes, d.dkg.peers, ahead);
+  }
   for (const d of nodes) {
     const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
     assert.equal(r.status, 201, await r.text());
@@ -241,7 +249,6 @@ async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow(
   // every seat's deal: one whose deal comes after the deadline is left out of the key (kanban #8401)
   if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
     const at = Math.max(0, ...nodes.map((d) => d.dkg.deadlineAt(c.nodes) || 0));
-    const deals = (d) => { const e = d.dkg.epochFor(c.nodes); return e.ok ? d.round.contributionsOf(e.epochId).length : 0; };
     while (testNow() < at && !nodes.every((d) => deals(d) >= nodes.length)) { await wait(50); for (const d of nodes) await d.dkg.run(c.nodes); }
     if (at > testNow()) skipTo(at + 1);
   }
