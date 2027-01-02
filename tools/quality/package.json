@@ -3,12 +3,15 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "test": "node --test quality.test.js",
+    "test": "node --test quality.test.js format.test.js",
     "typecheck": "tsc -p tsconfig.json",
     "lint": "node lint.js",
-    "check": "npm test --silent && npm run --silent typecheck && node lint.js"
+    "check": "npm test --silent && npm run --silent typecheck && node lint.js",
+    "format": "node format.js --write",
+    "format:check": "node format.js --check"
   },
   "devDependencies": {
+    "@biomejs/biome": "2.6.12",
     "eslint": "10.17.0",
     "globals": "16.5.0",
     "typescript": "5.9.3"

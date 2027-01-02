@@ -1,0 +1,37 @@
+{
+  "formatter": {
+    "indentStyle": "space",
+    "indentWidth": 2,
+    "lineWidth": 120,
+    "lineEnding": "lf"
+  },
+  "javascript": {
+    "formatter": {
+      "quoteStyle": "single",
+      "semicolons": "always",
+      "trailingCommas": "es5"
+    }
+  },
+  "linter": {
+    "enabled": false
+  },
+  "assist": {
+    "enabled": false
+  },
+  "files": {
+    "includes": [
+      "tools/*.js",
+      "tools/*.mjs",
+      "tools/*.cjs",
+      "packages/arena-*/test/*.test.js",
+      "packages/arena-*/test/*.test.mjs",
+      "packages/arena-*/test/*.test.cjs",
+      "packages/arena-*/tools/*.js",
+      "packages/arena-*/tools/*.mjs",
+      "packages/arena-*/tools/*.cjs",
+      "tools/quality/*.js",
+      "!**/*.min.*",
+      "!**/vendor-*"
+    ]
+  }
+}

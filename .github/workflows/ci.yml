@@ -117,6 +117,7 @@ jobs:
         run: |
           npm ci --ignore-scripts --no-audit --no-fund --loglevel=error
           npm run --silent check -- HEAD^1 > "$RUNNER_TEMP/quality.log" || { cat "$RUNNER_TEMP/quality.log"; exit 1; }
+          npm run --silent format:check -- HEAD^1
 
   suite:
     needs: [tree]
