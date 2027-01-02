@@ -230,13 +230,15 @@ async function openRound(on, { minScore = 1, stakeMsat = STAKE, endMs = testNow(
     ...(drafted.protocolVersion > 1 ? { protocolVersions: Array.from({ length: drafted.protocolVersion }, (_, i) => i + 1) } : {}) });
   const c = { ...drafted, censusRoot: bonded.censusRoot, committeeTimeMs: bonded.committeeTimeMs };
   const rid = roundId(c);
-  // EVERY SEAT HAS DEALT BEFORE THE FIRST ONE HEARS OF THE ROUND (kanban #8401): a round whose seating closed long ago (the fixture's default, its entries
-  // closed before it was built) has its DKG deadline behind it, so the first two of three seats formed the key at once; a third that was slow to take the
-  // round was left out of it and never got a share. Dealt with a deadline still ahead, no seat proposes meanwhile.
+  // EVERY SEAT HAS DEALT, AND HOLDS EVERY DEAL, BEFORE THE FIRST ONE HEARS OF THE ROUND (kanban #8401): a round whose seating closed long ago (the
+  // fixture's default, its entries closed before it was built) has its DKG deadline behind it, so the first two of three seats formed the key at once;
+  // a third that had not dealt yet was left out of it and never got a share. Deals alone (deal, pull) start no clock: the round names its own below.
   const deals = (d) => { const e = d.dkg.epochFor(c.nodes); return e.ok ? d.round.contributionsOf(e.epochId).length : 0; };
-  if (!nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
-    const ahead = { seatingCloseMs: testNow() };
-    for (const stop = Date.now() + KEY_SHARED_MS; Date.now() < stop && !nodes.every((d) => deals(d) >= nodes.length); await wait(50)) for (const d of nodes) await d.dkg.run(c.nodes, d.dkg.peers, ahead);
+  if (nodes.every((d) => d.dkg.canDeal) && !nodes.every((d) => d.dkg.signerNodeFor(c.nodes).ok)) {
+    for (const d of nodes) await d.dkg.deal(c.nodes, { needed: receiptsNeeded(c.settlementSlots) });
+    for (const stop = Date.now() + KEY_SHARED_MS; Date.now() < stop && !nodes.every((d) => deals(d) >= nodes.length); await wait(50)) {
+      for (const d of nodes) { const e = d.dkg.epochFor(c.nodes); if (e.ok) await d.dkg.pull(toHex(e.epochId), d.dkg.peers, d.dkg.peersOf(toHex(e.epochId))); }
+    }
   }
   for (const d of nodes) {
     const r = await fetch(`http://127.0.0.1:${d.port}/round`, { method: 'POST', body: encodeRoundContract(c) });
