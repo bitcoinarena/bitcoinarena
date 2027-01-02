@@ -292,6 +292,9 @@ export async function buildBundle({ out, version, ref = 'HEAD', cache = join(hom
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  // kanban #8434: build-release.sh copies <out>/app into each archive and `cp -R` cannot widen the rights of a file - a caller's umask
+  // of 077 here would reach the checksums. The same rights as on the runner that assembles the releases.
+  process.umask(0o022);
   const args = process.argv.slice(2);
   const opt = (k) => { const i = args.indexOf(`--${k}`); return i >= 0 ? args[i + 1] : null; };
   const all = (k) => args.flatMap((a, i) => (a === `--${k}` ? [args[i + 1]] : []));
