@@ -13,7 +13,12 @@
 // handed to a seat's real entry door (Round.enter, as POST /entry does with the x-arena-entry-proof header).
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, mkdtempSync, existsSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { schnorr } from '@noble/curves/secp256k1.js';
 import { ed25519 } from '@noble/curves/ed25519.js';
 import { Round } from '../src/round.js';
 import { openStore } from '../src/store.js';
@@ -29,8 +34,9 @@ import { ENTRY_PROOF_HEADER, entryProofFromHeader } from '../../arena-protocol/s
 import { NETWORK_ID_REGTEST, NETWORK_ID_TESTNET4 } from '../../arena-protocol/src/genesis-ids.js';
 import { TICK } from '../../arena-protocol/src/order-book.js';
 import { TEST_FEDERATION_ID } from '../../arena-protocol/src/test-federation.js';
-import { toHex } from '../../arena-protocol/src/hash.js';
-import { feeBpsForRound } from '../../arena-client/src/join.js';
+import { toHex, fromHex } from '../../arena-protocol/src/hash.js';
+import { returnAskDigest } from '../../arena-protocol/src/return-ask.js';
+import { feeBpsForRound, playerFor } from '../../arena-client/src/join.js';
 import { holdMarkets, orderSplit, orderEntry, marksLive } from '../tools/market-order.mjs';
 
 const b32 = (n) => new Uint8Array(32).fill(n);
@@ -127,4 +133,85 @@ test('#3898 market-bot.mjs places its orders through market-order.mjs: the held 
   assert.match(src, /\/entry`, \{ method: 'POST', body: encodeEntryContract\(entry\), headers: proofHeaders/, 'POST /entry carries the entry proof');
   assert.match(src, /if \(marksLive\(c\)\) markBot\(/, 'a devnet order is not marked at the live explorer');
   assert.match(src, /await holdManifestsOf\(windows\)/, 'the seats\' manifests are held before a window is quoted');
+});
+
+// page-lock.js stood in for: the look finds something owed, the collect asks for the signature as the page's own does (askerOf) and writes
+// what came of it to `out`
+const here = (p) => new URL(p, import.meta.url).href;
+const pageLockStub = (out, lockId) => `import { writeFileSync } from 'node:fs';
+import { returnAsker } from '${here('../../arena-client/src/lock-return.js')}';
+import { playerFor } from '${here('../../arena-client/src/join.js')}';
+const b = (n) => new Uint8Array(32).fill(n), pk = (n) => Uint8Array.from([2, ...b(n)]);
+const lock = { outpoint: { txid: b(0x11), outIdx: 0n }, fields: { paymentImage: { kind: 'hash', bytes: b(0x12) }, amountMsat: 1000n, claimPk: pk(0x13), refundPk: pk(0x14), expiration: 2000 } };
+export const saveLock = () => {};
+export const lookOwed = async () => ({ final: false, payoutMsat: 1000n, stakeMsat: 0n, refundMsat: 0n });
+export async function collectOwed({ round, roundId, seed, curve, order }) {
+  let said;
+  try {
+    const player = playerFor({ ...round, id: roundId }, { seed, curve, order });
+    const ask = returnAsker({ round, roundId, player, curve, own: async () => [lock], held: async () => false, locks: null });
+    said = { signature: await ask.sign('${lockId}', lock) };
+  } catch (e) { said = { error: e.message }; }
+  writeFileSync(${JSON.stringify(out)}, JSON.stringify(said));
+}\n`;
+
+// kanban #8605: WHAT AN ORDER WON IS SIGNED FOR WITH THE CURVE THE BOT HANDS TO collectOwed (lock-return.js sign, curve.signSchnorr). The
+// bot itself runs one pass (ONCE) with a due order; only page-lock.js is stood in for, by one that takes that curve and lets the real
+// returnAsker sign with it. The seats, the wallet's wasm and the app's pricing are stubs.
+test('#8605 market-bot: the curve its collect pass hands to collectOwed signs the ask for the stake back, under the order\'s own key', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'bot-collect-8605-'));
+  const put = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  const seed = b32(0x5e), out = join(dir, 'asked.json');
+  const lock = { outpoint: { txid: b32(0x11), outIdx: 0n }, fields: { paymentImage: { kind: 'hash', bytes: b32(0x12) }, amountMsat: 1000n, claimPk: Uint8Array.from([2, ...b32(0x13)]), refundPk: Uint8Array.from([2, ...b32(0x14)]), expiration: 2000 } };
+  const lockId = toHex(b32(0x22));
+  put('seed.hex', toHex(seed));
+  put('orders.json', JSON.stringify([{ round: toHex(RID), order: 3, windowEndMs: Number(CLOSE) }]));
+  put('invite.txt', 'fed1stub');
+  put('book-bot.mjs', 'export const fairUp = () => 0.5, quoteLadder = () => [], stakeFor = () => 0n;\n');
+  put('blwp_lock_client_bg.wasm', '');
+  put('blwp_lock_client.js', `export default async () => {};
+export class LockClient { static federationIdOf() { return '${toHex(b32(7))}'; } static async join() { return new LockClient(); } static async open() { return new LockClient(); }
+  async balanceMsat() { return 0n; } }\n`);
+  const pageLock = put('page-lock-stub.mjs', pageLockStub(out, lockId));
+  const preload = put('preload.mjs', `import { registerHooks } from 'node:module';
+registerHooks({ resolve: (spec, ctx, next) => (spec.endsWith('/arena-client/src/page-lock.js') && String(ctx.parentURL).endsWith('/tools/market-bot.mjs')
+  ? { url: ${JSON.stringify(new URL(`file://${pageLock}`).href)}, shortCircuit: true } : next(spec, ctx)) });
+globalThis.fetch = async (u) => (String(u).includes('/round?id=')
+  ? new Response(Buffer.from('${toHex(encodeRoundContract(ROUND))}', 'hex')) : new Response('no', { status: 404 }));\n`);
+  const ran = spawnSync(process.execPath, ['--import', preload, fileURLToPath(new URL('../tools/market-bot.mjs', import.meta.url))], {
+    encoding: 'utf8', timeout: 60000,
+    env: { PATH: process.env.PATH, TMPDIR: dir, ONCE: '1', NODES: 'http://seat-1.test', BOOK_BOT: join(dir, 'book-bot.mjs'), BOT_DIR: dir, INVITE_FILE: join(dir, 'invite.txt'), WASM_PKG: dir },
+  });
+  assert.ok(existsSync(out), `the bot's collect pass reached collectOwed:\n${ran.stdout}${ran.stderr}`);
+  const said = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(said.error, undefined, 'signing with the bot\'s curve');
+  // the key the order was placed under (playerFor at placing) is the one whose signature the guardians get
+  const { pubkey } = playerFor({ ...ROUND, id: RID }, { seed, curve: feldmanGroup, order: 3 });
+  const digest = returnAskDigest({ networkId: ROUND.networkId, roundId: RID, lockId: fromHex(lockId), outpoint: lock.outpoint, fields: lock.fields });
+  assert.ok(said.signature && schnorr.verify(fromHex(said.signature), digest, pubkey), 'the ask is signed by the order\'s own key');
+});
+
+// kanban #8605, the second place: the order tool (arena-order.mjs collectOrder, which polymarket-adapter.mjs runs) collects the same way
+test('#8605 arena-order: the curve collectOrder hands to collectOwed signs the ask for the stake back, under the order\'s own key', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'order-collect-8605-'));
+  const put = (name, text) => { writeFileSync(join(dir, name), text); return join(dir, name); };
+  const seed = b32(0x5e), out = join(dir, 'asked.json');
+  const lockId = toHex(b32(0x22));
+  const pageLock = put('page-lock-stub.mjs', pageLockStub(out, lockId));
+  const preload = put('preload.mjs', `import { registerHooks } from 'node:module';
+registerHooks({ resolve: (spec, ctx, next) => (spec.endsWith('/arena-client/src/page-lock.js') && String(ctx.parentURL).endsWith('/tools/arena-order.mjs')
+  ? { url: ${JSON.stringify(new URL(`file://${pageLock}`).href)}, shortCircuit: true } : next(spec, ctx)) });\n`);
+  const tool = put('collect.mjs', `import { collectOrder } from '${here('../tools/arena-order.mjs')}';
+import { decodeRoundContract, roundId } from '${here('../../arena-protocol/src/contracts.js')}';
+const c = decodeRoundContract(Buffer.from('${toHex(encodeRoundContract(ROUND))}', 'hex'));
+await collectOrder({ nodes: [], roundHex: '${toHex(RID)}', orderIndex: 3, kept: new Map([['${toHex(RID)}:round', { c, rid: roundId(c) }]]),
+  wallet: { invite: 'fed1stub', seed: new Uint8Array(32).fill(0x5e), LockClient: null, storage: null, lc: {} } });\n`);
+  const ran = spawnSync(process.execPath, ['--import', preload, tool], { encoding: 'utf8', timeout: 60000, env: { PATH: process.env.PATH, TMPDIR: dir } });
+  assert.ok(existsSync(out), `collectOrder reached collectOwed:\n${ran.stdout}${ran.stderr}`);
+  const said = JSON.parse(readFileSync(out, 'utf8'));
+  assert.equal(said.error, undefined, 'signing with the order tool\'s curve');
+  const { pubkey } = playerFor({ ...ROUND, id: RID }, { seed, curve: feldmanGroup, order: 3 });
+  const digest = returnAskDigest({ networkId: ROUND.networkId, roundId: RID, lockId: fromHex(lockId), outpoint: { txid: b32(0x11), outIdx: 0n },
+    fields: { paymentImage: { kind: 'hash', bytes: b32(0x12) }, amountMsat: 1000n, claimPk: Uint8Array.from([2, ...b32(0x13)]), refundPk: Uint8Array.from([2, ...b32(0x14)]), expiration: 2000 } });
+  assert.ok(said.signature && schnorr.verify(fromHex(said.signature), digest, pubkey), 'the ask is signed by the order\'s own key');
 });
