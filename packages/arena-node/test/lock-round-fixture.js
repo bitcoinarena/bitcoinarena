@@ -598,12 +598,20 @@ async function paysNobody(w) {
 // `every` (kanban #3662): ACCEPTED at every signer node, not only at w.a - the seat that submits the settlement holds it ACCEPTED a moment
 // before the other finds it in the federation, and a forfeit needs both: asked in between, the other refused. w.a's standing is answered.
 export async function untilSettled(w, ms = 30000, { every = false, sitOut = false } = {}) {
-  let got;
+  let got, elsewhere = null;
   const others = every ? (w.nodes || [w.a, w.b]).filter((d) => d !== w.a) : [];
   for (const stop = Date.now() + ms; Date.now() < stop; await wait(250)) {
     got = await standing(w.a, w);
     if (got.state === 'ACCEPTED' && (await Promise.all(others.map((d) => standing(d, w)))).every((s) => s.state === 'ACCEPTED')) return got;
     if (!sitOut && await paysNobody(w)) return got;
+    // THE SEAT ASKED CAN BE THE ONE LEFT OUT: the settlement needs 5 of 7 and the first five words make it. On a busy machine w.a's came too late, and a seat
+    // that did not sign learns of it from the chain, which these rounds have none of. As many seats as sign say ACCEPTED: that is the round's state,
+    // once w.a had 5 s more to say it itself (what a case reads next, it often reads there)
+    const all = every ? [] : (w.nodes || [w.a, w.b]), needed = receiptsNeeded(all.length || 2);
+    if (all.length > needed) {
+      const said = (await Promise.all(all.filter((d) => d !== w.a).map((d) => standing(d, w).catch(() => ({}))))).filter((x) => x.state === 'ACCEPTED');
+      if (said.length >= needed && Date.now() - (elsewhere ??= Date.now()) >= 5000) return said[0];
+    }
   }
   return got;
 }
