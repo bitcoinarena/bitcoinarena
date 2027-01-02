@@ -1,0 +1,23 @@
+[
+  {"path": "/", "status": 302, "location": "https://arena-verify.github.io/login.html"},
+  {"path": "/verify", "status": 200},
+  {"path": "/verify.html", "status": 200},
+  {"path": "/index.html", "status": 200},
+  {"path": "/classic", "status": 308, "location": "/classic/"},
+  {"path": "/classic/", "status": 200},
+  {"path": "/guardian-1/guardian", "upgrade": true, "status": 101},
+  {"path": "/guardian-2/guardian", "upgrade": true, "status": 101},
+  {"path": "/guardian-3/guardian", "upgrade": true, "status": 101},
+  {"path": "/guardian-4/guardian", "upgrade": true, "status": 101},
+  {"path": "/guardian-5/guardian", "upgrade": true, "status": 101},
+  {"path": "/guardian-6/guardian", "upgrade": true, "status": 101},
+  {"path": "/guardian-7/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-1/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-2/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-3/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-4/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-5/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-6/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-7/guardian", "upgrade": true, "status": 101},
+  {"path": "/fed2-8/guardian", "upgrade": true, "status": 101}
+]
