@@ -11,7 +11,7 @@ import { generateSecretKey, getPublicKey, verifyEvent } from 'nostr-tools/pure';
 import { SimplePool } from 'nostr-tools/pool';
 import { npubEncode } from 'nostr-tools/nip19';
 import * as nip44 from 'nostr-tools/nip44';
-import { phraseFromSeed } from '../../arena-client/src/bip39.js';
+import { wordsFor } from '../../arena-client/src/bip39.js';
 import { crxUrl, manifestFromCrx } from './compat-package.mjs';
 
 const SITE = 'https://testnet.bitcoinarena.io/';
@@ -31,7 +31,7 @@ const PAGE_ERROR = '#signin-state.errcard, #signin-state.bad';
 async function toSignIn(page) {
   for (;;) {
     const next = await (await page.waitForFunction((error) => {
-      for (const s of ['#nostr-go', '#trust-yes', 'li.suggested button.pick']) if (document.querySelector(s)?.checkVisibility()) return s;
+      for (const s of ['#nostr-go', '#trust-yes', 'li.suggested button.use']) if (document.querySelector(s)?.checkVisibility()) return s;
       const why = document.querySelector(error)?.textContent?.trim();
       if (why) throw new Error(why);
       return false;
@@ -39,6 +39,59 @@ async function toSignIn(page) {
     await page.locator(next).first().click();
     if (next === '#nostr-go') return;
   }
+}
+
+// What the page is after the extension button: 'in' (it says so, or left for the node's address), 'words' (a new wallet whose words it still
+// offers: only when our relays did not keep it), or an error of the page. Since #8435 the usual login shows no words.
+function afterLogin([from, error, wordsDone]) {
+  if (location.host !== from) return 'in';
+  const said = (document.getElementById('signin-state')?.textContent || '') + (document.getElementById('steps-modal')?.textContent || '');
+  if (/Signed in|Account created\.|Opened with your Nostr account\./.test(said)) return 'in';
+  if (!wordsDone && document.querySelector('#words li')) return 'words';
+  const why = document.querySelector(error)?.textContent?.trim();
+  if (why) throw new Error(why);
+  return false;
+}
+
+// From the five ways of "Login with Nostr" (toSignIn) to the signed-in state, with "Browser extension".
+async function logIn(page, host, asked, pressed = () => {}) {
+  // The page calls the extension when its "Browser extension" button starts the login; its words then ask the player to confirm.
+  await page.evaluate(() => {
+    const act = document.getElementById('nostr-act-text');
+    new MutationObserver(() => { if (act.textContent) window.arenaCompatAsked = true; })
+      .observe(act, { childList: true, characterData: true, subtree: true });
+  });
+  await page.locator('#nostr-ext').click();
+  pressed();
+  let signedIn = false;
+  try {
+    const at = await (await page.waitForFunction(afterLogin, [host, PAGE_ERROR])).jsonValue();
+    if (at === 'words') {
+      await page.locator('#words-later').click();
+      await page.waitForFunction(afterLogin, [host, PAGE_ERROR, true]);
+    }
+    signedIn = true;
+  } finally {
+    if (signedIn || await page.evaluate(() => !!window.arenaCompatAsked).catch(() => false)) asked();
+  }
+}
+
+// The account's seed event as our relay holds it: signed by the test key. Nothing of its content leaves this process.
+async function seedEvent(relay, pubkey) {
+  const pool = new SimplePool();
+  let event;
+  try { event = await pool.get([relay], { kinds: [30078], authors: [pubkey], '#d': ['bitcoin-arena/seed'] }, { maxWait: 15000 }); }
+  finally { pool.destroy(); }
+  if (!event || event.pubkey !== pubkey || !verifyEvent(event)) throw new Error('our relay did not return the signed seed event');
+  return event;
+}
+
+// A signer's new wallet (#8435): the seed and the 16 bytes of its 12 words. No error here may quote the text.
+function holdsWallet(plain) {
+  let held;
+  try { held = JSON.parse(plain); } catch { held = null; }
+  const seed = held?.seed;
+  return typeof seed === 'string' && /^[0-9a-f]{64}$/.test(seed) && !!wordsFor(new Uint8Array(Buffer.from(seed, 'hex')), held.entropy);
 }
 
 async function connects(relay) {
@@ -151,63 +204,42 @@ export async function checkExtension(product, { site = SITE, relay = RELAY, pack
     const page = await context.newPage();
     await page.goto(address, { waitUntil: 'domcontentloaded' });
     await toSignIn(page);
-    // The page calls the extension when its "Browser extension" button starts the login; its words then ask the player to confirm.
-    await page.evaluate(() => {
-      const act = document.getElementById('nostr-act-text');
-      new MutationObserver(() => { if (act.textContent) window.arenaCompatAsked = true; })
-        .observe(act, { childList: true, characterData: true, subtree: true });
-    });
-    await page.locator('#nostr-ext').click();
-    stage = 'read wallet seed';
-    // A new account gets a new wallet, so the page shows its words.
-    let words;
-    try {
-      words = await (await page.waitForFunction((error) => {
-        const shown = [...document.querySelectorAll('#words li span:last-child')].map((e) => e.textContent);
-        if (shown.length) { window.arenaCompatAsked = true; return shown.join(' '); }
-        const why = document.querySelector(error)?.textContent?.trim();
-        if (why) throw new Error(why);
-        return false;
-      }, PAGE_ERROR)).jsonValue();
-    } finally {
-      if (await page.evaluate(() => !!window.arenaCompatAsked).catch(() => false)) asked();
-    }
+    await logIn(page, host, asked, () => { stage = 'log in'; });
+    checks.login = 'ok';
     stage = 'read seed from relay';
     // Read the signed event back from our relay rather than just trusting local storage.
-    const pool = new SimplePool();
-    let event;
-    try { event = await pool.get([relay], { kinds: [30078], authors: [pubkey], '#d': ['bitcoin-arena/seed'] }, { maxWait: 15000 }); }
-    finally { pool.destroy(); }
-    if (!event || event.pubkey !== pubkey || !verifyEvent(event)) throw new Error('our relay did not return the signed seed event');
+    const event = await seedEvent(relay, pubkey);
     const plain = nip44.decrypt(event.content, nip44.getConversationKey(key, pubkey));
-    const seed = JSON.parse(plain).seed;
-    if (phraseFromSeed(new Uint8Array(Buffer.from(String(seed), 'hex'))).phrase !== words) throw new Error('the published seed differs from the wallet that opened');
+    if (!holdsWallet(plain)) throw new Error('the published seed event does not hold a 12-word wallet');
     checks.seed = 'ok';
+    // A fresh tab with nothing the site remembered: the first one may have left for the node, and a remembered login would leave again.
+    stage = 'open login again';
+    await page.close();
+    const again = await context.newPage();
+    await context.clearCookies();
+    const devtools = await context.newCDPSession(again);
+    await devtools.send('Storage.clearDataForOrigin', { origin: new URL(address).origin, storageTypes: 'all' });
+    await again.goto(address, { waitUntil: 'domcontentloaded' });
     stage = 'decrypt seed';
-    const decrypted = await bounded(page.evaluate(async ({ pk, content }) => window.nostr.nip44.decrypt(pk, content), { pk: pubkey, content: event.content }));
+    await again.waitForFunction(() => !!window.nostr?.nip44);
+    const decrypted = await bounded(again.evaluate(async ({ pk, content }) => window.nostr.nip44.decrypt(pk, content), { pk: pubkey, content: event.content }));
     if (decrypted !== plain) throw new Error('the extension could not decrypt the published seed');
     checks.decrypt = 'ok';
     stage = 'sign auth event';
-    const signed = await bounded(page.evaluate(async () => window.nostr.signEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags: [['u', location.origin + '/'], ['method', 'GET']], content: '' })));
+    const signed = await bounded(again.evaluate(async () => window.nostr.signEvent({ kind: 27235, created_at: Math.floor(Date.now() / 1000), tags: [['u', location.origin + '/'], ['method', 'GET']], content: '' })));
     if (signed.pubkey !== pubkey || !verifyEvent(signed)) throw new Error('the extension returned an invalid auth signature');
     checks.sign = 'ok';
-    stage = 'finish sign in';
-    await page.locator('#words-later').click();
-    await page.waitForFunction(([from, error]) => {
-      if (location.host !== from) return true;
-      if (/Signed in/.test((document.getElementById('signin-state')?.textContent || '') + (document.getElementById('steps-modal')?.textContent || ''))) return true;
-      const why = document.querySelector(error)?.textContent?.trim();
-      if (why) throw new Error(why);
-      return false;
-    }, [host, PAGE_ERROR]);
-    checks.login = 'ok';
+    stage = 'second login';
+    await toSignIn(again);
+    await logIn(again, host, asked);
+    if ((await seedEvent(relay, pubkey)).id !== event.id) throw new Error('the second login left another seed event: not the same wallet');
     return { checks, version };
   } catch (error) {
     // Avoid browser dumps, which may include page state; diagnostics stay generic and bounded.
     const why = String(error?.message ?? error).split('\n')[0].replaceAll(Buffer.from(key).toString('hex'), '[redacted]').slice(0, 160);
     // A step that needs our relay, while that relay takes no connection, says nothing about the extension.
     // After the extension has done its part, the rest of the sign-in is our node's: it says nothing about the extension either.
-    const ours = stage === 'finish sign in' || (['read wallet seed', 'read seed from relay'].includes(stage) && !await connects(relay)) ? ['browser'] : [];
+    const ours = ['open login again', 'second login'].includes(stage) || (['log in', 'read seed from relay'].includes(stage) && !await connects(relay)) ? ['browser'] : [];
     return { version, checks: { ...checks, browser: `${stage}: ${why}` }, ours };
   } finally {
     // A clean-up that fails must not replace what was measured.

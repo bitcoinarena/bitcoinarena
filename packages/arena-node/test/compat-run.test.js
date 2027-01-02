@@ -256,10 +256,22 @@ test('our return payment that fails says nothing about the wallet that had answe
 const PACKAGE = join(mkdtempSync(join(tmpdir(), 'compat-package-')), 'extension.crx');
 writeFileSync(PACKAGE, crx({ 'manifest.json': '{"version":"2"}' }));
 
+// kanban #7854: the walk below is played with made-up steps, so the button's name is read from the page itself. The tool waited 90 s for
+// "button.pick", a class the rows of the node list do not have: every extension read as "our side failed".
+test('#7854 the button the tool presses in the node list is the one the page puts on its rows', () => {
+  const page = readFileSync(new URL('../../arena-client/src/verify-page.js', import.meta.url), 'utf8');
+  const tool = readFileSync(new URL('../tools/compat-extension.mjs', import.meta.url), 'utf8');
+  const wanted = /'li\.suggested button\.([a-z-]+)'/.exec(tool);
+  assert.ok(wanted, 'the tool names the button of the suggested row');
+  const row = /const use = el\('button', \{ type: 'button', cls: '([^']+)'[^\n]*\n\s*const li = el\('li', \{ cls: 'node pickrow'/.exec(page);
+  assert.ok(row, 'the page builds a row of the node list with its button');
+  assert.ok(row[1].split(' ').includes(wanted[1]), `the row's button has the classes "${row[1]}", the tool presses "${wanted[1]}"`);
+});
+
 // The login page as the tool walks it (kanban #7854): trust this page, the suggested home base, "Login with Nostr", "Browser
 // extension", then the words of the new wallet. The page asks the extension after that last button, unless `notAsked` says why not.
 function stubBrowser({ noButton = null, notAsked = null, afterClick = null, noClose = false }) {
-  const steps = ['#trust-yes', 'li.suggested button.pick', '#nostr-go'];
+  const steps = ['#trust-yes', 'li.suggested button.use', '#nostr-go'];
   const clicked = [];
   let asked = false, at = null;
   const page = {
@@ -308,12 +320,12 @@ test('our page without the login button: the row stays, no issue, the report nam
 test('our page whose own module does not load after the button never asked the extension', async () => {
   const night = await extensionNight({ notAsked: 'the Nostr login did not load' });
   assert.deepEqual([night.results, night.issues, night.report.failed], [[night.old], [], []]);
-  assert.equal(night.report.ours[0].why, 'browser: read wallet seed: the Nostr login did not load');
+  assert.equal(night.report.ours[0].why, 'browser: log in: the Nostr login did not load');
 });
 
 test('a browser that does not close leaves what was measured', async () => {
   const night = await extensionNight({ afterClick: 'no answer', noClose: true });
-  assert.equal(night.results[0].checks.browser, 'read wallet seed: no answer');
+  assert.equal(night.results[0].checks.browser, 'log in: no answer');
 });
 
 test('an extension that does not answer after the login button is "problems" with an issue', async () => {
@@ -414,4 +426,114 @@ test('the extension is allowed for the host the address ends on; a failure at "o
   assert.deepEqual(allowed, ['login.test']);
   assert.deepEqual(results, [old]);
   assert.deepEqual(report.ours.map((x) => x.why), ['browser: open login: no login page']);
+});
+
+// kanban #7854: since #8435 a new wallet that our own relays hold goes on without showing its words. The stand-in below runs the tool's own
+// functions against a made-up document; the relay is a real socket, and the stand-in extension signs with the test key the tool handed it.
+// `page`: what the stand-in login does. words: the page offers a new wallet's words; says: its line after the login; wrong: its error card;
+// event: 'none' | 'other' (another key) | 'empty' (holds no wallet); second: 'new' (the second login writes another event).
+async function standIn({ words = false, says = 'Account created.', wrong = null, event = null, second = null, left = false } = {}) {
+  const stored = [];
+  const relayServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+  await new Promise((res) => relayServer.on('listening', res));
+  relayServer.on('connection', (ws) => ws.on('message', (raw) => {
+    const [type, id] = JSON.parse(raw);
+    if (type !== 'REQ') return;
+    if (stored.length) ws.send(JSON.stringify(['EVENT', id, stored.at(-1)]));
+    ws.send(JSON.stringify(['EOSE', id]));
+  }));
+  after(() => { for (const c of relayServer.clients) c.terminate(); relayServer.close(); });
+  const { shortWalletOf } = await import('../../arena-client/src/bip39.js');
+  let secret, pubkey, logins = 0, tabs = 0;
+  const log = [];
+  const publish = (byte) => {
+    const made = shortWalletOf(new Uint8Array(16).fill(byte));
+    const text = JSON.stringify(event === 'empty' ? { v: 1 } : { v: 1, game: 'bitcoin-arena', seed: bytesToHex(made.seed), entropy: bytesToHex(new Uint8Array(16).fill(byte)) });
+    const by = event === 'other' ? generateSecretKey() : secret;
+    stored.push(finalizeEvent({ kind: 30078, created_at: 1000 + byte, tags: [['d', 'bitcoin-arena/seed']], content: nip44.encrypt(text, nip44.getConversationKey(secret, pubkey)) }, by));
+  };
+  const login = () => {
+    logins++;
+    if (event === 'none' || wrong) return;
+    if (logins === 1) publish(1); else if (second === 'new') publish(2);
+  };
+  const newPage = async () => {
+    const tab = ++tabs;
+    const clicked = [];
+    let at = null;
+    const line = () => (clicked.includes('#nostr-ext') && !(words && !clicked.includes('#words-later')) && !wrong ? says : '');
+    const inPage = async (fn, arg) => {
+      const had = { document: globalThis.document, location: globalThis.location, window: globalThis.window, MutationObserver: globalThis.MutationObserver };
+      globalThis.location = { host: left && clicked.includes('#nostr-ext') ? 'node.test' : 'login.test', origin: 'https://login.test' };
+      globalThis.document = {
+        getElementById: (id) => ({ textContent: id === 'signin-state' ? line() : '' }),
+        querySelector: (s) => {
+          if (s === '#words li') return words && clicked.includes('#nostr-ext') && !clicked.includes('#words-later') ? {} : null;
+          if (s === '#signin-state.errcard, #signin-state.bad') return wrong && clicked.includes('#nostr-ext') ? { textContent: wrong } : null;
+          const next = ['#trust-yes', 'li.suggested button.use', '#nostr-go'][clicked.length];
+          return s === next ? { checkVisibility: () => true } : null;
+        },
+      };
+      globalThis.MutationObserver = class { observe() {} };
+      globalThis.window = { nostr: {
+        nip44: { decrypt: async (pk, content) => nip44.decrypt(content, nip44.getConversationKey(secret, pk)) },
+        signEvent: async (e) => finalizeEvent(e, secret),
+      } };
+      try { return await fn(arg); } finally { Object.assign(globalThis, had); }
+    };
+    return {
+      goto: async (u) => { at = u === 'https://site.test/' ? 'https://login.test/verify.html' : u; },
+      url: () => at, close: async () => { log.push(`close ${tab}`); },
+      locator: (selector) => { const b = { first: () => b, click: async () => { clicked.push(selector); log.push(`click ${tab} ${selector}`); if (selector === '#nostr-ext') login(); } }; return b; },
+      waitForFunction: async (fn, arg) => { const v = await inPage(fn, arg); if (!v) throw new Error('page.waitForFunction: Timeout 90000ms exceeded'); return { jsonValue: async () => v }; },
+      evaluate: inPage,
+    };
+  };
+  const worker = { evaluate: async (_f, a) => { secret = Uint8Array.from(Buffer.from(a.secret, 'hex')); pubkey = a.pubkey; } };
+  const context = { setDefaultTimeout() {}, serviceWorkers: () => [worker], newPage, close: async () => {},
+    clearCookies: async () => { log.push('cookies'); }, newCDPSession: async () => ({ send: async (m, p) => { log.push(`${m} ${p.origin}`); } }) };
+  let asked = 0;
+  const out = await checkExtension({ adapter: 'nos2x' }, { site: 'https://site.test/', relay: `ws://127.0.0.1:${relayServer.address().port}`,
+    packageFile: PACKAGE, browser: { launchPersistentContext: async () => context }, asked: () => { asked++; } });
+  return { ...out, log, asked, logins };
+}
+
+const ALL_OK = { login: 'ok', seed: 'ok', decrypt: 'ok', sign: 'ok' };
+
+test('#7854 a login that shows no words is green, and a second one with a cleared site comes to the same wallet', async () => {
+  for (const says of ['Account created.', 'Opened with your Nostr account.', 'Signed in.']) {
+    const out = await standIn({ says });
+    assert.deepEqual([out.checks, out.logins], [ALL_OK, 2], says);
+  }
+  const { log, asked } = await standIn();
+  assert.ok(asked >= 1);
+  assert.ok(!log.some((l) => l.includes('#words-later')), 'no words, no button of theirs');
+  assert.ok(log.indexOf('close 2') < log.indexOf('cookies') && log.includes('Storage.clearDataForOrigin https://login.test'), log.join('; '));
+  assert.ok(log.includes('click 3 #nostr-ext'), 'the second login runs in the fresh tab');
+});
+
+test('#7854 words still offered are put off, and a page that left for the node is signed in', async () => {
+  const offered = await standIn({ words: true });
+  assert.deepEqual(offered.checks, ALL_OK);
+  assert.ok(offered.log.includes('click 2 #words-later'));
+  assert.deepEqual((await standIn({ left: true, says: '' })).checks, ALL_OK);
+});
+
+test('#7854 an error of the page ends the check with the page\'s words', async () => {
+  const out = await standIn({ wrong: 'Your signer said no.' });
+  assert.deepEqual([out.checks, out.ours], [{ browser: 'log in: Your signer said no.' }, []]);
+});
+
+test('#7854 a seed event that is missing, by another key or without a wallet is red', async () => {
+  for (const event of ['none', 'other']) {
+    const out = await standIn({ event });
+    assert.deepEqual(out.checks, { login: 'ok', browser: 'read seed from relay: our relay did not return the signed seed event' }, event);
+  }
+  const empty = await standIn({ event: 'empty' });
+  assert.deepEqual(empty.checks, { login: 'ok', browser: 'read seed from relay: the published seed event does not hold a 12-word wallet' });
+});
+
+test('#7854 a second login that leaves another event is red', async () => {
+  const out = await standIn({ second: 'new' });
+  assert.deepEqual([out.checks.browser, out.ours], ['second login: the second login left another seed event: not the same wallet', ['browser']]);
 });
