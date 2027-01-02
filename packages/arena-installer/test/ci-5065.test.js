@@ -21,6 +21,7 @@ test('ci.yml runs on pushes to the release branches and on pull requests', () =>
   const t = code(wf('ci.yml'));
   assert.match(t, /\bpull_request\b/);
   assert.match(t, /push:[\s\S]*branches:[^\n]*worktree-health-199/);
+  assert.match(t, /push:[\s\S]*branches:[^\n]*'2\.0'/);   // quoted: a bare 2.0 is the number 2 to YAML (kanban #7725)
 });
 
 // operator 12-25: every merge into the 2.0 line cancelled the run before it, so of 237 push runs 53 ended

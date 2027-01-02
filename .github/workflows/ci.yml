@@ -9,7 +9,7 @@ name: ci
 
 on:
   push:
-    branches: [main, worktree-health-199]
+    branches: [main, worktree-health-199, '2.0']
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]   # ready_for_review: for new-reds, which leaves drafts alone
   workflow_dispatch:
