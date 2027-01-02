@@ -565,7 +565,15 @@ export async function closeRound(w, { window = true, inside = null, awaited = nu
       const f = resultFinality(d.round, w.rid, entryId);
       return (f.state === PROVISIONALLY_FINAL && f.published === true) || (!sitOut && splitForGood(w, d, entryId));
     }));
-    for (const stop = Date.now() + 30000; Date.now() < stop && !ready(); await wait(100));
+    // AND AS LONG AS A REPLAY IS STILL AT WORK, up to 80 s (kanban #3919): on a starved runner one took 55 s, the clock was skipped over it, and every
+    // entry of an honest round was VOID by the rule (its postings came after final_after)
+    const t0 = Date.now(); let busyAt = t0;
+    const goesOn = () => {
+      const now = Date.now();
+      if (nodes.some((d) => d.verifier.pool && d.verifier.pool.running + d.verifier.pool.waiting > 0)) busyAt = now;
+      return now - t0 < 30000 || (now - busyAt < 5000 && now - t0 < 80000);
+    };
+    while (!ready() && goesOn()) await wait(100);
     if (inside) await inside();
     skipTo(Number(win.finalAfterMs) + 50);
   }
