@@ -55,19 +55,24 @@ const contract = {
 const cid = (f) => createHash('sha256').update(JSON.stringify(f, (k, v) => (typeof v === 'bigint' ? String(v) : v instanceof Uint8Array ? toHex(v) : v))).digest('hex');
 const fedHolding = (held) => ({ status: async (o) => { const c = held.get(`${toHex(o.txid)}:${o.outIdx}`); return c ? { stored: { contractId: c } } : null; }, contractId: async (f) => cid(f) });
 
-// ANOTHER SEAT OF THE NETWORK: answers GET /served with nothing it holds, takes a handed-on purchase, and counts every request
+// ANOTHER SEAT OF THE NETWORK: answers GET /served with nothing it holds, takes a handed-on purchase, and counts every request made to its own address.
+// The address has a path of its own (kanban #3919): a test file running beside this one still asked a closed seat of its own whose port this one got, and
+// its requests were counted here (GET /order-locks, POST /fee-lock, POST /lock)
+const HERE = '/seat-4020';
 async function otherSeat() {
   const seen = [];
   const srv = createServer((req, res) => {
-    seen.push(`${req.method} ${new URL(req.url, 'http://x').pathname}`);
+    if (!req.url.startsWith(`${HERE}/`)) { req.resume(); res.writeHead(404); return res.end(); }
+    const path = req.url.slice(HERE.length);
+    seen.push(`${req.method} ${new URL(path, 'http://x').pathname}`);
     req.resume();
     req.on('end', () => {
-      if (req.method === 'GET' && req.url.startsWith('/served')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ held: [] })); }
+      if (req.method === 'GET' && path.startsWith('/served')) { res.writeHead(200, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ held: [] })); }
       res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"kept":"new"}');
     });
   });
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
-  return { url: `http://127.0.0.1:${srv.address().port}`, seen, close: () => new Promise((r) => srv.close(r)) };
+  return { url: `http://127.0.0.1:${srv.address().port}${HERE}`, seen, close: () => new Promise((r) => srv.close(r)) };
 }
 
 test('an unsigned or forged item purchase is refused at the door and asks no other seat; an honest one is still checked, kept and handed on', async () => {
