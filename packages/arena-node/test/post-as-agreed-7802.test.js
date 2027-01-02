@@ -211,7 +211,9 @@ async function peersReplay({ nodes, join }) {
  */
 const inWindow = (node, c) => { const at = Number(windowsOf(c).openMs) + 1000; node.round.now = () => at; node.round.chainView = () => CLOCK.view(); };
 
-async function until(pred, what, ms = 45000) {
+// on a starved runner the replays of a table's seven seats took over two minutes (kanban #3919)
+const SLOW = { timeout: 400000 };
+async function until(pred, what, ms = 150000) {
   const end = Date.now() + ms;
   while (!pred()) {
     if (Date.now() > end) assert.fail(`not within ${ms / 1000} s: ${what}`);
@@ -234,7 +236,7 @@ function holdReplay(node, eid) {
 
 const shut = async (nodes) => { for (const n of nodes) await n.close(); };
 
-test('a run is posted while another one still replays', async () => {
+test('a run is posted while another one still replays', SLOW, async () => {
   const t = await table();
   const { nodes, c, rid } = t;
   let held = null;
@@ -263,7 +265,7 @@ test('a run is posted while another one still replays', async () => {
   } finally { held?.open(); await shut(nodes); }
 });
 
-test("peers' postings are taken while another one still replays", async () => {
+test("peers' postings are taken while another one still replays", SLOW, async () => {
   const t = await table();
   const { nodes, c, rid } = t;
   let held = null;
@@ -289,7 +291,7 @@ test("peers' postings are taken while another one still replays", async () => {
   } finally { held?.open(); await shut(nodes); }
 });
 
-test('an unsigned run in the watch holds no other', async () => {
+test('an unsigned run in the watch holds no other', SLOW, async () => {
   const t = await table();
   const { nodes, c, rid } = t;
   const g = gate();
@@ -324,7 +326,7 @@ test('an unsigned run in the watch holds no other', async () => {
   } finally { g.open(); await shut(nodes); }
 });
 
-test('two calls to publish one run at once are one posting: one PUT per relay', async () => {
+test('two calls to publish one run at once are one posting: one PUT per relay', SLOW, async () => {
   const t = await table();
   const { nodes, c, rid } = t;
   const real = globalThis.fetch;
