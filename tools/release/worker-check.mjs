@@ -1,4 +1,6 @@
 #!/usr/bin/env node
+// SPDX-License-Identifier: LicenseRef-Bitcoin-Arena-1.0
+// Copyright (c) 2026 The Bitcoin Arena authors. See LICENSE.
 // kanban #8616: asks the site's Worker every path of deploy/testnet-site/paths.json before and after a deploy. GET only.
 //   node tools/release/worker-check.mjs <live address> [<second address: deployed or local>]
 // One line per path; exit 1 when an answer differs from the list (so two sites that both pass are alike on every path), 2 on wrong use.
