@@ -16,7 +16,7 @@ permissions:
 env:
   OLD_TAG: v2026.1.9.31
   # THE RUN OF "node release" (workflow_dispatch) WHOSE PACKAGE IS TESTED: its id, set here before the push. Its artifact is "assets".
-  DRY_RUN_ID: '53234513286'
+  DRY_RUN_ID: '53251349525'
 
 jobs:
   update:
