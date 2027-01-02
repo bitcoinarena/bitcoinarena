@@ -69,6 +69,9 @@ async function genesisRun(version, signs = false) {
     const transcripts = () => new Set([a, b].flatMap((d) => d.round.results(rid, eid).map((r) => toHex(decodePlayerResult(splitSignedResult(r.bytes).body).transcriptHash)))).size;
     for (let t = Date.now(); Date.now() - t < (signs ? 60000 : 8000) && !(results(a).length && results(b).length); await wait(100));   // one that signs is waited for: a busy machine's worker took 10 s
     const closing = async (d) => ((await (await fetch(`http://127.0.0.1:${d.port}/closing?round=${toHex(rid)}`)).json()).find((s) => s.entry === toHex(eid)) || {});
+    // one that is held has to have been tried: on a busy machine the first close came after these 8 s, and a run nobody tried says nothing about the rule
+    for (let t = Date.now(); !signs && Date.now() - t < 60000 && !(await closing(a)).state; await wait(100));
+    if (!signs) await wait(1000);
     const out = { a: results(a), b: results(b), transcripts: transcripts(), closingA: (await closing(a)).state, whyA: String((await closing(a)).lastWhy || '').slice(0, 60) };
     await close();
     return out;
