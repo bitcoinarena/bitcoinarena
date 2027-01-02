@@ -1,0 +1,17 @@
+root = true
+
+[{tools/*,packages/arena-*/tools/*,packages/arena-*/test/*.test}.{js,mjs,cjs}]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 2
+insert_final_newline = true
+max_line_length = 120
+
+[tools/quality/*.js]
+charset = utf-8
+end_of_line = lf
+indent_style = space
+indent_size = 2
+insert_final_newline = true
+max_line_length = 120
