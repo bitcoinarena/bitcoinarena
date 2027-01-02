@@ -130,7 +130,8 @@ async function updatesAskedFor() {
     if (u.pathname === '/plugin') asked.set(u.searchParams.get('game'), (asked.get(u.searchParams.get('game')) || 0) + 1);
     // a kept connection the other side has just let go of answers with a reset: read again, as the seat's own ask counts only once
     const read = () => fetch(`http://127.0.0.1:${c.port}${req.url}`);
-    const got = await read().catch(read);
+    const got = await read().catch(read).catch(() => null);
+    if (!got) return res.destroy();   // asked after the course was over and its source closed (kanban #8882)
     res.writeHead(got.status, { 'content-type': got.headers.get('content-type') || 'application/json' });
     res.end(Buffer.from(await got.arrayBuffer()));
   });
